@@ -3,7 +3,11 @@ import { createBottleCapture } from "../capture-intake.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { captureReviewCandidateSchema, isIdentifiedCapture } from "../../shared/capture-review.ts";
+import {
+  captureReviewCandidateSchema,
+  isIdentifiedCapture,
+  savedReviewResolvesIssue,
+} from "../../shared/capture-review.ts";
 import { candidateValidationIssueSchema } from "../../shared/catalogue-inputs.ts";
 import { additionOperationIdSchema } from "../../shared/addition-operation.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
@@ -248,17 +252,7 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       extractionIssues.success ? (extractionIssues.data.validationIssues ?? []) : []
     ).filter((issue) => {
       if (payload.wineVintageId !== undefined && issue.path.startsWith("wine.")) return false;
-      if (capture.reviewCandidate === null) return true;
-      if (
-        issue.path === "wine.vintageYear" &&
-        capture.reviewCandidate.wine.vintageStatus === "non_vintage"
-      )
-        return false;
-      const [section, field] = issue.path.split(".");
-      if ((section !== "wine" && section !== "bottle") || field === undefined) return true;
-      return !Object.entries(capture.reviewCandidate[section]).some(
-        ([name, value]) => name === field && value !== undefined,
-      );
+      return !savedReviewResolvesIssue(capture.reviewCandidate, issue.path);
     });
     if (unresolved.length > 0) {
       throw new HTTPException(400, {
