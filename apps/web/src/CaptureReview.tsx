@@ -11,7 +11,10 @@ import type {
   CaptureReviewSaveAction,
   CaptureReviewCandidate,
 } from "../shared/capture-import.ts";
-import { captureReviewCandidateSchema } from "../shared/capture-review.ts";
+import {
+  captureReviewCandidateSchema,
+  savedReviewResolvesIssue,
+} from "../shared/capture-review.ts";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
@@ -81,7 +84,7 @@ export function CaptureReview({
 }): ReactElement {
   const initial = capture.reviewCandidate ?? capture.latestRun?.importCandidate;
   const original = capture.latestRun?.importCandidate;
-  const [draft, setDraft] = useState(() => reviewDraft(initial, original));
+  const [draft, setDraft] = useState(() => reviewDraft(capture.reviewCandidate, original));
   const [savedDraft, setSavedDraft] = useState(draft);
   const [revision, setRevision] = useState(capture.reviewRevision);
   const [pending, setPending] = useState(false);
@@ -112,22 +115,11 @@ export function CaptureReview({
     if (observedSourceVersion.current === sourceVersion) return;
     if (dirty || capture.reviewRevision < revision) return;
     observedSourceVersion.current = sourceVersion;
-    const refreshed = reviewDraft(
-      capture.reviewCandidate ?? capture.latestRun?.importCandidate,
-      original,
-    );
+    const refreshed = reviewDraft(capture.reviewCandidate, original);
     setDraft(refreshed);
     setSavedDraft(refreshed);
     setRevision(capture.reviewRevision);
-  }, [
-    capture.latestRun?.importCandidate,
-    capture.reviewCandidate,
-    capture.reviewRevision,
-    dirty,
-    revision,
-    sourceVersion,
-    original,
-  ]);
+  }, [capture.reviewCandidate, capture.reviewRevision, dirty, revision, sourceVersion, original]);
   const reasons = stringValues(objectField(capture.latestRun?.importResult, "reviewReasons"));
 
   function update(section: "wine" | "bottle", key: string, value: string): void {
@@ -349,17 +341,21 @@ export function CaptureReview({
   );
 }
 
-function reviewDraft(candidate: unknown, original: unknown): ReviewDraft {
+function reviewDraft(saved: CaptureResource["reviewCandidate"], original: unknown): ReviewDraft {
+  const candidate = saved ?? original;
   const wine = objectField(candidate, "wine");
   const bottle = objectField(candidate, "bottle");
   const unresolved = validationIssues(original).filter((issue) => {
     const [section, key] = issue.path.split(".");
-    return (
-      (section === "wine" || section === "bottle") &&
-      key !== undefined &&
-      numericFields.has(key) &&
-      !hasField(section === "wine" ? wine : bottle, key)
-    );
+    if (
+      (section !== "wine" && section !== "bottle") ||
+      key === undefined ||
+      !numericFields.has(key)
+    )
+      return false;
+    return saved === null
+      ? !hasField(section === "wine" ? wine : bottle, key)
+      : !savedReviewResolvesIssue(saved, issue.path);
   });
   function value(section: "wine" | "bottle", key: string): string {
     return (

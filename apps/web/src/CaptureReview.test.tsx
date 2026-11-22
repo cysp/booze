@@ -534,3 +534,25 @@ it("requires an invalid vintage to be corrected or explicitly acknowledged as un
   });
   expect(screen.getByRole("textbox", { name: "Vintage year" })).toHaveValue("");
 });
+
+it("opens a saved non-vintage correction without asking the reviewer to resolve the original year again", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  const latestRun = reviewWithIssue("wine.vintageYear", "202?");
+  const capture = captureFixture({
+    latestRun,
+    reviewRevision: 1,
+    reviewCandidate: {
+      wine: { wineryName: "Maker", designation: "Reserve", vintageStatus: "non_vintage" },
+      bottle: { volumeMl: 750 },
+    },
+  });
+  render(<CaptureReview {...actions} capture={capture} />);
+  expect(screen.getByRole("textbox", { name: "Vintage year" })).toHaveValue("");
+  expect(actions.onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 1,
+  });
+  expect(actions.onSaveReview).not.toHaveBeenCalled();
+});
