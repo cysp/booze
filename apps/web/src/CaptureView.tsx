@@ -59,6 +59,7 @@ type CaptureAreaProps = {
   readonly setForm: (form: CaptureFormState) => void;
   readonly onCancelAddition?: (siteId: string) => void;
   readonly onDelete: (captureId: string) => Promise<boolean>;
+  readonly onOpenBottle: (bottle: { readonly id: string }) => void;
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
   readonly onRetry: (captureId: string) => Promise<boolean>;
@@ -104,6 +105,7 @@ export function CaptureArea({
   writableSiteIds,
   setForm,
   onDelete,
+  onOpenBottle,
   onCancelAddition,
   onImport,
   onSaveReview,
@@ -156,6 +158,7 @@ export function CaptureArea({
         link={linkedCapture}
         getAuthHeaders={getAuthHeaders}
         writableSiteIds={writableSiteIds}
+        onOpenBottle={onOpenBottle}
         onImport={onImport}
         onSaveReview={onSaveReview}
       />
@@ -343,6 +346,7 @@ export function CaptureArea({
         locations={locations}
         writableSiteIds={writableSiteIds}
         onDelete={onDelete}
+        onOpenBottle={onOpenBottle}
         onImport={onImport}
         onSaveReview={onSaveReview}
         onRetry={onRetry}
@@ -372,9 +376,13 @@ function LinkedCaptureReview({
   link,
   getAuthHeaders,
   writableSiteIds,
+  onOpenBottle,
   onImport,
   onSaveReview,
-}: Pick<CaptureAreaProps, "getAuthHeaders" | "writableSiteIds" | "onImport" | "onSaveReview"> & {
+}: Pick<
+  CaptureAreaProps,
+  "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
+> & {
   readonly link: CaptureLink;
 }): ReactElement {
   const [loaded, setLoaded] = useState<{ data: CaptureResource; auth: AuthHeadersProvider } | null>(
@@ -440,6 +448,7 @@ function LinkedCaptureReview({
               />
             ))}
           </div>
+          <AddedBottles capture={capture} onOpenBottle={onOpenBottle} />
           {capture.status === "needs_review" || capture.status === "failed" || dirty ? (
             <CaptureReview
               capture={capture}
@@ -517,6 +526,7 @@ function CaptureDashboard({
   locations,
   writableSiteIds,
   onDelete,
+  onOpenBottle,
   onImport,
   onSaveReview,
   onRetry,
@@ -534,6 +544,7 @@ function CaptureDashboard({
   readonly locations: readonly LocationItem[];
   readonly writableSiteIds: ReadonlySet<string>;
   readonly onDelete: (captureId: string) => Promise<boolean>;
+  readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
   readonly onRetry: (captureId: string) => Promise<boolean>;
@@ -602,6 +613,7 @@ function CaptureDashboard({
               opened={opened.has(capture.id)}
               canWrite={writableSiteIds.has(capture.siteId)}
               locations={locations}
+              onOpenBottle={onOpenBottle}
               onImport={onImport}
               onSaveReview={onSaveReview}
               onRequestDelete={(target, trigger) => {
@@ -671,6 +683,7 @@ function CaptureCard({
   canWrite,
   capture,
   locations,
+  onOpenBottle,
   onImport,
   onSaveReview,
   onRequestDelete,
@@ -683,6 +696,7 @@ function CaptureCard({
   readonly canWrite: boolean;
   readonly capture: CaptureSummary;
   readonly locations: readonly LocationItem[];
+  readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
   readonly onRequestDelete: (capture: CaptureSummary, trigger: HTMLButtonElement) => void;
@@ -845,6 +859,9 @@ function CaptureCard({
           onImport={onImport}
           onSaveReview={onSaveReview}
         />
+      ) : null}
+      {opened && detail !== null ? (
+        <AddedBottles capture={detail} onOpenBottle={onOpenBottle} />
       ) : null}
       <div className="card-actions">
         {canWrite && (canReview || queuedStartUnconfirmed) ? (
@@ -1039,6 +1056,36 @@ function candidateProperty(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object"
     ? Object.getOwnPropertyDescriptor(value, key)?.value
     : undefined;
+}
+
+function AddedBottles({
+  capture,
+  onOpenBottle,
+}: {
+  readonly capture: CaptureResource;
+  readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
+}): ReactElement | null {
+  if (capture.status !== "imported" || capture.importedBottleIds.length === 0) return null;
+  return (
+    <details className="bottle-options">
+      <summary>View added bottles</summary>
+      <ul>
+        {capture.importedBottleIds.map((id, index) => (
+          <li key={id}>
+            <div>Bottle ID: {id}</div>
+            <Button
+              label={`View details for bottle ${index + 1}`}
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                onOpenBottle({ id });
+              }}
+            />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 function ImportedCaptureReviewNotice({

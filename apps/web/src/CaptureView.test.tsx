@@ -122,6 +122,7 @@ function captureElement({
       sites={sitesFixture}
       writableSiteIds={new Set(["site-owner", "site-editor"])}
       onDelete={onDelete}
+      onOpenBottle={vi.fn<() => void>()}
       onImport={onImport}
       onSaveReview={onSaveReview}
       onRetry={onRetry}
@@ -444,6 +445,7 @@ function QuantityCaptureHarness({
       sites={sitesFixture}
       writableSiteIds={new Set(["site-owner"])}
       onDelete={resolvedTrue}
+      onOpenBottle={vi.fn<() => void>()}
       onImport={resolvedImport}
       onSaveReview={resolvedReview}
       onRetry={resolvedTrue}
