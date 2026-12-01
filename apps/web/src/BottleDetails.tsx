@@ -9,7 +9,12 @@ import type {
   BottleModalSubmit,
   BottleModalSubmitResult,
 } from "./bottle-payload.ts";
-import type { InventoryItem, LocationItem, SiteItem } from "./inventory-model.ts";
+import {
+  storageLocationLabel,
+  type InventoryItem,
+  type LocationItem,
+  type SiteItem,
+} from "./inventory-model.ts";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 
 type DetailAction = BottleActionKind | "consume" | "restore" | "delete";
@@ -187,7 +192,7 @@ export function BottleDetails({
             ["Lot code", item.lotCode],
             ["Bottle notes", item.bottleNotes],
             ["Site", item.siteName],
-            ["Location", item.storageLocationName],
+            ["Location", storageLocationLabel(item, locations)],
             ["Position note", item.positionHint],
             ["Added", item.createdAt],
           ]}

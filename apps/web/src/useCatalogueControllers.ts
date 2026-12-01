@@ -31,7 +31,6 @@ import {
   initialFormState,
   initialLocationFormState,
   initialSiteFormState,
-  locationPath,
   type BottlePatch,
   type CaptureFormState,
   type FormState,
@@ -104,11 +103,9 @@ export function useBottleController({
   additionScope = "development",
   completeMutation,
   getAuthHeaders,
-  locations,
   setStatus,
   writableSites,
 }: SharedControllerContext & {
-  readonly locations: readonly LocationItem[];
   readonly writableSites: readonly SiteItem[];
 }): BottleController {
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
@@ -327,7 +324,7 @@ export function useBottleController({
         siteId: location.siteId,
         site: location.siteName,
         storageLocationId: location.id,
-        location: locationPath(location, locations),
+        location: location.path,
         position: "",
       }));
     showDialog({ kind: "add" });

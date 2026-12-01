@@ -20,7 +20,7 @@ import {
   useLocationController,
   useSiteController,
 } from "./useCatalogueControllers.ts";
-import { locationLabel, siteLabel, drinkLabel, type AuthMode } from "./inventory-model.ts";
+import { siteLabel, drinkLabel, type AuthMode } from "./inventory-model.ts";
 
 type AppProps = {
   readonly authMode: AuthMode;
@@ -146,10 +146,6 @@ function CatalogueWorkspace({
     () => new Set(writableSites.map((site) => site.id)),
     [writableSites],
   );
-  const writableLocations = useMemo(
-    () => locations.filter((location) => writableSiteIds.has(location.siteId)),
-    [locations, writableSiteIds],
-  );
   const {
     area,
     drinkStatusFilter,
@@ -172,7 +168,6 @@ function CatalogueWorkspace({
     additionScope,
     completeMutation,
     getAuthHeaders,
-    locations,
     setStatus,
     writableSites,
   });
@@ -210,7 +205,7 @@ function CatalogueWorkspace({
         .filter((location) => siteIdFilter === "" || location.siteId === siteIdFilter)
         .map((location) => ({
           value: location.id,
-          label: `${siteLabel({ id: location.siteId, name: location.siteName }, sites)} / ${locationLabel(location, locations)}`,
+          label: `${siteLabel({ id: location.siteId, name: location.siteName }, sites)} / ${location.label}`,
         })),
     [locations, sites, siteIdFilter],
   );
@@ -380,7 +375,7 @@ function CatalogueWorkspace({
                 getAuthHeaders={getAuthHeaders}
                 form={captureController.captureForm}
                 isSaving={captureController.isSaving}
-                locations={writableLocations}
+                locations={locations}
                 sites={writableSites}
                 writableSiteIds={writableSiteIds}
                 setForm={captureController.setCaptureForm}
@@ -411,7 +406,7 @@ function CatalogueWorkspace({
                 getAuthHeaders={getAuthHeaders}
                 action={{ kind: "add", form: bottleController.addFormDefaults }}
                 isSaving={bottleController.isSaving}
-                locations={writableLocations}
+                locations={locations}
                 sites={writableSites}
                 onClose={bottleController.cancelAddition}
                 onSubmit={bottleController.saveBottle}
@@ -423,7 +418,7 @@ function CatalogueWorkspace({
                 canEdit={writableSiteIds.has(bottleDialog.item.siteId)}
                 getAuthHeaders={getAuthHeaders}
                 isSaving={bottleController.isSaving}
-                locations={writableLocations}
+                locations={locations}
                 sites={writableSites}
                 onClose={bottleController.closeBottleDialog}
                 onDelete={async () => bottleController.deleteBottle(bottleDialog.item.id)}

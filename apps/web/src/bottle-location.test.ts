@@ -37,6 +37,21 @@ describe("bottle location selection", () => {
     });
   });
 
+  it("only offers and resolves destinations in the supplied writable sites", () => {
+    const sites = sitesFixture.filter((site) => site.id === "site-owner");
+    const value = "location:location-shared";
+    expect(
+      bottleLocationOptions(sites, locationsFixture).map((option) => option.value),
+    ).not.toContain(value);
+    expect(bottleLocationValue("site-editor", "location-shared", sites, locationsFixture)).toBe("");
+    expect(resolveBottleLocation(value, sites, locationsFixture)).toEqual({
+      location: "",
+      site: "",
+      siteId: "",
+      storageLocationId: "",
+    });
+  });
+
   it("builds explicit site and location options", () => {
     const options = bottleLocationOptions(sitesFixture, locationsFixture);
     expect(options.some((option) => option.value.startsWith("site:"))).toBe(true);

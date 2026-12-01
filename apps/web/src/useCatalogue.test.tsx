@@ -602,7 +602,7 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       };
       return {
         catalogue,
-        bottle: useBottleController({ ...shared, locations: catalogue.locations }),
+        bottle: useBottleController(shared),
         capture: useCaptureController(shared),
       };
     });

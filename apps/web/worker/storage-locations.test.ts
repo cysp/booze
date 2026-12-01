@@ -20,7 +20,7 @@ function cellar(): DatabaseSync {
     .run(userId);
   sqlite.exec(`
     INSERT INTO storage_locations (id, site_id, name) VALUES ('rack', 'site', 'Rack');
-    INSERT INTO storage_locations (id, site_id, parent_id, name) VALUES ('shelf', 'site', 'rack', 'Shelf');
+    INSERT INTO storage_locations (id, site_id, parent_id, name) VALUES ('shelf', 'site', 'rack', 'Back shelf');
     INSERT INTO wineries (id, site_id, name) VALUES ('winery', 'site', 'Winery');
     INSERT INTO wine_vintages (id, site_id, winery_id, base_name, display_name, vintage_label) VALUES ('wine', 'site', 'winery', 'Wine', 'Wine', 'NV');
     INSERT INTO bottles (id, site_id, wine_vintage_id, status) VALUES ('available', 'site', 'wine', 'in_stock'), ('consumed', 'site', 'wine', 'consumed');
@@ -186,7 +186,7 @@ await describe("storage location integrity", async () => {
     sqlite.close();
   });
 
-  await it("counts only available bottles at a location", async () => {
+  await it("orders locations by full path and counts only available bottles", async () => {
     const sqlite = cellar();
     const response = await request(sqlite, "GET", "/storage-locations");
     assert.equal(response.status, 200);
@@ -207,7 +207,7 @@ await describe("storage location integrity", async () => {
           siteId: "site",
           siteName: "Cellar",
           parentId: "rack",
-          name: "Shelf",
+          name: "Back shelf",
           locationType: "area",
           bottleCount: 0,
         },

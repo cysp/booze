@@ -93,6 +93,7 @@ async function deleteLocation(context: Context<{ Bindings: Bindings }>) {
 }
 
 import type { StorageLocationResource } from "../../shared/catalogue-resources.ts";
+import { storageLocationPaths } from "../../shared/storage-location-paths.ts";
 
 async function listStorageLocations({
   database,
@@ -139,41 +140,11 @@ async function listStorageLocations({
     )
     .orderBy(asc(sites.name), asc(storageLocations.name));
 
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  return rows.toSorted((left, right) => {
-    const siteOrder = left.siteName.localeCompare(right.siteName);
-    if (siteOrder !== 0) {
-      return siteOrder;
-    }
-    return storageLocationDisplayName({ byId, locationId: left.id }).localeCompare(
-      storageLocationDisplayName({ byId, locationId: right.id }),
-    );
-  });
-}
-
-function storageLocationDisplayName({
-  byId,
-  locationId,
-}: {
-  readonly byId: ReadonlyMap<string, StorageLocationResource>;
-  readonly locationId: string;
-}): string {
-  const row = byId.get(locationId);
-  if (row === undefined) {
-    return locationId;
-  }
-
-  const parts = [row.name];
-  let parentId = row.parentId;
-  const seen = new Set([row.id]);
-  while (parentId !== null && !seen.has(parentId)) {
-    const parent = byId.get(parentId);
-    if (parent === undefined) {
-      break;
-    }
-    parts.unshift(parent.name);
-    seen.add(parent.id);
-    parentId = parent.parentId;
-  }
-  return parts.join(" / ");
+  return storageLocationPaths(rows)
+    .toSorted(
+      (left, right) =>
+        left.location.siteName.localeCompare(right.location.siteName) ||
+        left.path.localeCompare(right.path),
+    )
+    .map(({ location }) => location);
 }

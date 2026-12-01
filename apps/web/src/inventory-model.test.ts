@@ -1,24 +1,47 @@
 import { describe, expect, it } from "vitest";
 
 import { bottleCreatePayload, bottleEditPayload, bottleFormSubmission } from "./bottle-payload.ts";
-import { formStateForItem, locationLabel, siteLabel } from "./inventory-model.ts";
+import {
+  formStateForItem,
+  locationItems,
+  siteLabel,
+  storageLocationLabel,
+  storagePath,
+} from "./inventory-model.ts";
 import { inventoryItemFixture, locationsFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
 
 describe("canonical catalogue resource identity", () => {
+  it("keeps readable paths for cyclic and incomplete historical hierarchies", () => {
+    const base = locationsFixture[0];
+    if (base === undefined) throw new Error("Missing location fixture");
+    const rows = locationItems([
+      { ...base, id: "a", name: "Rack", parentId: "b" },
+      { ...base, id: "b", name: "Shelf", parentId: "a" },
+      { ...base, id: "c", name: "Loose shelf", parentId: "missing" },
+    ]);
+    expect(rows.map(({ path }) => path)).toEqual(["Shelf / Rack", "Rack / Shelf", "Loose shelf"]);
+    const item = inventoryItemFixture({
+      storageLocationId: "missing",
+      storageLocationName: "Old rack",
+    });
+    expect(storageLocationLabel(item, rows)).toBe("Old rack");
+    expect(storagePath(item, rows)).toBe("Home cellar / Old rack / Row 3, slot 2");
+  });
+
   it("disambiguates same site names and same location paths without using those labels as values", () => {
     const firstSite = sitesFixture[0];
     if (firstSite === undefined) throw new Error("Missing site fixture");
     const sites = [firstSite, { ...firstSite, id: "other-site" }];
     const base = locationsFixture[0];
     if (base === undefined) throw new Error("Missing location fixture");
-    const locations = [
+    const locations = locationItems([
       base,
       { ...base, id: "duplicate-location" },
       { ...base, id: "other-location", siteId: "other-site" },
-    ];
+    ]);
     const options = locations.map((location) => ({
       value: location.id,
-      label: `${siteLabel(sites.find((site) => site.id === location.siteId) ?? firstSite, sites)} / ${locationLabel(location, locations)}`,
+      label: `${siteLabel(sites.find((site) => site.id === location.siteId) ?? firstSite, sites)} / ${location.label}`,
     }));
     expect(new Set(options.map((option) => option.label)).size).toBe(3);
     expect(options.map((option) => option.value).toSorted()).toEqual([

@@ -1,4 +1,9 @@
-import type { CaptureResource, InventoryItem, LocationItem, SiteItem } from "../inventory-model.ts";
+import {
+  locationItems,
+  type CaptureResource,
+  type InventoryItem,
+  type SiteItem,
+} from "../inventory-model.ts";
 
 const timestamp = "2026-07-25T00:00:00.000Z";
 
@@ -14,7 +19,7 @@ export const sitesFixture = [
   { bottleCount: 8, locationCount: 1, role: "viewer", name: "Archive", id: "site-viewer" },
 ] satisfies readonly SiteItem[];
 
-export const locationsFixture = [
+export const locationsFixture = locationItems([
   {
     bottleCount: 2,
     name: "Left rack",
@@ -42,7 +47,7 @@ export const locationsFixture = [
     siteName: "Shared cellar",
     siteId: "site-editor",
   },
-] satisfies readonly LocationItem[];
+]);
 
 export function inventoryItemFixture(overrides: Partial<InventoryItem> = {}): InventoryItem {
   return {
