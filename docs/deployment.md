@@ -28,7 +28,9 @@ Initial JavaScript includes each local script and module-preload asset in the bu
 
 ## Release sequence
 
-`deploy.yml` runs after successful CI for a push to `main` and checks out that tested commit. It checks browser authentication configuration, builds the Worker and browser assets, applies pending D1 migrations, deploys the built output, and probes `/healthz`.
+`deploy.yml` queues successful push builds of `main` for release one at a time. Each job checks out its tested commit, checks browser authentication configuration, and builds the Worker and browser assets. Immediately before applying D1 migrations, it reads the tip of `main`. A superseded commit skips migration, Worker deployment, and the `/healthz` probe. If the newest commit fails CI, production stays on its last release.
+
+Once a commit passes this check, a later push lets its migration, deployment, and probe finish before another release starts. A failed migration stops deployment, and a failed deployment stops the probe.
 
 The health route confirms that the Worker responds; it does not verify Clerk sign-in, D1 schema, R2 access, or model extraction. Verify sign-in and a catalogue read after deployment. Use a dedicated test site for any write smoke test.
 
