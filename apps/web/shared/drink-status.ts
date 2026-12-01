@@ -1,5 +1,10 @@
 export const drinkStatuses = ["drink-now", "drink-soon", "hold", "past-window", "unknown"] as const;
 export type DrinkStatus = (typeof drinkStatuses)[number];
+export const drinkQueueStatuses = [
+  "drink-now",
+  "drink-soon",
+  "past-window",
+] as const satisfies readonly DrinkStatus[];
 
 export function calculateDrinkStatus({
   drinkFromYear,

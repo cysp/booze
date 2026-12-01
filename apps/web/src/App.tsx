@@ -8,6 +8,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
 
+import { drinkStatuses } from "../shared/drink-status.ts";
 import { LazyLoadErrorBoundary } from "./LazyLoadErrorBoundary.tsx";
 import { useDebouncedQuery } from "./useDebouncedQuery.ts";
 import { useCatalogue } from "./useCatalogue.ts";
@@ -19,13 +20,7 @@ import {
   useLocationController,
   useSiteController,
 } from "./useCatalogueControllers.ts";
-import {
-  locationLabel,
-  siteLabel,
-  drinkLabel,
-  type AuthMode,
-  type InventoryItem,
-} from "./inventory-model.ts";
+import { locationLabel, siteLabel, drinkLabel, type AuthMode } from "./inventory-model.ts";
 
 type AppProps = {
   readonly authMode: AuthMode;
@@ -37,14 +32,6 @@ type CatalogueProps = {
   readonly authControl: ReactElement;
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
 };
-
-const drinkStatusOrder = [
-  "drink-now",
-  "drink-soon",
-  "hold",
-  "past-window",
-  "unknown",
-] satisfies readonly InventoryItem["drinkStatus"][];
 
 const InventoryArea = lazy(async () => {
   const module = await import("./InventoryView.tsx");
@@ -233,7 +220,7 @@ function CatalogueWorkspace({
   );
   const drinkStatusOptions = useMemo(
     () =>
-      drinkStatusOrder
+      drinkStatuses
         .filter((value) => inventory.page?.facets.drinkStatuses.includes(value) === true)
         .map((value) => ({
           label: drinkLabel(value),
@@ -282,7 +269,13 @@ function CatalogueWorkspace({
               </div>
               <div>
                 <dt>Drink queue</dt>
-                <dd>{summary.drinkQueueBottleCount}</dd>
+                <dd>
+                  <Button
+                    label={String(summary.drinkQueueBottleCount)}
+                    aria-label={`Show drink queue (${summary.drinkQueueBottleCount} ${summary.drinkQueueBottleCount === 1 ? "bottle" : "bottles"})`}
+                    onClick={urlState.openDrinkQueue}
+                  />
+                </dd>
               </div>
               <div>
                 <dt>Captures</dt>

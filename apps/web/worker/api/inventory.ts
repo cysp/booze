@@ -7,13 +7,14 @@ import {
   wineVintages,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, asc, desc, eq, gt, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { grapeConstituentSchema, type BottleResource } from "../../shared/catalogue-resources.ts";
 import {
   calculateDrinkStatus,
   drinkStatuses,
+  drinkQueueStatuses,
   type DrinkStatus,
 } from "../../shared/drink-status.ts";
 import type { InventoryPage } from "../../shared/inventory-queries.ts";
@@ -49,8 +50,11 @@ export function drinkStatusExpression(now = new Date()): SQL<string> {
   end`;
 }
 
+function inDrinkQueue(now: Date): SQL {
+  return inArray(drinkStatusExpression(now), [...drinkQueueStatuses]);
+}
+
 function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
-  const drinkStatus = drinkStatusExpression(now);
   return and(
     input.status === "any" ? undefined : eq(bottles.status, input.status),
     input.siteId === undefined ? undefined : eq(bottles.siteId, input.siteId),
@@ -65,10 +69,8 @@ function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
       where constituent.site_id = ${bottles.siteId} and constituent.wine_vintage_id = ${bottles.wineVintageId}
         and grape.name = ${input.grapeVariety}
     )`,
-    input.drinkStatus === undefined ? undefined : eq(drinkStatus, input.drinkStatus),
-    input.drinkQueue
-      ? sql`${drinkStatus} in ('drink-now', 'drink-soon', 'past-window')`
-      : undefined,
+    input.drinkStatus === undefined ? undefined : eq(drinkStatusExpression(now), input.drinkStatus),
+    input.drinkQueue ? inDrinkQueue(now) : undefined,
     bottleTextSearch(input.query),
   );
 }
@@ -217,7 +219,7 @@ export async function getCatalogueSummary({
       where: eq(bottles.status, "in_stock"),
       columns: {
         inStockBottleCount: sql<number>`count(*)`,
-        drinkQueueBottleCount: sql<number>`coalesce(sum(case when ${drinkStatusExpression(now)} in ('drink-now', 'drink-soon', 'past-window') then 1 else 0 end), 0)`,
+        drinkQueueBottleCount: sql<number>`coalesce(sum(case when ${inDrinkQueue(now)} then 1 else 0 end), 0)`,
       },
     }),
     getCaptureCounts({ database, userId }),

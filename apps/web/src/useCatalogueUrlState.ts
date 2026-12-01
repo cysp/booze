@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { captureLinkFromHash, type CaptureLink } from "../shared/capture-link.ts";
-import type { Area, InventoryGrouping, InventoryItem } from "./inventory-model.ts";
+import { drinkStatuses, type DrinkStatus } from "../shared/drink-status.ts";
+import type { Area, InventoryGrouping } from "./inventory-model.ts";
 
-type DrinkStatusFilter = "" | InventoryItem["drinkStatus"];
+type DrinkStatusFilter = "" | "queue" | DrinkStatus;
 
 export type CatalogueUrlState = {
   readonly area: Area;
@@ -18,6 +19,7 @@ export type CatalogueUrlState = {
 };
 
 type CatalogueUrlController = CatalogueUrlState & {
+  readonly openDrinkQueue: () => void;
   readonly setArea: (value: Area) => void;
   readonly setDrinkStatusFilter: (value: string) => void;
   readonly setFilter: (value: string) => void;
@@ -107,13 +109,15 @@ export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
 
 export function inventoryQueryPath(state: CatalogueUrlState, query = state.filter): string {
   const parameters = new URLSearchParams({ limit: "50", status: state.inventoryStatus });
-  if (query !== "") parameters.set("query", query);
+  if (state.filter !== "" && query !== "") parameters.set("query", query);
   if (state.siteIdFilter !== "") parameters.set("siteId", state.siteIdFilter);
   if (state.storageLocationIdFilter !== "")
     parameters.set("storageLocationId", state.storageLocationIdFilter);
   if (state.varietalFilter !== "") parameters.set("grapeVariety", state.varietalFilter);
-  if (state.inventoryStatus === "in_stock" && state.drinkStatusFilter !== "")
-    parameters.set("drinkStatus", state.drinkStatusFilter);
+  if (state.inventoryStatus === "in_stock" && state.drinkStatusFilter !== "") {
+    if (state.drinkStatusFilter === "queue") parameters.set("drinkQueue", "true");
+    else parameters.set("drinkStatus", state.drinkStatusFilter);
+  }
   return `/api/bottles?${parameters.toString()}`;
 }
 
@@ -136,14 +140,11 @@ export function useCatalogueUrlState(): CatalogueUrlController {
   }, []);
 
   const update = useCallback(
-    <Key extends keyof CatalogueUrlState>(
-      key: Key,
-      value: CatalogueUrlState[Key],
-      historyMode: "push" | "replace",
-    ): void => {
-      const next = { ...stateRef.current, [key]: value };
-      if (key === "area") delete next.linkedCapture;
-      if (key === "siteIdFilter" && value !== "" && value !== stateRef.current.siteIdFilter)
+    (changes: Partial<CatalogueUrlState>, historyMode: "push" | "replace"): void => {
+      const current = stateRef.current;
+      const next = { ...current, ...changes };
+      if (changes.area !== undefined) delete next.linkedCapture;
+      if (next.siteIdFilter !== "" && next.siteIdFilter !== current.siteIdFilter)
         next.storageLocationIdFilter = "";
       if (next.inventoryStatus === "consumed") next.drinkStatusFilter = "";
       stateRef.current = next;
@@ -156,46 +157,42 @@ export function useCatalogueUrlState(): CatalogueUrlController {
 
   return {
     ...state,
+    openDrinkQueue: (): void => {
+      update(
+        { ...defaultState, grouping: stateRef.current.grouping, drinkStatusFilter: "queue" },
+        "push",
+      );
+    },
     setArea: (value: Area): void => {
-      update("area", value, "push");
+      update({ area: value }, "push");
     },
     setDrinkStatusFilter: (value: string): void => {
-      update("drinkStatusFilter", parseDrinkStatus(value), "replace");
+      update({ drinkStatusFilter: parseDrinkStatus(value) }, "replace");
     },
     setFilter: (value: string): void => {
-      update("filter", value, "replace");
+      update({ filter: value }, "replace");
     },
     setGrouping: (value: InventoryGrouping): void => {
-      update("grouping", value, "push");
+      update({ grouping: value }, "push");
     },
     setInventoryStatus: (value: CatalogueUrlState["inventoryStatus"]): void => {
-      update("inventoryStatus", value, "push");
+      update({ inventoryStatus: value }, "push");
     },
     setSiteIdFilter: (value: string): void => {
-      update("siteIdFilter", value, "replace");
+      update({ siteIdFilter: value }, "replace");
     },
     setStorageLocationIdFilter: (value: string): void => {
-      update("storageLocationIdFilter", value, "replace");
+      update({ storageLocationIdFilter: value }, "replace");
     },
     setVarietalFilter: (value: string): void => {
-      update("varietalFilter", value, "replace");
+      update({ varietalFilter: value }, "replace");
     },
   };
 }
 
 function parseDrinkStatus(value: string | null): DrinkStatusFilter {
-  switch (value) {
-    case "drink-now":
-    case "drink-soon":
-    case "hold":
-    case "past-window":
-    case "unknown":
-      return value;
-    case null:
-      return "";
-    default:
-      return "";
-  }
+  if (value === "queue") return value;
+  return drinkStatuses.find((status) => status === value) ?? "";
 }
 
 function setOptionalParameter(url: URL, key: string, value: string, defaultValue = ""): void {
