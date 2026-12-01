@@ -425,6 +425,18 @@ function WineCard({
   readonly onOpenBottle: (item: InventorySummaryItem) => void;
 }): ReactElement {
   const item = row.item;
+  const descriptionCounts = new Map<string, number>();
+  const choices = row.bottles.map((bottle) => {
+    const path = storagePath(bottle, locations);
+    const facts = bottleFacts(bottle);
+    const description = JSON.stringify([path, facts, bottle.bottleNumber]);
+    descriptionCounts.set(description, (descriptionCounts.get(description) ?? 0) + 1);
+    return { bottle, path, facts, description };
+  });
+  const subtitle = wineSubtitle(
+    item,
+    choices.map((choice) => choice.path),
+  );
   return (
     <article
       className={
@@ -436,7 +448,7 @@ function WineCard({
       <div className="bottle-row-main">
         <div className="bottle-row-title">
           <h3>{bottleTitle(item)}</h3>
-          <p>{wineSubtitle(row, locations)}</p>
+          <p>{subtitle}</p>
         </div>
         {item.status === "consumed" ? (
           <Badge label="Consumed" variant="neutral" />
@@ -464,17 +476,15 @@ function WineCard({
         <details className="bottle-options">
           <summary>Choose a bottle to view details</summary>
           <ul>
-            {row.bottles.map((bottle, index) => (
+            {choices.map(({ bottle, path, facts, description }, index) => (
               <li key={bottle.id}>
                 <div>
-                  <p>{`Bottle ${index + 1} · ${storagePath(bottle, locations)}`}</p>
+                  <p>{`Bottle ${index + 1} · ${path}`}</p>
                   <p className="field-hint">
                     {[
-                      bottleFacts(bottle),
+                      facts,
                       bottle.bottleNumber,
-                      hasDuplicateBottleDescription(bottle, row.bottles, locations)
-                        ? `Bottle ID: ${bottle.id}`
-                        : null,
+                      descriptionCounts.get(description) === 1 ? null : `Bottle ID: ${bottle.id}`,
                     ]
                       .filter((value) => value !== null && value !== "")
                       .join(" · ")}
@@ -509,18 +519,6 @@ function WineCard({
   );
 }
 
-function hasDuplicateBottleDescription(
-  bottle: InventorySummaryItem,
-  bottles: readonly InventorySummaryItem[],
-  locations: readonly LocationItem[],
-): boolean {
-  const description = (item: InventorySummaryItem) =>
-    JSON.stringify([storagePath(item, locations), bottleFacts(item), item.bottleNumber]);
-  return bottles.some(
-    (candidate) => candidate.id !== bottle.id && description(candidate) === description(bottle),
-  );
-}
-
 function inventoryCardForBottle(bottleId: string): HTMLElement | null {
   return (
     [...document.querySelectorAll<HTMLElement>("[data-inventory-bottle-ids]")].find(
@@ -541,9 +539,8 @@ function drinkStatusBadge(
   return status === "unknown" ? "neutral" : "info";
 }
 
-function wineSubtitle(row: WineRow, locations: readonly LocationItem[]): string {
-  const item = row.item;
-  const storagePaths = uniqueSorted(row.bottles.map((bottle) => storagePath(bottle, locations)));
+function wineSubtitle(item: InventorySummaryItem, paths: readonly string[]): string {
+  const storagePaths = uniqueSorted(paths);
   const storageSummary = storagePaths.slice(0, 3).join(" / ");
   const storageLabel =
     storagePaths.length > 3
