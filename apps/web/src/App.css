@@ -496,6 +496,16 @@
     padding: 0;
   }
 
+  .linked-capture {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .capture-disclosure {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .capture-review dl {
     display: grid;
     gap: var(--spacing-3);
