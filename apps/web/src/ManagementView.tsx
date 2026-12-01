@@ -18,8 +18,7 @@ import {
   type SiteItem,
 } from "./inventory-model.ts";
 import type { LocationController, SiteController } from "./useCatalogueControllers.ts";
-import { useKeyedAsyncOperation } from "./useKeyedAsyncOperation.ts";
-import type { NamedResourceActions } from "./useNamedResourceActions.ts";
+import type { NamedResourceActions, NamedResourceEditor } from "./useNamedResourceActions.ts";
 import { ProgressiveListStatus, PROGRESSIVE_PAGE_SIZE } from "./ProgressiveListStatus.tsx";
 
 export function ManagementArea({
@@ -85,7 +84,7 @@ function LocationArea({
   readonly onSaveLocation: () => Promise<boolean>;
   readonly onUseLocation: (location: LocationItem) => void;
 }): ReactElement {
-  const { beginRename, cancelRename, editor, remove, saveRename, setRename } = resourceActions;
+  const { beginRename, editor, remove } = resourceActions;
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
   const [deletingLocation, setDeletingLocation] = useState<LocationItem | null>(null);
@@ -95,10 +94,6 @@ function LocationArea({
     [locations],
   );
   const visibleLocations = sortedLocations.slice(0, visibleCount);
-  const rename = useKeyedAsyncOperation<string>({
-    exceptionMessage: "Location was not updated. Check your connection and try again.",
-    failureMessage: "Location was not updated. Try again.",
-  });
 
   return (
     <section className="management-section" aria-labelledby="locations-title">
@@ -130,44 +125,7 @@ function LocationArea({
               tabIndex={-1}
             >
               {editor?.id === location.id ? (
-                <form
-                  className="inline-edit"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (editor.name.trim() === "") {
-                      rename.reportError(location.id, "Location name is required.");
-                      return;
-                    }
-                    if (rename.pendingKey !== null) {
-                      return;
-                    }
-                    void rename.run(location.id, saveRename);
-                  }}
-                >
-                  <TextInput
-                    autoComplete="off"
-                    htmlName="locationName"
-                    isRequired
-                    label="Location display name"
-                    {...(rename.error?.key === location.id
-                      ? { status: { message: rename.error.message, type: "error" } }
-                      : {})}
-                    value={editor.name}
-                    onChange={(value: string) => {
-                      setRename(value);
-                      rename.clearError();
-                    }}
-                  />
-                  <div className="card-actions">
-                    <Button
-                      isLoading={rename.pendingKey === location.id}
-                      label="Save"
-                      type="submit"
-                      variant="primary"
-                    />
-                    <Button label="Cancel" variant="ghost" onClick={cancelRename} />
-                  </div>
-                </form>
+                <RenameForm actions={resourceActions} editor={editor} title="Location" />
               ) : (
                 <>
                   <div>
@@ -255,7 +213,7 @@ function SiteArea({
   readonly updateSiteField: (field: keyof SiteFormState, value: string) => void;
   readonly onSaveSite: () => Promise<boolean>;
 }): ReactElement {
-  const { beginRename, cancelRename, editor, remove, saveRename, setRename } = resourceActions;
+  const { beginRename, editor, remove } = resourceActions;
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
   const [deletingSite, setDeletingSite] = useState<SiteItem | null>(null);
@@ -264,10 +222,6 @@ function SiteArea({
   const [isSaving, setIsSaving] = useState(false);
   const isSavingRef = useRef(false);
   const [siteError, setSiteError] = useState<string | null>(null);
-  const rename = useKeyedAsyncOperation<string>({
-    exceptionMessage: "Site was not updated. Check your connection and try again.",
-    failureMessage: "Site was not updated. Try again.",
-  });
 
   async function saveSite(): Promise<void> {
     if (isSavingRef.current) {
@@ -336,44 +290,7 @@ function SiteArea({
           {visibleSites.map((site) => (
             <article className="location-card" data-site-id={site.id} key={site.id} tabIndex={-1}>
               {editor?.id === site.id ? (
-                <form
-                  className="inline-edit"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (editor.name.trim() === "") {
-                      rename.reportError(site.id, "Site name is required.");
-                      return;
-                    }
-                    if (rename.pendingKey !== null) {
-                      return;
-                    }
-                    void rename.run(site.id, saveRename);
-                  }}
-                >
-                  <TextInput
-                    autoComplete="organization"
-                    htmlName="siteName"
-                    isRequired
-                    label="Site display name"
-                    {...(rename.error?.key === site.id
-                      ? { status: { message: rename.error.message, type: "error" } }
-                      : {})}
-                    value={editor.name}
-                    onChange={(value: string) => {
-                      setRename(value);
-                      rename.clearError();
-                    }}
-                  />
-                  <div className="card-actions">
-                    <Button
-                      isLoading={rename.pendingKey === site.id}
-                      label="Save"
-                      type="submit"
-                      variant="primary"
-                    />
-                    <Button label="Cancel" variant="ghost" onClick={cancelRename} />
-                  </div>
-                </form>
+                <RenameForm actions={resourceActions} editor={editor} title="Site" />
               ) : (
                 <>
                   <div>
@@ -444,6 +361,48 @@ function SiteArea({
         />
       )}
     </section>
+  );
+}
+
+function RenameForm({
+  actions,
+  editor,
+  title,
+}: {
+  readonly actions: NamedResourceActions;
+  readonly editor: NamedResourceEditor;
+  readonly title: "Location" | "Site";
+}): ReactElement {
+  return (
+    <form
+      className="inline-edit"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void actions.saveRename();
+      }}
+    >
+      <TextInput
+        autoComplete={title === "Location" ? "off" : "organization"}
+        htmlName={title === "Location" ? "locationName" : "siteName"}
+        isRequired
+        label={`${title} display name`}
+        {...(editor.error === undefined
+          ? {}
+          : { status: { message: editor.error, type: "error" } })}
+        value={editor.name}
+        onChange={actions.setRename}
+      />
+      <div className="card-actions">
+        <Button
+          isDisabled={actions.savingRename !== null && actions.savingRename !== editor}
+          isLoading={actions.savingRename === editor}
+          label="Save"
+          type="submit"
+          variant="primary"
+        />
+        <Button label="Cancel" variant="ghost" onClick={actions.cancelRename} />
+      </div>
+    </form>
   );
 }
 

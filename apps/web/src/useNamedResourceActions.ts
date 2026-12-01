@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { MutationCompletion } from "./useCatalogue.ts";
 
@@ -29,10 +29,17 @@ const definitions = {
 export type NamedResourceEditor = {
   readonly id: string;
   readonly name: string;
+  readonly error?: string;
 };
+
+type RenameState = { readonly editor: NamedResourceEditor | null } & (
+  | { readonly phase: "ready" }
+  | { readonly phase: "saving"; readonly submitted: NamedResourceEditor }
+);
 
 export type NamedResourceActions = {
   readonly editor: NamedResourceEditor | null;
+  readonly savingRename: NamedResourceEditor | null;
   readonly beginRename: (id: string, name: string) => void;
   readonly cancelRename: () => void;
   readonly remove: (id: string) => Promise<boolean>;
@@ -51,8 +58,19 @@ export function useNamedResourceActions({
   readonly kind: NamedResourceKind;
   readonly setStatus: (status: string) => void;
 }): NamedResourceActions {
-  const [editor, setEditor] = useState<NamedResourceEditor | null>(null);
+  const [rename, renderRename] = useState<RenameState>({ phase: "ready", editor: null });
+  // Event handlers can run again before React commits the updated editor.
+  const current = useRef(rename);
   const definition = definitions[kind];
+
+  function setRenameState(next: RenameState): void {
+    current.current = next;
+    renderRename(next);
+  }
+
+  function setEditor(editor: NamedResourceEditor | null): void {
+    setRenameState({ ...current.current, editor });
+  }
 
   function beginRename(id: string, name: string): void {
     setEditor({ id, name });
@@ -63,33 +81,53 @@ export function useNamedResourceActions({
   }
 
   function setRename(name: string): void {
-    setEditor((current) => (current === null ? null : { ...current, name }));
+    const { editor } = current.current;
+    if (editor !== null) setEditor({ id: editor.id, name });
   }
 
   async function saveRename(): Promise<boolean> {
-    if (editor === null) {
-      return false;
-    }
+    const { editor, phase } = current.current;
+    if (editor === null || phase === "saving") return false;
     if (editor.name.trim() === "") {
       setStatus(`Enter a ${definition.label} name before saving.`);
+      setEditor({ ...editor, error: `${definition.title} name is required.` });
       return false;
     }
+    const submitted = { id: editor.id, name: editor.name };
+    setRenameState({ phase: "saving", submitted, editor: submitted });
     setStatus(`Updating ${definition.label}...`);
-    const response = await fetch(`${definition.collectionPath}/${encodeURIComponent(editor.id)}`, {
-      method: "PATCH",
-      headers: jsonHeaders(await getAuthHeaders()),
-      body: JSON.stringify({ name: editor.name }),
-    });
-    if (!response.ok) {
-      setStatus(`${definition.title} was not updated.`);
-      return false;
+    try {
+      const error = await patchName(submitted);
+      if (current.current.editor === submitted) {
+        setEditor(error === null ? null : { ...submitted, error });
+      }
+      if (error !== null) return false;
+      await completeMutation({
+        refresh: "catalogue",
+        successMessage: `${definition.title} updated.`,
+      });
+      return true;
+    } finally {
+      setRenameState({ phase: "ready", editor: current.current.editor });
     }
-    setEditor(null);
-    await completeMutation({
-      refresh: "catalogue",
-      successMessage: `${definition.title} updated.`,
-    });
-    return true;
+  }
+
+  async function patchName(editor: NamedResourceEditor): Promise<string | null> {
+    try {
+      const response = await fetch(
+        `${definition.collectionPath}/${encodeURIComponent(editor.id)}`,
+        {
+          method: "PATCH",
+          headers: jsonHeaders(await getAuthHeaders()),
+          body: JSON.stringify({ name: editor.name }),
+        },
+      );
+      if (response.ok) return null;
+      setStatus(`${definition.title} was not updated.`);
+      return `${definition.title} was not updated. Try again.`;
+    } catch {
+      return `${definition.title} was not updated. Check your connection and try again.`;
+    }
   }
 
   async function remove(id: string): Promise<boolean> {
@@ -110,7 +148,8 @@ export function useNamedResourceActions({
   }
 
   return {
-    editor,
+    editor: rename.editor,
+    savingRename: rename.phase === "saving" ? rename.submitted : null,
     beginRename,
     cancelRename,
     remove,

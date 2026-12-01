@@ -30,6 +30,80 @@ describe("useNamedResourceActions", () => {
     expect(result.current.editor).toBeNull();
   });
 
+  it.each(["edit", "switch", "reopen"] as const)(
+    "preserves the replacement draft when a saved rename completes after %s",
+    async (replacement) => {
+      const request = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => request.promise),
+      );
+      const { result, completeMutation } = setup("site");
+      act(() => {
+        result.current.beginRename("site-1", "Home");
+      });
+      let save: Promise<boolean>;
+      act(() => {
+        save = result.current.saveRename();
+      });
+      act(() => {
+        if (replacement === "edit") result.current.setRename("Home cellar");
+        else if (replacement === "switch") result.current.beginRename("site-2", "Beach");
+        else {
+          result.current.cancelRename();
+          result.current.beginRename("site-1", "Home");
+        }
+      });
+      const draft = result.current.editor;
+      await act(async () => {
+        request.resolve(new Response(null, { status: 204 }));
+        expect(await save).toBe(true);
+      });
+      expect(result.current.editor).toEqual(draft);
+      expect(completeMutation).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("admits one rename at a time, including while the committed change refreshes", async () => {
+    const request = Promise.withResolvers<Response>();
+    const refresh = Promise.withResolvers<boolean>();
+    const send = vi.fn(async () => request.promise);
+    vi.stubGlobal("fetch", send);
+    const { result, completeMutation } = setup("site");
+    completeMutation.mockImplementationOnce(async () => {
+      await refresh.promise;
+    });
+    act(() => {
+      result.current.beginRename("site-1", "Home");
+    });
+    let first: Promise<boolean>;
+    await act(async () => {
+      first = result.current.saveRename();
+      expect(await result.current.saveRename()).toBe(false);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.savingRename).toBe(result.current.editor);
+    await act(async () => {
+      request.resolve(new Response(null, { status: 204 }));
+    });
+    expect(result.current.editor).toBeNull();
+    expect(completeMutation).toHaveBeenCalledOnce();
+    act(() => {
+      result.current.beginRename("site-2", "Beach");
+    });
+    await act(async () => {
+      expect(await result.current.saveRename()).toBe(false);
+      refresh.resolve(true);
+      expect(await first).toBe(true);
+    });
+    expect(result.current.savingRename).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      expect(await result.current.saveRename()).toBe(true);
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     {
       id: "location-1",
@@ -125,7 +199,11 @@ describe("useNamedResourceActions", () => {
     expect(saved).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(setStatus).toHaveBeenLastCalledWith("Enter a location name before saving.");
-    expect(result.current.editor).toEqual({ id: "location-1", name: " " });
+    expect(result.current.editor).toEqual({
+      id: "location-1",
+      name: " ",
+      error: "Location name is required.",
+    });
 
     act(() => {
       result.current.setRename("Cellar");
@@ -136,7 +214,11 @@ describe("useNamedResourceActions", () => {
     expect(saved).toBe(false);
     expect(setStatus).toHaveBeenLastCalledWith("Location was not updated.");
     expect(completeMutation).not.toHaveBeenCalled();
-    expect(result.current.editor).toEqual({ id: "location-1", name: "Cellar" });
+    expect(result.current.editor).toEqual({
+      id: "location-1",
+      name: "Cellar",
+      error: "Location was not updated. Try again.",
+    });
   });
 
   it.each([
@@ -207,7 +289,7 @@ describe("useNamedResourceActions", () => {
     expect(result.current.editor).toBeNull();
   });
 
-  it("leaves network failures for the UI operation handler", async () => {
+  it("keeps the failed rename editable with connection feedback", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -221,10 +303,14 @@ describe("useNamedResourceActions", () => {
     });
 
     await act(async () => {
-      await expect(result.current.saveRename()).rejects.toThrow("offline");
+      expect(await result.current.saveRename()).toBe(false);
     });
     expect(completeMutation).not.toHaveBeenCalled();
-    expect(result.current.editor).toEqual({ id: "site-1", name: "Home cellar" });
+    expect(result.current.editor).toEqual({
+      id: "site-1",
+      name: "Home cellar",
+      error: "Site was not updated. Check your connection and try again.",
+    });
   });
 });
 
