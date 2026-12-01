@@ -8,6 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 import { initialFormState, type FormState } from "./inventory-model.ts";
 import { BottleQuantityInput, BottleTextInput } from "./BottleFormFields.tsx";
 
+const quantityError = /Quantity must be a whole number from 1 to 24\./u;
+
 function Harness({
   defaults = initialFormState,
   onSubmit = vi.fn(),
@@ -73,7 +75,7 @@ describe("ASTRYX react-hook-form fields", () => {
   it("captures an invalid typed quantity on blur instead of submitting the old value", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(
+    const { container } = render(
       <Harness
         defaults={{ ...initialFormState, wineryName: "Rowlee Wines" }}
         onSubmit={(values) => {
@@ -89,7 +91,8 @@ describe("ASTRYX react-hook-form fields", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(quantity).not.toHaveValue("1");
-    expect(await screen.findByText("Quantity must be a whole number from 1 to 24.")).toBeVisible();
+    expect(await within(container).findByText(quantityError)).toBeVisible();
+    expect(quantity).toHaveAccessibleDescription(quantityError);
   });
 });
 
@@ -117,7 +120,7 @@ describe("quantity drafts", () => {
   it("rejects a fractional draft instead of submitting the old value", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(
+    const { container } = render(
       <Harness
         defaults={{ ...initialFormState, wineryName: "Rowlee Wines" }}
         onSubmit={(values) => {
@@ -131,6 +134,7 @@ describe("quantity drafts", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(onSubmit).not.toHaveBeenCalled();
     expect(quantity).not.toHaveValue("1");
-    expect(await screen.findByText("Quantity must be a whole number from 1 to 24.")).toBeVisible();
+    expect(await within(container).findByText(quantityError)).toBeVisible();
+    expect(quantity).toHaveAccessibleDescription(quantityError);
   });
 });
