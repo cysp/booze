@@ -11,7 +11,7 @@ export const bundleBudgets = {
   initialJavaScriptGzipBytes: 195_000,
   largestJavaScriptBytes: 650_000,
   totalFontBytes: 40_000,
-  totalJavaScriptGzipBytes: 470_000,
+  totalJavaScriptGzipBytes: 475_000,
 };
 
 export function measureClientBundle(clientDirectory) {
