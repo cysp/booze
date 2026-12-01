@@ -411,7 +411,7 @@ function LinkedCaptureReview({
     };
   }, [link.id, link.revision, getAuthHeaders, version]);
   return (
-    <section className="workspace" aria-label="Linked photo capture">
+    <section className="workspace linked-capture" aria-label="Linked photo capture">
       <h2>{capture ? captureTitle(capture) : "Photo capture"}</h2>
       {capture === null && !message ? <p role="status">Loading capture details…</p> : null}
       {message ? <p role="alert">{message}</p> : null}
