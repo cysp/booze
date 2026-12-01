@@ -113,6 +113,48 @@ describe("bounded page reads", () => {
     });
     expect(result.current.page?.data[0]?.id).toBe("new");
   });
+
+  it.each(["path", "actor"] as const)(
+    "keeps the failure with its query when the %s changes",
+    async (changed) => {
+      const retry = Promise.withResolvers<Response>();
+      const fresh = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response(null, { status: 503 }))
+          .mockReturnValueOnce(retry.promise)
+          .mockReturnValueOnce(fresh.promise),
+      );
+      const { result, rerender } = renderHook(
+        ({ getAuthHeaders, path }) => useReadPage({ active: true, getAuthHeaders, path, schema }),
+        { initialProps: { getAuthHeaders: firstAuth, path: "/api/items" } },
+      );
+      await waitFor(() => {
+        expect(result.current.error).not.toBeNull();
+      });
+      let pendingRetry: Promise<unknown>;
+      act(() => {
+        pendingRetry = result.current.refresh();
+      });
+      expect(result.current.isRefreshing).toBe(true);
+      expect(result.current.error).not.toBeNull();
+      rerender({
+        getAuthHeaders: changed === "actor" ? secondAuth : firstAuth,
+        path: changed === "path" ? "/api/items?query=new" : "/api/items",
+      });
+      expect(result.current.isLoading).toBe(true);
+      expect(result.current.error).toBeNull();
+      await act(async () => {
+        retry.resolve(new Response(null, { status: 503 }));
+        expect(await pendingRetry).toBe("superseded");
+        fresh.resolve(page("new"));
+      });
+      expect(result.current.page?.data[0]?.id).toBe("new");
+      expect(result.current.error).toBeNull();
+    },
+  );
   it("ignores older refresh success after a newer read fails and keeps retryable stale data", async () => {
     let requests = 0;
     let resolve: ((response: Response) => void) | undefined;
@@ -148,6 +190,31 @@ describe("bounded page reads", () => {
     expect(result.current.error).not.toBeNull();
     await act(async () => result.current.refresh());
     expect(result.current.error).toBeNull();
+  });
+  it("retains the last successful page when a different query fails while offline", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(page("cached")).mockRejectedValue(new Error("offline")),
+    );
+    const { result, rerender } = renderHook(
+      ({ path }) => useReadPage({ active: true, getAuthHeaders: auth, path, schema }),
+      { initialProps: { path: "/api/items?query=a" } },
+    );
+    await waitFor(() => {
+      expect(result.current.page?.data[0]?.id).toBe("cached");
+    });
+    rerender({ path: "/api/items?query=b" });
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    expect(result.current.page).toBeNull();
+    rerender({ path: "/api/items?query=a" });
+    expect(result.current.page?.data[0]?.id).toBe("cached");
+    expect(result.current.error).toBeNull();
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    expect(result.current.page?.data[0]?.id).toBe("cached");
   });
   it("cannot populate another actor with an old in-flight request or previous data", async () => {
     let resolve: ((response: Response) => void) | undefined;
@@ -217,5 +284,29 @@ describe("bounded page reads", () => {
       expect(await previousRefresh()).toBe("superseded");
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("supersedes both an outstanding refresh and a retained callback on unmount", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const send = vi.fn(async () => page("first"));
+    vi.stubGlobal("fetch", send);
+    const { result, unmount } = renderHook(() =>
+      useReadPage({ active: true, getAuthHeaders: auth, path: "/api/items", schema }),
+    );
+    await waitFor(() => {
+      expect(result.current.page).not.toBeNull();
+    });
+    const refresh = result.current.refresh;
+    send.mockReturnValueOnce(pending.promise);
+    let outstanding = Promise.resolve<unknown>(null);
+    await act(async () => {
+      outstanding = refresh();
+    });
+    unmount();
+    send.mockClear();
+    expect(await refresh()).toBe("superseded");
+    expect(send).not.toHaveBeenCalled();
+    pending.resolve(page("late"));
+    expect(await outstanding).toBe("superseded");
   });
 });

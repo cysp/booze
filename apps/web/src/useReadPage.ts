@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { z } from "zod";
 
 export type AuthHeadersProvider = () => Promise<Record<string, string>>;
@@ -8,6 +8,16 @@ type ReadPage = {
   readonly totalCount: number;
   readonly nextPageToken: string | null;
 };
+
+type ReadQuery = { readonly path: string; readonly getAuthHeaders: AuthHeadersProvider };
+type CachedPage<Page> = ReadQuery & { readonly page: Page };
+type PageResult<Page> =
+  | { readonly status: "loaded"; readonly cached: CachedPage<Page> }
+  | {
+      readonly status: "failed";
+      readonly query: ReadQuery;
+      readonly cached: CachedPage<Page> | null;
+    };
 
 export type ReadPageController<Page> = {
   readonly page: Page | null;
@@ -72,31 +82,24 @@ export function useReadPage<Page extends ReadPage>({
   readonly path: string;
   readonly schema: z.ZodType<Page> | (() => Promise<z.ZodType<Page>>);
 }): ReadPageController<Page> {
-  const [loaded, setLoaded] = useState<{
-    readonly path: string;
-    readonly getAuthHeaders: AuthHeadersProvider;
-    readonly page: Page;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [settled, setSettled] = useState<PageResult<Page> | null>(null);
   const [pending, setPending] = useState(false);
   const requestVersion = useRef(0);
-  const currentRequest = useRef({ active, getAuthHeaders, path });
-  currentRequest.current = { active, getAuthHeaders, path };
-  const page =
-    loaded?.path === path && loaded.getAuthHeaders === getAuthHeaders ? loaded.page : null;
-  const pageRef = useRef(page);
-  pageRef.current = page;
+  const currentRead = useRef<{
+    readonly request: (append: boolean) => Promise<RefreshResult>;
+    page: Page | null;
+  } | null>(null);
+  const matchesQuery = (query: ReadQuery) =>
+    query.path === path && query.getAuthHeaders === getAuthHeaders;
+  const cached = settled?.cached;
+  const page = cached && matchesQuery(cached) ? cached.page : null;
+  const failed = settled?.status === "failed" && matchesQuery(settled.query);
 
   const request = useCallback(
-    async (append: boolean): Promise<RefreshResult> => {
-      if (
-        !active ||
-        !currentRequest.current.active ||
-        currentRequest.current.path !== path ||
-        currentRequest.current.getAuthHeaders !== getAuthHeaders
-      )
-        return "superseded";
-      const previous = pageRef.current;
+    async function read(append: boolean): Promise<RefreshResult> {
+      const current = currentRead.current;
+      if (!active || current?.request !== read) return "superseded";
+      const previous = current.page;
       if (append && previous?.nextPageToken === null) return "refreshed";
       requestVersion.current += 1;
       const version = requestVersion.current;
@@ -104,34 +107,45 @@ export function useReadPage<Page extends ReadPage>({
       const parameters = new URL(path, window.location.origin);
       if (append && previous !== null && previous.nextPageToken !== null)
         parameters.searchParams.set("pageToken", previous.nextPageToken);
-      const isCurrent = () =>
-        version === requestVersion.current &&
-        currentRequest.current.active &&
-        currentRequest.current.path === path &&
-        currentRequest.current.getAuthHeaders === getAuthHeaders;
+      function finishRequest() {
+        const owner = currentRead.current;
+        if (owner?.request !== read || version !== requestVersion.current) return null;
+        setPending(false);
+        return owner;
+      }
       try {
         const response = await fetchCatalogueQuery(parameters, await getAuthHeaders());
         if (!response.ok) throw new Error("Read failed");
         const parser = typeof schema === "function" ? await schema() : schema;
         const next = parser.parse(await response.json());
-        if (!isCurrent()) return "superseded";
-        const result =
+        const owner = finishRequest();
+        if (owner === null) return "superseded";
+        const loaded =
           append && previous !== null
             ? { ...next, data: mergeRows(previous.data, next.data) }
             : next;
-        setLoaded({ path, getAuthHeaders, page: result });
-        setError(null);
+        owner.page = loaded;
+        setSettled({ status: "loaded", cached: { path, getAuthHeaders, page: loaded } });
         return "refreshed";
       } catch (cause) {
-        if (!isCurrent()) return "superseded";
-        setError("Latest data could not be refreshed. Try again.");
+        if (finishRequest() === null) return "superseded";
+        setSettled((last) => ({
+          status: "failed",
+          query: { path, getAuthHeaders },
+          cached: last?.cached ?? null,
+        }));
         throw cause;
-      } finally {
-        if (isCurrent()) setPending(false);
       }
     },
     [active, getAuthHeaders, path, schema],
   );
+  // Only the callback for the committed query can start or settle reads.
+  useLayoutEffect(() => {
+    currentRead.current = { request, page };
+    return () => {
+      currentRead.current = null;
+    };
+  }, [page, request]);
   const refresh = useCallback(async () => request(false), [request]);
   const loadMore = useCallback(async () => request(true), [request]);
   useEffect(() => {
@@ -144,13 +158,10 @@ export function useReadPage<Page extends ReadPage>({
         }
       })();
     else setPending(false);
-    return () => {
-      requestVersion.current += 1;
-    };
   }, [active, refresh]);
   return {
     page,
-    error,
+    error: failed ? "Latest data could not be refreshed. Try again." : null,
     isLoading: active && page === null && pending,
     isRefreshing: pending,
     refresh,

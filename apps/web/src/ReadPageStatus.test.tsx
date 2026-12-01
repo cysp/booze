@@ -129,6 +129,8 @@ describe("ReadPageStatus reveal focus", () => {
       await load.promise.catch(() => null);
     });
     expect(screen.getByRole("alert")).toHaveTextContent("More bottles could not be loaded");
+    rerender(page({ visibleCount: 0, onLoadMore, getTarget }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     rerender(page({ visibleCount: 2, onLoadMore, getTarget }));
     expect(getTarget).not.toHaveBeenCalled();
   });

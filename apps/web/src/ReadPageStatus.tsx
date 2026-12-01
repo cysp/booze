@@ -1,11 +1,9 @@
 import { Button } from "@astryxdesign/core/Button";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 
-type RevealRequest = {
-  readonly firstIndex: number;
-  readonly version: number;
-  readonly complete: boolean;
-};
+type Reveal =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" | "waitingForRow" | "failed"; readonly firstIndex: number };
 
 export function ReadPageStatus({
   itemLabel,
@@ -24,64 +22,54 @@ export function ReadPageStatus({
   readonly onLoadMore: () => Promise<unknown>;
   readonly getRevealFocusTarget: (firstRevealedIndex: number) => HTMLElement | null;
 }): ReactElement {
-  const [failed, setFailed] = useState(false);
-  const [reveal, setReveal] = useState<RevealRequest | null>(null);
-  const requestVersion = useRef(0);
+  const [reveal, setReveal] = useState<Reveal>({ status: "idle" });
 
-  useEffect(
-    () => () => {
-      requestVersion.current += 1;
-    },
-    [],
-  );
   useEffect(() => {
-    if (reveal === null) return;
+    if (reveal.status === "idle") return;
     if (visibleCount < reveal.firstIndex) {
-      requestVersion.current += 1;
-      setReveal(null);
-    } else if (reveal.complete) {
+      setReveal({ status: "idle" });
+    } else if (reveal.status === "waitingForRow") {
       if (visibleCount > reveal.firstIndex) {
         const target = getRevealFocusTarget(reveal.firstIndex);
         if (target !== null) {
           target.focus();
-          setReveal(null);
+          setReveal({ status: "idle" });
         }
       } else if (!hasMore && !isLoading) {
-        setReveal(null);
+        setReveal({ status: "idle" });
       }
     }
   }, [getRevealFocusTarget, hasMore, isLoading, reveal, visibleCount]);
+
+  async function loadMore(): Promise<void> {
+    const request = { status: "loading", firstIndex: visibleCount } as const;
+    setReveal(request);
+    let next: Reveal;
+    try {
+      next =
+        (await onLoadMore()) === "superseded"
+          ? { status: "idle" }
+          : { status: "waitingForRow", firstIndex: request.firstIndex };
+    } catch {
+      next = { status: "failed", firstIndex: request.firstIndex };
+    }
+    setReveal((current) => (current === request ? next : current));
+  }
   return (
     <div className="inventory-pagination">
       <p
         aria-live="polite"
         role="status"
       >{`Showing ${visibleCount} of ${totalCount} matching ${itemLabel}`}</p>
-      {failed ? <p role="alert">More {itemLabel} could not be loaded. Try again.</p> : null}
+      {reveal.status === "failed" ? (
+        <p role="alert">More {itemLabel} could not be loaded. Try again.</p>
+      ) : null}
       {hasMore ? (
         <Button
           label="Load more"
           isLoading={isLoading}
           onClick={() => {
-            setFailed(false);
-            requestVersion.current += 1;
-            const request = {
-              firstIndex: visibleCount,
-              version: requestVersion.current,
-              complete: false,
-            };
-            setReveal(request);
-            void (async () => {
-              try {
-                const result = await onLoadMore();
-                if (request.version !== requestVersion.current) return;
-                setReveal(result === "superseded" ? null : { ...request, complete: true });
-              } catch {
-                if (request.version !== requestVersion.current) return;
-                setReveal(null);
-                setFailed(true);
-              }
-            })();
+            void loadMore();
           }}
         />
       ) : null}
