@@ -16,122 +16,107 @@ export type DestructiveActionDialogProps = {
   readonly onSuccess?: () => void;
 };
 
-export function DestructiveActionDialog({
+type DialogAction =
+  | { readonly status: "ready" | "pending" | "failed" }
+  | { readonly status: "closing"; readonly afterClose: () => void };
+
+export function DestructiveActionDialog(props: DestructiveActionDialogProps): ReactElement {
+  return props.isOpen ? <OpenDestructiveActionDialog {...props} /> : <></>;
+}
+
+function OpenDestructiveActionDialog({
   actionLabel,
   description,
   fallbackFocus,
   failureMessage,
-  isOpen,
   returnFocusRef,
   title,
   onAction,
   onOpenChange,
   onSuccess,
 }: DestructiveActionDialogProps): ReactElement {
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, setIsPending] = useState(false);
-  const isPendingRef = useRef(false);
-  const actionRef = useRef<HTMLButtonElement>(null);
+  const action = useRef<DialogAction>({ status: "ready" });
+  const [status, setStatus] = useState(action.current.status);
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const fallbackReturnFocusRef = useRef<HTMLElement | null>(null);
-  const afterCloseRef = useRef<(() => void) | null>(null);
   const descriptionId = useId();
 
-  useEffect(() => {
-    if (isOpen) {
-      const activeElement = document.activeElement;
-      if (
-        returnFocusRef === undefined &&
-        fallbackReturnFocusRef.current === null &&
-        activeElement instanceof HTMLElement &&
-        activeElement !== actionRef.current &&
-        activeElement !== cancelRef.current
-      ) {
-        fallbackReturnFocusRef.current = activeElement;
-      }
-      setError(null);
-      cancelRef.current?.focus();
-    }
-  }, [isOpen]);
+  function transition(next: DialogAction): void {
+    action.current = next;
+    setStatus(next.status);
+  }
 
   useEffect(() => {
-    // Focus only after React has committed the enabled recovery control.
-    if (error !== null && !isPending) {
-      cancelRef.current?.focus();
+    const activeElement = document.activeElement;
+    if (
+      returnFocusRef === undefined &&
+      fallbackReturnFocusRef.current === null &&
+      activeElement instanceof HTMLElement &&
+      activeElement !== confirmRef.current &&
+      activeElement !== cancelRef.current
+    ) {
+      fallbackReturnFocusRef.current = activeElement;
     }
-  }, [error, isPending]);
-
-  useEffect(() => {
+    cancelRef.current?.focus();
     const trapFocus = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Tab") {
         return;
       }
       if (event.shiftKey && document.activeElement === cancelRef.current) {
         event.preventDefault();
-        actionRef.current?.focus();
-      } else if (!event.shiftKey && document.activeElement === actionRef.current) {
+        confirmRef.current?.focus();
+      } else if (!event.shiftKey && document.activeElement === confirmRef.current) {
         event.preventDefault();
         cancelRef.current?.focus();
       }
     };
     const containFocus = (event: FocusEvent): void => {
-      if (event.target !== cancelRef.current && event.target !== actionRef.current) {
+      if (event.target !== cancelRef.current && event.target !== confirmRef.current) {
         cancelRef.current?.focus();
       }
     };
-    if (isOpen) {
-      document.addEventListener("keydown", trapFocus);
-      document.addEventListener("focusin", containFocus);
-    }
+    document.addEventListener("keydown", trapFocus);
+    document.addEventListener("focusin", containFocus);
     return () => {
       document.removeEventListener("keydown", trapFocus);
       document.removeEventListener("focusin", containFocus);
       // The owner has committed the close and the modal no longer traps focus.
-      const afterClose = afterCloseRef.current;
-      afterCloseRef.current = null;
-      afterClose?.();
+      const previous = action.current;
+      action.current = { status: "ready" };
+      if (previous.status === "closing") previous.afterClose();
     };
-  }, [isOpen]);
+  }, []);
+
+  useEffect(() => {
+    // Focus only after React has committed the enabled recovery control.
+    if (status === "failed") cancelRef.current?.focus();
+  }, [status]);
 
   async function runAction(): Promise<void> {
-    if (isPendingRef.current) {
-      return;
-    }
-    isPendingRef.current = true;
-    setIsPending(true);
-    setError(null);
+    if (action.current.status === "pending" || action.current.status === "closing") return;
+    const request = { status: "pending" } as const;
+    transition(request);
+    let confirmed = false;
     try {
-      if (await onAction()) {
-        finishPending();
-        closeAndRestoreFocus("confirmed");
-        return;
-      }
-      setError(failureMessage);
+      confirmed = await onAction();
     } catch {
-      setError(failureMessage);
+      // A rejected action can be retried in the same dialog.
     }
-    finishPending();
+    if (action.current !== request) return;
+    if (confirmed) closeAndRestoreFocus("confirmed");
+    else transition({ status: "failed" });
   }
 
   function changeOpen(nextIsOpen: boolean): void {
-    if (!isPendingRef.current) {
-      if (nextIsOpen) {
-        onOpenChange(true);
-      } else {
-        closeAndRestoreFocus("cancelled");
-      }
-    }
-  }
-
-  function finishPending(): void {
-    isPendingRef.current = false;
-    setIsPending(false);
+    if (action.current.status === "pending" || action.current.status === "closing") return;
+    if (nextIsOpen) onOpenChange(true);
+    else closeAndRestoreFocus("cancelled");
   }
 
   function closeAndRestoreFocus(outcome: "confirmed" | "cancelled"): void {
-    afterCloseRef.current = () => {
+    function afterClose(): void {
       const trigger = returnFocusRef?.current ?? fallbackReturnFocusRef.current;
-      fallbackReturnFocusRef.current = null;
       const connectedTrigger = trigger?.isConnected === true ? trigger : null;
       const fallback = fallbackFocus?.();
       // A committed deletion can leave its trigger mounted until the next catalogue render.
@@ -139,19 +124,16 @@ export function DestructiveActionDialog({
         outcome === "confirmed" ? (fallback ?? connectedTrigger) : (connectedTrigger ?? fallback);
       target?.focus();
       if (outcome === "confirmed") onSuccess?.();
-    };
+    }
+    transition({ status: "closing", afterClose });
     onOpenChange(false);
-  }
-
-  if (!isOpen) {
-    return <></>;
   }
 
   return (
     <Dialog
       aria-describedby={descriptionId}
       aria-label={title}
-      isOpen={isOpen}
+      isOpen
       purpose="form"
       role="alertdialog"
       width={440}
@@ -162,11 +144,11 @@ export function DestructiveActionDialog({
         <p className="field-hint" id={descriptionId}>
           {description}
         </p>
-        {error === null ? null : <Banner role="alert" status="error" title={error} />}
+        {status === "failed" ? <Banner role="alert" status="error" title={failureMessage} /> : null}
         <div className="dialog-actions">
           <Button
             ref={cancelRef}
-            isDisabled={isPending}
+            isDisabled={status === "pending" || status === "closing"}
             label="Cancel"
             variant="ghost"
             onClick={() => {
@@ -174,8 +156,9 @@ export function DestructiveActionDialog({
             }}
           />
           <Button
-            ref={actionRef}
-            isLoading={isPending}
+            ref={confirmRef}
+            isLoading={status === "pending"}
+            isDisabled={status === "closing"}
             label={actionLabel}
             variant="destructive"
             onClick={() => {
