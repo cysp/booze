@@ -13,10 +13,6 @@ permissions:
   contents: read
   deployments: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref_name }}
-  cancel-in-progress: false
-
 jobs:
   cloudflare-deploy:
     if: >-
@@ -27,6 +23,9 @@ jobs:
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: deploy-main
+      queue: max
 
     environment:
       name: production
@@ -55,7 +54,20 @@ jobs:
       - name: Build Worker and browser assets
         run: pnpm --filter @chikachow/booze-web run build
 
+      - name: Check that the tested commit is still on the tip of main
+        id: release
+        shell: bash
+        run: |
+          main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          tested=$(git rev-parse HEAD)
+          if [[ "$tested" == "$main" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping superseded commit $tested. The tip of main is $main."
+          fi
+
       - name: Apply D1 migrations
+        if: steps.release.outputs.current == 'true'
         run: pnpm --filter @chikachow/booze-web exec wrangler d1 migrations apply booze --remote
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -63,6 +75,7 @@ jobs:
           WRANGLER_WRITE_LOGS: "false"
 
       - name: Deploy Worker
+        if: steps.release.outputs.current == 'true'
         run: pnpm --filter @chikachow/booze-web exec wrangler deploy
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -70,4 +83,5 @@ jobs:
           WRANGLER_WRITE_LOGS: "false"
 
       - name: Probe deployment
+        if: steps.release.outputs.current == 'true'
         run: curl --fail --silent --show-error https://booze.chikachow.workers.dev/healthz
