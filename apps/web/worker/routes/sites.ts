@@ -8,14 +8,14 @@ import {
   type BoozeDatabase,
 } from "@chikachow/booze-db";
 import { asc, eq, sql } from "drizzle-orm";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { siteResourceSchema, type SiteResource } from "../../shared/catalogue-resources.ts";
 
 import { requireAuthenticatedUser, requireSitePermission, upsertSite } from "../api/auth.ts";
 import { created, locationHeader, noContent } from "../api/http.ts";
-import { readRequestJson } from "../api/request-body.ts";
+import { readMutationId, readEntityPatch, readRequestJson } from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 import { operationConstraintFailed, operationPermissionGuard } from "../operation-transaction.ts";
 import { deleteSiteData, tryDrainR2ObjectDeletionQueue } from "../deletion.ts";
@@ -62,8 +62,12 @@ export const siteRoutes = new Hono<{ Bindings: Bindings }>()
       locationHeader(`/api/sites/${encodeURIComponent(result.siteId)}`),
     );
   })
-  .patch("/sites/:siteId", async (context) => {
-    const payload = updateSiteSchema.parse(await readRequestJson(context.req.raw));
+  .on("PATCH", ["/sites/:siteId", "/sites"], async (context) => {
+    const { id: siteId, patch } = await readEntityPatch(
+      context.req.raw,
+      context.req.param("siteId"),
+    );
+    const payload = updateSiteSchema.parse(patch);
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
       database,
@@ -71,7 +75,6 @@ export const siteRoutes = new Hono<{ Bindings: Bindings }>()
       headers: context.req.raw.headers,
       secretKey: context.env.CLERK_SECRET_KEY,
     });
-    const siteId = context.req.param("siteId");
 
     await requireSitePermission({
       database,
@@ -105,40 +108,43 @@ export const siteRoutes = new Hono<{ Bindings: Bindings }>()
 
     return context.json({ data: { id: siteId, name: payload.name } });
   })
-  .delete("/sites/:siteId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    const siteId = context.req.param("siteId");
+  .on("DELETE", "/sites/:siteId", deleteSite)
+  .on("POST", "/sites/delete", deleteSite);
 
-    await requireSitePermission({
-      database,
-      permission: "site.manage",
+async function deleteSite(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const authenticatedUser = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
+  });
+  const siteId = await readMutationId(context.req.raw, context.req.param("siteId"));
+
+  await requireSitePermission({
+    database,
+    permission: "site.manage",
+    siteId,
+    userId: authenticatedUser.userId,
+  });
+  if (
+    !(await deleteSiteData({
+      database: context.env.DB,
       siteId,
       userId: authenticatedUser.userId,
+    }))
+  ) {
+    throw new HTTPException(409, {
+      message: "Wait for capture processing to finish before deleting this site",
     });
-    if (
-      !(await deleteSiteData({
-        database: context.env.DB,
-        siteId,
-        userId: authenticatedUser.userId,
-      }))
-    ) {
-      throw new HTTPException(409, {
-        message: "Wait for capture processing to finish before deleting this site",
-      });
-    }
-    await tryDrainR2ObjectDeletionQueue({
-      bucket: context.env.IMAGE_BUCKET,
-      database: context.env.DB,
-    });
-
-    return noContent();
+  }
+  await tryDrainR2ObjectDeletionQueue({
+    bucket: context.env.IMAGE_BUCKET,
+    database: context.env.DB,
   });
+
+  return noContent();
+}
 
 async function listSites({
   database,

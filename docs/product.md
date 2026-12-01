@@ -119,7 +119,7 @@ Adding bottles or submitting photos requires an operation ID and an explicit sit
 
 HTTP and MCP bottle, location, wine-window, and critic-review operations share complete domain operations. Their permission guard, mutation, and audit facts commit in one batch. Audit snapshots describe the state at that commit, rather than a later resource read. An unchanged request reports a successful no-op with no invented mutation.
 
-Resource representations keep stored IDs, numeric values, and array elements intact. New-entry validation is separate from reading historical values: an old value outside today's entry limits remains visible for deliberate correction. Focused edits submit changed facts only, preserving unchanged historical values. Neither renaming a site or location nor punctuation within a grape name changes its identity.
+Resource representations keep stored IDs, numeric values, and array elements intact. New-entry validation is separate from reading historical values: an old value outside today's entry limits remains visible for deliberate correction. Browser edits, deletions, and capture actions carry the stored ID in JSON so a dot segment or a long ID can address the same record returned by a read. Focused edits submit changed facts only, preserving unchanged historical values. Neither renaming a site or location nor punctuation within a grape name changes its identity.
 
 ## Catalogue Reads
 

@@ -7,11 +7,11 @@ import {
   type BoozeDatabase,
 } from "@chikachow/booze-db";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 
 import { requireAuthenticatedUser } from "../api/auth.ts";
 import { created, locationHeader, noContent } from "../api/http.ts";
-import { readRequestJson } from "../api/request-body.ts";
+import { readMutationId, readEntityPatch, readRequestJson } from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 import {
   createStorageLocation,
@@ -51,8 +51,12 @@ export const storageLocationRoutes = new Hono<{ Bindings: Bindings }>()
       locationHeader(`/api/storage-locations/${encodeURIComponent(result.after.id)}`),
     );
   })
-  .patch("/storage-locations/:storageLocationId", async (context) => {
-    const payload = updateStorageLocationInputSchema.parse(await readRequestJson(context.req.raw));
+  .on("PATCH", ["/storage-locations/:storageLocationId", "/storage-locations"], async (context) => {
+    const { id: storageLocationId, patch } = await readEntityPatch(
+      context.req.raw,
+      context.req.param("storageLocationId"),
+    );
+    const payload = updateStorageLocationInputSchema.parse(patch);
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
       database,
@@ -62,25 +66,31 @@ export const storageLocationRoutes = new Hono<{ Bindings: Bindings }>()
     });
     const result = await updateStorageLocation({
       context: { database, userId: authenticatedUser.userId, source: "http" },
-      storageLocationId: context.req.param("storageLocationId"),
+      storageLocationId,
       input: payload,
     });
     return context.json({ data: { id: result.after.id } });
   })
-  .delete("/storage-locations/:storageLocationId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    await deleteStorageLocation({
-      context: { database, userId: authenticatedUser.userId, source: "http" },
-      storageLocationId: context.req.param("storageLocationId"),
-    });
-    return noContent();
+  .on("DELETE", "/storage-locations/:storageLocationId", deleteLocation)
+  .on("POST", "/storage-locations/delete", deleteLocation);
+
+async function deleteLocation(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const authenticatedUser = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
   });
+  await deleteStorageLocation({
+    context: { database, userId: authenticatedUser.userId, source: "http" },
+    storageLocationId: await readMutationId(
+      context.req.raw,
+      context.req.param("storageLocationId"),
+    ),
+  });
+  return noContent();
+}
 
 import type { StorageLocationResource } from "../../shared/catalogue-resources.ts";
 

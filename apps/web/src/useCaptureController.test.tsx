@@ -67,10 +67,10 @@ it("persists the review snapshot with its revision and returns the confirmed ser
     });
   });
   expect(fetchMock).toHaveBeenCalledWith(
-    "/api/bottle-captures/capture%20%23%20%2F%20%3F%20%25%20ID/review",
+    "/api/bottle-captures/review",
     expect.objectContaining({
       method: "PATCH",
-      body: JSON.stringify({ expectedRevision: 2, candidate }),
+      body: JSON.stringify({ expectedRevision: 2, candidate, captureId: "capture # / ? % ID" }),
     }),
   );
   expect(completeMutation).toHaveBeenCalledWith(expect.objectContaining({ refresh: "captures" }));
@@ -113,7 +113,7 @@ it("tracks the canonical submitted capture ID before refreshing its page", async
   expect(trackPendingCapture).toHaveBeenCalledExactlyOnceWith("capture / opaque");
 });
 
-it("keeps dot segments and long capture IDs in the body for save and confirmation", async () => {
+it("keeps dot segments and long capture IDs in the body for review, confirmation, retry and delete", async () => {
   const candidate = { wine: { wineryName: "Maker", designation: "Reserve" }, bottle: {} };
   const fetchMock = vi.fn(async () =>
     Response.json({ data: { reviewRevision: 1, reviewCandidate: candidate } }),
@@ -131,9 +131,17 @@ it("keeps dot segments and long capture IDs in the body for save and confirmatio
   );
   for (const captureId of [".", "..", "蓮".repeat(3000)]) {
     await act(async () => {
+      await result.current.retryCapture(captureId);
+      await result.current.deleteCapture(captureId);
       await result.current.saveCaptureReview(captureId, 0, candidate);
       await result.current.importCapture(captureId, undefined, { expectedReviewRevision: 1 });
     });
+    for (const action of ["retry", "delete"]) {
+      expect(fetchMock).toHaveBeenCalledWith(
+        `/api/bottle-captures/${action}`,
+        expect.objectContaining({ method: "POST", body: JSON.stringify({ id: captureId }) }),
+      );
+    }
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/bottle-captures/review",
       expect.objectContaining({

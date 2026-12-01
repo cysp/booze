@@ -124,7 +124,7 @@ describe("direct bottle detail and explicit mutations", () => {
     });
     expect(requests.filter((request) => request.method === "PATCH")).toHaveLength(1);
     expect(requests.find((request) => request.method === "PATCH")?.body).toBe(
-      JSON.stringify({ bottle: { notes: "Saved note" } }),
+      JSON.stringify({ bottle: { notes: "Saved note" }, id: original.id }),
     );
     expect(shared.completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
@@ -166,29 +166,28 @@ describe("direct bottle detail and explicit mutations", () => {
     expect(patches).toBe(1);
   });
   it("refreshes the catalogue after confirmed deletion", async () => {
-    const methods: (string | undefined)[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        methods.push(init.method);
-        return init.method === "DELETE"
-          ? new Response(null, { status: 204 })
-          : Response.json({ data: inventoryItemFixture() });
-      }),
+    const fetchMock = vi.fn(async (url: string) =>
+      url === "/api/bottles/delete"
+        ? new Response(null, { status: 204 })
+        : Response.json({ data: inventoryItemFixture({ id: "." }) }),
     );
+    vi.stubGlobal("fetch", fetchMock);
     const shared = context();
     const { result } = renderHook(() => useBottleController(shared));
     await act(async () => {
-      await result.current.openBottleDetails({ id: "bottle-1" });
+      await result.current.openBottleDetails({ id: "." });
     });
     await act(async () => {
-      expect(await result.current.deleteBottle("bottle-1")).toBe(true);
+      expect(await result.current.deleteBottle(".")).toBe(true);
     });
     act(() => {
       result.current.closeBottleDialog();
     });
     expect(result.current.dialog).toEqual({ kind: "closed" });
-    expect(methods.filter((method) => method === "DELETE")).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/bottles/delete",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ id: "." }) }),
+    );
     expect(shared.completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
       successMessage: "Bottle deleted.",

@@ -109,7 +109,7 @@ describe("useNamedResourceActions", () => {
       id: "location-1",
       kind: "location" as const,
       name: "Upstairs cellar",
-      path: "/api/storage-locations/location-1",
+      path: "/api/storage-locations",
       pendingStatus: "Updating location...",
       successMessage: "Location updated.",
     },
@@ -117,7 +117,7 @@ describe("useNamedResourceActions", () => {
       id: "site-1",
       kind: "site" as const,
       name: "Home cellar",
-      path: "/api/sites/site-1",
+      path: "/api/sites",
       pendingStatus: "Updating site...",
       successMessage: "Site updated.",
     },
@@ -138,7 +138,7 @@ describe("useNamedResourceActions", () => {
 
     expect(saved).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(example.path, {
-      body: JSON.stringify({ name: example.name }),
+      body: JSON.stringify({ id: example.id, name: example.name }),
       headers: {
         authorization: "Bearer test",
         "content-type": "application/json",
@@ -155,32 +155,37 @@ describe("useNamedResourceActions", () => {
   });
 
   it.each(["location", "site"] as const)(
-    "encodes the full opaque %s ID for rename and delete",
+    "keeps the full opaque %s ID in rename and delete bodies",
     async (kind) => {
       const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
       vi.stubGlobal("fetch", fetchMock);
       const { result } = setup(kind);
-      const id = "legacy # / ? % ID";
-      act(() => {
-        result.current.beginRename(id, "Renamed");
-      });
-      await act(async () => {
-        await result.current.saveRename();
-      });
-      await act(async () => {
-        await result.current.remove(id);
-      });
       const collection = kind === "site" ? "sites" : "storage-locations";
-      expect(fetchMock.mock.calls).toEqual([
-        [
-          `/api/${collection}/legacy%20%23%20%2F%20%3F%20%25%20ID`,
-          expect.objectContaining({ method: "PATCH" }),
-        ],
-        [
-          `/api/${collection}/legacy%20%23%20%2F%20%3F%20%25%20ID`,
-          expect.objectContaining({ method: "DELETE" }),
-        ],
-      ]);
+      for (const id of ["legacy # / ? % ID", ".", "..", "蓮".repeat(3000)]) {
+        act(() => {
+          result.current.beginRename(id, "Renamed");
+        });
+        await act(async () => {
+          await result.current.saveRename();
+        });
+        await act(async () => {
+          await result.current.remove(id);
+        });
+        expect(fetchMock.mock.calls).toEqual([
+          [
+            `/api/${collection}`,
+            expect.objectContaining({
+              method: "PATCH",
+              body: JSON.stringify({ id, name: "Renamed" }),
+            }),
+          ],
+          [
+            `/api/${collection}/delete`,
+            expect.objectContaining({ method: "POST", body: JSON.stringify({ id }) }),
+          ],
+        ]);
+        fetchMock.mockClear();
+      }
     },
   );
 
@@ -225,14 +230,14 @@ describe("useNamedResourceActions", () => {
     {
       id: "location-1",
       kind: "location" as const,
-      path: "/api/storage-locations/location-1",
+      path: "/api/storage-locations",
       pendingStatus: "Deleting location...",
       successMessage: "Location deleted. Bottles stayed in the site without a location.",
     },
     {
       id: "site-1",
       kind: "site" as const,
-      path: "/api/sites/site-1",
+      path: "/api/sites",
       pendingStatus: "Deleting site...",
       successMessage: "Site deleted.",
     },
@@ -247,9 +252,10 @@ describe("useNamedResourceActions", () => {
     });
 
     expect(removed).toBe(true);
-    expect(fetchMock).toHaveBeenCalledWith(example.path, {
-      headers: { authorization: "Bearer test" },
-      method: "DELETE",
+    expect(fetchMock).toHaveBeenCalledWith(example.path + "/delete", {
+      headers: { authorization: "Bearer test", "content-type": "application/json" },
+      method: "POST",
+      body: JSON.stringify({ id: example.id }),
     });
     expect(setStatus).toHaveBeenCalledWith(example.pendingStatus);
     expect(completeMutation).toHaveBeenCalledWith({

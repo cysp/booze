@@ -18,7 +18,12 @@ import { z } from "zod";
 import { requireAuthenticatedUser, requireSitePermission } from "../api/auth.ts";
 import { created, noContent } from "../api/http.ts";
 import { optionalText } from "../api/ids.ts";
-import { readDetailId, readRequestBytes, readRequestJson } from "../api/request-body.ts";
+import {
+  readDetailId,
+  readMutationId,
+  readRequestBytes,
+  readRequestJson,
+} from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 import { getCommittedCaptureImport, importReviewedCapture } from "../bottle-importer.ts";
 import type { ImportCandidate } from "../bottle-extractor.ts";
@@ -104,7 +109,7 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
   .on("POST", "/bottle-captures/detail", readCapture)
   .on("GET", "/bottle-captures/:captureId/images/:imageAssetId", readCaptureImage)
   .on("POST", "/bottle-capture-image", readCaptureImage)
-  .post("/bottle-captures/:captureId/retry", async (context) => {
+  .on("POST", ["/bottle-captures/:captureId/retry", "/bottle-captures/retry"], async (context) => {
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
       database,
@@ -113,7 +118,7 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       secretKey: context.env.CLERK_SECRET_KEY,
     });
     const capture = await getBottleCapture({
-      captureId: context.req.param("captureId"),
+      captureId: await readMutationId(context.req.raw, context.req.param("captureId")),
       database,
       userId: authenticatedUser.userId,
     });
@@ -279,52 +284,55 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       return context.json({ data: imported });
     },
   )
-  .delete("/bottle-captures/:captureId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    const capture = await getBottleCapture({
-      captureId: context.req.param("captureId"),
-      database,
-      userId: authenticatedUser.userId,
-    });
-    await requireSitePermission({
-      database,
-      permission: "site.content.write",
-      siteId: capture.siteId,
-      userId: authenticatedUser.userId,
-    });
-    if (
-      capture.status === "extracting" ||
-      capture.status === "importing" ||
-      (capture.status === "queued" && capture.errorMessage === null)
-    ) {
-      throw new HTTPException(409, {
-        message: "Wait for capture processing to finish before deleting it",
-      });
-    }
+  .on("DELETE", "/bottle-captures/:captureId", deleteCapture)
+  .on("POST", "/bottle-captures/delete", deleteCapture);
 
-    const deleted = await deleteBottleCaptureData({
-      captureId: capture.id,
-      database: context.env.DB,
-      siteId: capture.siteId,
-      userId: authenticatedUser.userId,
-    });
-    if (!deleted) {
-      throw new HTTPException(409, {
-        message: "Capture processing started before deletion. Wait for it to finish.",
-      });
-    }
-    await tryDrainR2ObjectDeletionQueue({
-      bucket: context.env.IMAGE_BUCKET,
-      database: context.env.DB,
-    });
-    return noContent();
+async function deleteCapture(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const authenticatedUser = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
   });
+  const capture = await getBottleCapture({
+    captureId: await readMutationId(context.req.raw, context.req.param("captureId")),
+    database,
+    userId: authenticatedUser.userId,
+  });
+  await requireSitePermission({
+    database,
+    permission: "site.content.write",
+    siteId: capture.siteId,
+    userId: authenticatedUser.userId,
+  });
+  if (
+    capture.status === "extracting" ||
+    capture.status === "importing" ||
+    (capture.status === "queued" && capture.errorMessage === null)
+  ) {
+    throw new HTTPException(409, {
+      message: "Wait for capture processing to finish before deleting it",
+    });
+  }
+
+  const deleted = await deleteBottleCaptureData({
+    captureId: capture.id,
+    database: context.env.DB,
+    siteId: capture.siteId,
+    userId: authenticatedUser.userId,
+  });
+  if (!deleted) {
+    throw new HTTPException(409, {
+      message: "Capture processing started before deletion. Wait for it to finish.",
+    });
+  }
+  await tryDrainR2ObjectDeletionQueue({
+    bucket: context.env.IMAGE_BUCKET,
+    database: context.env.DB,
+  });
+  return noContent();
+}
 
 function stringField(formData: FormData, name: string): string | undefined {
   const value = formData.get(name);

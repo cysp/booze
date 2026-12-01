@@ -1,5 +1,5 @@
 import { createD1Client } from "@chikachow/booze-db";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { entityIdSchema } from "../../shared/entity-id.ts";
 
@@ -13,7 +13,7 @@ import {
   replaceCriticReviewsForWine,
   upsertCriticReview,
 } from "../api/critic-reviews.ts";
-import { readRequestJson } from "../api/request-body.ts";
+import { readMutationId, readRequestJson } from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 
 const reviewSourceInputSchema = z.object({
@@ -116,13 +116,16 @@ export const criticReviewRoutes = new Hono<{ Bindings: Bindings }>()
     });
     return context.json({ data: review });
   })
-  .put("/wines/:wineVintageId/critic-reviews", async (context) => {
-    const payload = {
-      ...replaceCriticReviewsSchema
-        .omit({ wineVintageId: true })
-        .parse(await readRequestJson(context.req.raw)),
-      wineVintageId: context.req.param("wineVintageId"),
-    };
+  .on("PUT", ["/wines/:wineVintageId/critic-reviews", "/wines/critic-reviews"], async (context) => {
+    const body = await readRequestJson(context.req.raw);
+    const wineVintageId = context.req.param("wineVintageId");
+    const payload =
+      wineVintageId === undefined
+        ? replaceCriticReviewsSchema.parse(body)
+        : {
+            ...replaceCriticReviewsSchema.omit({ wineVintageId: true }).parse(body),
+            wineVintageId,
+          };
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
       database,
@@ -140,19 +143,22 @@ export const criticReviewRoutes = new Hono<{ Bindings: Bindings }>()
     });
     return context.json({ data: reviews });
   })
-  .delete("/critic-reviews/:reviewId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    await deleteCriticReview({
-      database,
-      reviewId: context.req.param("reviewId"),
-      source: "http",
-      userId: authenticatedUser.userId,
-    });
-    return new Response(null, { status: 204 });
+  .on("DELETE", "/critic-reviews/:reviewId", deleteReview)
+  .on("POST", "/critic-reviews/delete", deleteReview);
+
+async function deleteReview(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const authenticatedUser = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
   });
+  await deleteCriticReview({
+    database,
+    reviewId: await readMutationId(context.req.raw, context.req.param("reviewId")),
+    source: "http",
+    userId: authenticatedUser.userId,
+  });
+  return new Response(null, { status: 204 });
+}

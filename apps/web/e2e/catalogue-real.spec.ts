@@ -288,7 +288,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   await designation.fill("Estate Reserve");
   await producer.fill("Corrected producer");
   const [saved] = await Promise.all([
-    page.waitForResponse(`**/api/bottle-captures/${captureId}/review`),
+    page.waitForResponse("**/api/bottle-captures/review"),
     page.getByRole("button", { exact: true, name: "Save corrections" }).click(),
   ]);
   expect(saved.status(), await saved.text()).toBe(200);
@@ -336,7 +336,7 @@ test("reviews a photo capture before committing the corrected bottles through th
     await mcp.close();
   }
   const [confirmation] = await Promise.all([
-    page.waitForResponse(`**/api/bottle-captures/${captureId}/import`),
+    page.waitForResponse("**/api/bottle-captures/import"),
     page.getByRole("button", { exact: true, name: "Add bottles as new wine" }).click(),
   ]);
   expect(confirmation.status(), await confirmation.text()).toBe(200);
