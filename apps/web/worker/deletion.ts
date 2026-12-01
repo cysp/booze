@@ -313,56 +313,66 @@ export async function drainR2ObjectDeletionQueue({
       )
       .bind(deletionBatchSize)
       .all<{ readonly r2_key: string; readonly multipart_upload_id: string | null }>();
-    const keys = queued.results.map((row) => row.r2_key);
-    if (keys.length === 0) {
-      break;
-    }
-
-    try {
-      // Abort first: deleting an absent key alone cannot prevent an in-flight
-      // multipart completion from recreating it after this drain has returned.
-      for (const row of queued.results) {
-        if (row.multipart_upload_id !== null) {
+    if (queued.results.length === 0) break;
+    const keys: string[] = [];
+    let abortFailure: { error: unknown } | undefined;
+    for (const row of queued.results) {
+      if (row.multipart_upload_id !== null) {
+        if (abortFailure) continue;
+        try {
+          // An in-flight multipart completion could recreate the key after deletion.
           await bucket.resumeMultipartUpload(row.r2_key, row.multipart_upload_id).abort();
+        } catch (error) {
+          abortFailure = { error };
+          await recordDeletionFailure(database, [row.r2_key], error);
+          continue;
         }
       }
-      await bucket.delete(keys);
-    } catch (error) {
-      const message = shortQueueError(error);
+      keys.push(row.r2_key);
+    }
+    if (keys.length > 0) {
       try {
-        await database.batch(
-          keys.map((key) =>
-            database
-              .prepare(
-                `UPDATE r2_object_deletion_queue
-                 SET attempts = attempts + 1,
-                     last_error = ?,
-                     last_attempt_at = CURRENT_TIMESTAMP
-                 WHERE r2_key = ?`,
-              )
-              .bind(message, key),
-          ),
-        );
-      } catch (queueError) {
-        logError("r2_deletion_queue_failure_record_failed", {
-          error: errorDetails(queueError),
-          objectCount: keys.length,
-        });
+        await bucket.delete(keys);
+      } catch (error) {
+        await recordDeletionFailure(database, keys, error);
+        throw error;
       }
-      throw error;
+      await database.batch(
+        keys.map((key) =>
+          database.prepare("DELETE FROM r2_object_deletion_queue WHERE r2_key = ?").bind(key),
+        ),
+      );
+      deletedObjectCount += keys.length;
     }
-
-    await database.batch(
-      keys.map((key) =>
-        database.prepare("DELETE FROM r2_object_deletion_queue WHERE r2_key = ?").bind(key),
-      ),
-    );
-    deletedObjectCount += keys.length;
-    if (keys.length < deletionBatchSize) {
-      break;
-    }
+    if (abortFailure) throw abortFailure.error;
+    if (queued.results.length < deletionBatchSize) break;
   }
   return deletedObjectCount;
+}
+
+async function recordDeletionFailure(
+  database: D1Database,
+  keys: readonly string[],
+  error: unknown,
+): Promise<void> {
+  const message = shortQueueError(error);
+  try {
+    await database.batch(
+      keys.map((key) =>
+        database
+          .prepare(
+            `UPDATE r2_object_deletion_queue SET attempts = attempts + 1,
+        last_error = ?, last_attempt_at = CURRENT_TIMESTAMP WHERE r2_key = ?`,
+          )
+          .bind(message, key),
+      ),
+    );
+  } catch (queueError) {
+    logError("r2_deletion_queue_failure_record_failed", {
+      error: errorDetails(queueError),
+      objectCount: keys.length,
+    });
+  }
 }
 
 export async function tryDrainR2ObjectDeletionQueue({
