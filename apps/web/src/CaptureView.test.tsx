@@ -209,6 +209,62 @@ it("retries an unconfirmed queued start and offers cancellation while review is 
   expect(onImport).not.toHaveBeenCalled();
 });
 
+it("offers deletion for a queued capture with a blank stored error and hides Retry", () => {
+  renderCapture({ captures: [captureFixture({ status: "queued", errorMessage: " " })] });
+  expect(screen.getByRole("button", { name: "Delete capture" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+});
+
+it("stops announcing a detail load when the card is closed before it finishes", async () => {
+  const user = userEvent.setup();
+  const capture = captureFixture();
+  renderCapture({ captures: [capture] });
+  const pending = Promise.withResolvers<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+  await user.click(screen.getByRole("button", { name: "Review capture" }));
+  expect(await screen.findByText("Loading capture details…")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Close details" }));
+  pending.resolve(Response.json({ data: capture }));
+  expect(screen.queryByText("Loading capture details…")).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Bottle notes" })).not.toBeInTheDocument();
+});
+
+it("uses the refreshed summary for actions after closing the capture details", async () => {
+  const user = userEvent.setup();
+  const capture = captureFixture();
+  const { rerender } = renderCapture({ captures: [capture] });
+  await openReview(user);
+  await user.click(screen.getByRole("button", { name: "Close details" }));
+  rerender(captureElement({ captures: [{ ...capture, status: "extracting" }] }));
+  expect(screen.getByRole("button", { name: "View capture details" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+});
+
+it.each(["extracting", "imported"] as const)(
+  "uses a newer %s summary while a dirty review's detail refresh stalls and fails",
+  async (status) => {
+    const user = userEvent.setup();
+    const capture = captureFixture();
+    const { rerender } = renderCapture({ captures: [capture] });
+    await openReview(user);
+    const notes = screen.getByRole("textbox", { name: "Bottle notes" });
+    await user.type(notes, "Keep this draft");
+    const updated = captureElement({ captures: [{ ...capture, status }] });
+    const pending = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+    rerender(updated);
+    expect(notes).toHaveValue("Keep this draft");
+    expect(notes).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    if (status === "extracting")
+      expect(screen.queryByRole("button", { name: "Delete capture" })).not.toBeInTheDocument();
+    pending.resolve(new Response(null, { status: 503 }));
+    expect(await screen.findByRole("button", { name: "Retry capture details" })).toBeVisible();
+    expect(notes).toHaveAttribute("readonly");
+    expect(notes).toHaveValue("Keep this draft");
+  },
+);
+
 function photo(name: string): File {
   return new File([name], name, { lastModified: 1, type: "image/jpeg" });
 }

@@ -6,13 +6,16 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Link } from "@astryxdesign/core/Link";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Thumbnail } from "@astryxdesign/core/Thumbnail";
-import { useEffect, useRef, useState, type MouseEvent, type ReactElement } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+} from "react";
 
-import type {
-  CaptureImportAction,
-  CaptureImportResult,
-  CaptureReviewSaveAction,
-} from "../shared/capture-import.ts";
+import type { CaptureImportAction, CaptureReviewSaveAction } from "../shared/capture-import.ts";
 import { captureResourceSchema } from "../shared/capture-resources.ts";
 import type { CaptureLink } from "../shared/capture-link.ts";
 import { isProcessingCaptureStatus } from "../shared/capture-status.ts";
@@ -544,11 +547,9 @@ function CaptureDashboard({
   const displayed = captures.filter(
     (capture) => actualView === "all" || capture.status !== "imported",
   );
-  const displayedIds = new Set(displayed.map((capture) => capture.id));
-  const visibleCaptures = [
-    ...displayed,
-    ...[...opened.values()].filter((capture) => !displayedIds.has(capture.id)),
-  ];
+  const listed = new Map(captures.map((capture) => [capture.id, capture]));
+  const visibleCaptures = new Map(displayed.map((capture) => [capture.id, capture]));
+  for (const [id, retained] of opened) visibleCaptures.set(id, listed.get(id) ?? retained);
   const allCount = counts.actionable + counts.processing + counts.imported;
   return (
     <>
@@ -579,25 +580,26 @@ function CaptureDashboard({
         )}
       </div>
       {isLoading ? <p role="status">Loading captures…</p> : null}
-      {isLoading && visibleCaptures.length === 0 ? null : allCount === 0 &&
-        visibleCaptures.length === 0 ? (
+      {isLoading && visibleCaptures.size === 0 ? null : allCount === 0 &&
+        visibleCaptures.size === 0 ? (
         <EmptyState
           description="Submit bottle photos, review the extracted draft, then confirm adding bottles to inventory."
           title="No captures yet"
         />
-      ) : visibleCaptures.length === 0 ? (
+      ) : visibleCaptures.size === 0 ? (
         <EmptyState
           description={`${counts.imported} capture${counts.imported === 1 ? " has" : "s have"} been imported.`}
           title="Nothing to action"
         />
       ) : (
         <div className="capture-list">
-          {visibleCaptures.map((capture) => (
+          {[...visibleCaptures.values()].map((capture) => (
             <CaptureCard
               key={capture.id}
               capture={capture}
               getAuthHeaders={getAuthHeaders}
-              listed={displayedIds.has(capture.id)}
+              listed={listed.has(capture.id)}
+              opened={opened.has(capture.id)}
               canWrite={writableSiteIds.has(capture.siteId)}
               locations={locations}
               onImport={onImport}
@@ -627,7 +629,7 @@ function CaptureDashboard({
         isLoading={isLoadingMore}
         onLoadMore={onLoadMore}
         getRevealFocusTarget={(firstRevealedIndex) => {
-          const capture = captures[firstRevealedIndex];
+          const capture = displayed[firstRevealedIndex];
           return capture === undefined ? null : captureCard(capture.id);
         }}
       />
@@ -660,6 +662,10 @@ function CaptureDashboard({
   );
 }
 
+type CaptureDetailLoad =
+  | { readonly status: "ready"; readonly data: CaptureResource }
+  | { readonly status: "loading" | "failed"; readonly data: CaptureResource | null };
+
 // oxlint-disable-next-line complexity -- The card keeps selected detail, review drafts, pending actions, and their accessibility feedback together.
 function CaptureCard({
   canWrite,
@@ -671,6 +677,7 @@ function CaptureCard({
   onOpenedChange,
   getAuthHeaders,
   listed,
+  opened,
   onRetry,
 }: {
   readonly canWrite: boolean;
@@ -682,72 +689,66 @@ function CaptureCard({
   readonly onOpenedChange: (opened: boolean) => void;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly listed: boolean;
+  readonly opened: boolean;
   readonly onRetry: (captureId: string) => Promise<boolean>;
 }): ReactElement {
-  const [pendingAction, setPendingAction] = useState<CaptureCardAction | null>(null);
-  const pendingActionRef = useRef(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [retryState, setRetryState] = useState<"idle" | "pending" | "failed">("idle");
+  const retryPendingRef = useRef(false);
   const [hasUnsavedReview, setHasUnsavedReview] = useState(false);
   const [isReviewBusy, setIsReviewBusy] = useState(false);
-  const [opened, setOpened] = useState(false);
-  const [detail, setDetail] = useState<CaptureResource | null>(null);
-  const [detailError, setDetailError] = useState(false);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailLoad, setDetailLoad] = useState<CaptureDetailLoad | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
-  useEffect(() => {
+  // Apply the new summary's action eligibility before painting. Retain the draft while refreshing.
+  useLayoutEffect(() => {
     let current = true;
     if (opened) {
-      setDetailLoading(true);
+      setDetailLoad((last) => ({ status: "loading", data: last?.data ?? null }));
       void (async () => {
         try {
           const data = await loadCapture(capture.id, getAuthHeaders);
-          if (current) {
-            setDetail(data);
-            setDetailError(false);
-          }
+          if (current) setDetailLoad({ status: "ready", data });
         } catch {
-          if (current) setDetailError(true);
-        } finally {
-          if (current) setDetailLoading(false);
+          if (current) setDetailLoad((last) => ({ status: "failed", data: last?.data ?? null }));
         }
       })();
+    } else {
+      setDetailLoad(null);
     }
     return () => {
       current = false;
     };
-  }, [capture.id, capture.status, capture.updatedAt, detailRetry, getAuthHeaders, listed, opened]);
-  const status = detail?.status ?? capture.status;
+  }, [
+    capture.id,
+    capture.status,
+    capture.errorMessage,
+    capture.updatedAt,
+    detailRetry,
+    getAuthHeaders,
+    listed,
+    opened,
+  ]);
+  const detail = detailLoad?.data ?? null;
+  const detailIsCurrent = detailLoad?.status === "ready";
+  const currentCapture = detailIsCurrent ? detailLoad.data : listed ? capture : (detail ?? capture);
+  const { status } = currentCapture;
   const canReview = status === "needs_review" || status === "failed";
   const queuedStartUnconfirmed =
-    status === "queued" && (detail?.errorMessage ?? capture.errorMessage ?? "").trim() !== "";
+    status === "queued" && (currentCapture.errorMessage ?? "").trim() !== "";
+  const deletable =
+    captureStatus(status).deletable ||
+    (status === "queued" && currentCapture.errorMessage !== null);
+  const actionsDisabled = retryState === "pending" || (!listed && !detailIsCurrent);
 
-  async function runAction(
-    pending: CaptureCardAction,
-    action: () => Promise<boolean | CaptureImportResult>,
-  ): Promise<boolean> {
-    if (pendingActionRef.current) {
-      return false;
-    }
-    pendingActionRef.current = true;
-    setPendingAction(pending);
-    setActionError(null);
+  async function retry(): Promise<void> {
+    if (retryPendingRef.current) return;
+    retryPendingRef.current = true;
+    setRetryState("pending");
     try {
-      const result = await action();
-      const succeeded = typeof result === "boolean" ? result : result.ok;
-      if (!succeeded) {
-        setActionError(
-          typeof result === "object" && !result.ok
-            ? result.message
-            : `${captureActionLabel(pending)} failed. Try again.`,
-        );
-      }
-      return succeeded;
+      setRetryState((await onRetry(capture.id)) ? "idle" : "failed");
     } catch {
-      setActionError(`${captureActionLabel(pending)} failed. Try again.`);
-      return false;
+      setRetryState("failed");
     } finally {
-      pendingActionRef.current = false;
-      setPendingAction(null);
+      retryPendingRef.current = false;
     }
   }
 
@@ -797,12 +798,7 @@ function CaptureCard({
           <dt>Issue</dt>
           <dd>
             <CaptureIssue
-              message={
-                detail?.errorMessage ??
-                capture.errorMessage ??
-                detail?.latestRun?.errorMessage ??
-                null
-              }
+              message={currentCapture.errorMessage ?? detail?.latestRun?.errorMessage ?? null}
             />
           </dd>
         </div>
@@ -816,14 +812,15 @@ function CaptureCard({
       ) : null}
       <Button
         label={opened ? "Close details" : canReview ? "Review capture" : "View capture details"}
-        isDisabled={opened && (hasUnsavedReview || isReviewBusy || pendingAction !== null)}
+        isDisabled={opened && (hasUnsavedReview || isReviewBusy || retryState === "pending")}
         onClick={() => {
-          setOpened(!opened);
           onOpenedChange(!opened);
         }}
       />
-      {detailLoading && detail === null ? <p role="status">Loading capture details…</p> : null}
-      {detailError ? (
+      {detailLoad?.status === "loading" && detail === null ? (
+        <p role="status">Loading capture details…</p>
+      ) : null}
+      {detailLoad?.status === "failed" ? (
         <Banner
           status="warning"
           title="Capture details could not be refreshed."
@@ -837,15 +834,13 @@ function CaptureCard({
           }
         />
       ) : null}
-      {opened && detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
+      {detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
         <CaptureReview
           capture={detail}
           getAuthHeaders={getAuthHeaders}
           canWrite={canWrite}
-          disabled={pendingAction !== null || !canReview}
-          onDirtyChange={(dirty) => {
-            setHasUnsavedReview(dirty);
-          }}
+          disabled={retryState === "pending" || !canReview || !detailIsCurrent}
+          onDirtyChange={setHasUnsavedReview}
           onBusyChange={setIsReviewBusy}
           onImport={onImport}
           onSaveReview={onSaveReview}
@@ -854,18 +849,18 @@ function CaptureCard({
       <div className="card-actions">
         {canWrite && (canReview || queuedStartUnconfirmed) ? (
           <Button
-            isDisabled={pendingAction !== null || hasUnsavedReview || isReviewBusy}
-            isLoading={isCaptureAction(pendingAction, { kind: "retry" })}
+            isDisabled={actionsDisabled || hasUnsavedReview || isReviewBusy}
+            isLoading={retryState === "pending"}
             label="Retry"
             size="sm"
             onClick={() => {
-              void runAction({ kind: "retry" }, async () => onRetry(capture.id));
+              void retry();
             }}
           />
         ) : null}
-        {canWrite && isCaptureDeletable(capture) ? (
+        {canWrite && deletable ? (
           <Button
-            isDisabled={pendingAction !== null || isReviewBusy}
+            isDisabled={actionsDisabled || isReviewBusy}
             label="Delete capture"
             size="sm"
             variant="destructive"
@@ -875,17 +870,12 @@ function CaptureCard({
           />
         ) : null}
       </div>
-      {actionError === null ? null : (
-        <Banner aria-live="assertive" status="error" title={actionError} />
-      )}
+      {retryState === "failed" ? (
+        <Banner aria-live="assertive" status="error" title="Retry failed. Try again." />
+      ) : null}
     </article>
   );
 }
-
-type CaptureCardAction =
-  | { readonly kind: "create" }
-  | { readonly kind: "import"; readonly wineVintageId: string }
-  | { readonly kind: "retry" };
 
 function captureCard(captureId: string): HTMLElement | null {
   return (
@@ -893,27 +883,6 @@ function captureCard(captureId: string): HTMLElement | null {
       (element) => element.dataset["captureId"] === captureId,
     ) ?? null
   );
-}
-
-function captureActionLabel(action: CaptureCardAction): string {
-  return action.kind === "create" ? "Create new" : action.kind === "retry" ? "Retry" : "Import";
-}
-
-function isCaptureAction(current: CaptureCardAction | null, expected: CaptureCardAction): boolean {
-  return (
-    current !== null &&
-    current.kind === expected.kind &&
-    (current.kind !== "import" ||
-      (expected.kind === "import" && current.wineVintageId === expected.wineVintageId))
-  );
-}
-
-function hasUnconfirmedLaunch(capture: CaptureSummary): boolean {
-  return capture.status === "queued" && capture.errorMessage !== null;
-}
-
-function isCaptureDeletable(capture: CaptureSummary): boolean {
-  return captureStatus(capture.status).deletable || hasUnconfirmedLaunch(capture);
 }
 
 function CaptureIssue({ message }: { readonly message: string | null }): ReactElement {
