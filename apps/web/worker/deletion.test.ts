@@ -109,6 +109,42 @@ await describe("durable deletion", async () => {
     ]);
   });
 
+  await it("deletes ordinary and successfully aborted keys when a later multipart abort fails", async () => {
+    const db = migratedDatabase();
+    const insert = db.prepare(
+      "INSERT INTO r2_object_deletion_queue (r2_key, source_kind, source_id, multipart_upload_id, created_at) VALUES (?, 'test', 'id', ?, ?)",
+    );
+    for (const [i, key] of ["fenced", "bad", "waiting", "ordinary"].entries())
+      insert.run(key, key === "ordinary" ? null : key, String(i));
+    const actions: string[] = [];
+    const { bucket, deleted } = bucketThatDeletes({ fail: false });
+    Object.assign(bucket, {
+      resumeMultipartUpload: (key: string) => ({
+        abort: async () => {
+          actions.push(key);
+          if (key === "bad") throw new Error("Abort unavailable");
+        },
+      }),
+    });
+    await assert.rejects(
+      drainR2ObjectDeletionQueue({ bucket, database: asD1(db) }),
+      /Abort unavailable/u,
+    );
+    assert.deepEqual(actions, ["fenced", "bad"]);
+    assert.deepEqual(deleted.flat().toSorted(), ["fenced", "ordinary"]);
+    assert.deepEqual(
+      db
+        .prepare("SELECT r2_key,attempts FROM r2_object_deletion_queue ORDER BY r2_key")
+        .all()
+        .map((entry) => [entry["r2_key"], entry["attempts"]]),
+      [
+        ["bad", 1],
+        ["waiting", 0],
+      ],
+    );
+    db.close();
+  });
+
   await it("retains queued keys after an R2 failure and removes them after a retry", async () => {
     const database = migratedDatabase();
     database.exec(
