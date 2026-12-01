@@ -81,6 +81,12 @@ D1 [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) ha
 
 Preserve original images independently when preparing a full recovery point. A D1 rollback alone cannot restore an object already deleted from R2, and restoring an old deletion queue can reintroduce pending deletions. Pause capture processing and cleanup before a coordinated recovery; restore D1 and R2 to a consistent point, inspect pending cleanup keys, then resume. Rehearse recovery against a separate database and bucket before using it on production.
 
+### Run the isolated catalogue and photo recovery drill
+
+From a checkout with Node 24 and workspace dependencies installed, run `node apps/web/scripts/rehearse-recovery.ts`. The command creates a synthetic cellar and two temporary local D1 and R2 environments. It restores the exported SQL and referenced objects into the empty target, compares all application tables and the migration ledger, and reads the restored catalogue and original photos through the application routes. Its JSON report includes byte hashes, object metadata and results for a missing preview, a same-length substitution and a missing upload identity.
+
+For a settled capture, the recovery set includes original images, stored thumbnails, and extraction and error artifacts from every retained run. Compare D1's recorded sizes, types and original-image hashes with source objects. Preserve the `captureWriteId` custom metadata on upload-owned originals. A live reference takes precedence over a legacy deletion-queue entry for the same key. Reconcile queued-only objects and unfinished uploads at the chosen recovery point before resuming cleanup. The drill covers settled uploads and a fixture-sized SQL export.
+
 ### Test the export as a restore input
 
 A completed export is not proof that D1 can import it unchanged. The wine identity release rehearsal on 2026-09-22 found two independent failures with the real export: inserts appeared before referenced tables existed, and large saved extraction text exceeded the SQL statement size accepted by local D1. Creating the schema first resolved only the first failure.
