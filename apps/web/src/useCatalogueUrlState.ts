@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { captureLinkFromHash, type CaptureLink } from "../shared/capture-link.ts";
 import type { Area, InventoryGrouping, InventoryItem } from "./inventory-model.ts";
 
 type DrinkStatusFilter = "" | InventoryItem["drinkStatus"];
 
 export type CatalogueUrlState = {
   readonly area: Area;
+  readonly linkedCapture?: CaptureLink;
   readonly drinkStatusFilter: DrinkStatusFilter;
   readonly filter: string;
   readonly grouping: InventoryGrouping;
@@ -57,7 +59,9 @@ export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
   const area = url.searchParams.get("area");
   const grouping = url.searchParams.get("grouping");
   const inventoryStatus = url.searchParams.get("status") === "consumed" ? "consumed" : "in_stock";
+  const linkedCapture = area === "captures" ? captureLinkFromHash(url.hash) : undefined;
   return {
+    ...(linkedCapture ? { linkedCapture } : {}),
     area: area === "captures" || area === "management" ? area : "inventory",
     drinkStatusFilter:
       inventoryStatus === "consumed" ? "" : parseDrinkStatus(url.searchParams.get("drink")),
@@ -72,6 +76,7 @@ export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
 
 export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
   const next = expandCatalogueUrl(url);
+  if (!state.linkedCapture && captureLinkFromHash(next.hash)) next.hash = "";
   setOptionalParameter(next, "area", state.area, defaultState.area);
   setOptionalParameter(next, "grouping", state.grouping, defaultState.grouping);
   setOptionalParameter(next, "status", state.inventoryStatus, defaultState.inventoryStatus);
@@ -122,8 +127,10 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       stateRef.current = next;
       setState(next);
     };
+    window.addEventListener("hashchange", readHistory);
     window.addEventListener("popstate", readHistory);
     return () => {
+      window.removeEventListener("hashchange", readHistory);
       window.removeEventListener("popstate", readHistory);
     };
   }, []);
@@ -135,6 +142,7 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       historyMode: "push" | "replace",
     ): void => {
       const next = { ...stateRef.current, [key]: value };
+      if (key === "area") delete next.linkedCapture;
       if (key === "siteIdFilter" && value !== "" && value !== stateRef.current.siteIdFilter)
         next.storageLocationIdFilter = "";
       if (next.inventoryStatus === "consumed") next.drinkStatusFilter = "";

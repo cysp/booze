@@ -371,6 +371,7 @@ function CatalogueWorkspace({
               />
             ) : area === "captures" ? (
               <CaptureArea
+                linkedCapture={urlState.linkedCapture}
                 captures={captures}
                 counts={capturePage.page?.counts ?? summary.captures}
                 totalCount={capturePage.page?.totalCount ?? 0}

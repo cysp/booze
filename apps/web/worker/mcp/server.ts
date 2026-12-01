@@ -1,3 +1,4 @@
+import { captureConfirmationUrl } from "../../shared/capture-link.ts";
 // oxlint-disable import/max-dependencies -- MCP composition root registers the complete tool surface.
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -229,7 +230,9 @@ export function createBoozeMcpServer({
     readOnlyToolAnnotations: readOnlyClosedWorldToolAnnotations,
     writeToolAnnotations: writeClosedWorldToolAnnotations,
   };
-  registerCaptureTools(registration, new URL("/?area=captures", requestUrl).href);
+  registerCaptureTools(registration, (id, revision) =>
+    captureConfirmationUrl(requestUrl.origin, id, revision),
+  );
   registerCriticReviewTools(registration);
 
   server.registerTool(

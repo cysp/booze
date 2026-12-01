@@ -352,7 +352,10 @@ await it("MCP photo corrections remain drafts until the browser confirms the sav
   assert.deepEqual(read["extractedCandidate"], extraction);
   assert.deepEqual(read["extractionIssues"], [issue]);
   assert.equal(read["reviewRevision"], 0);
-  assert.equal(read["confirmationUrl"], "http://localhost/?area=captures");
+  assert.equal(
+    read["confirmationUrl"],
+    "http://localhost/?area=captures#capture?id=capture&revision=0",
+  );
   assert.doesNotMatch(JSON.stringify(read), /internal-key|internal-artifact/u);
   const candidate = {
     ...extraction,
@@ -379,6 +382,10 @@ await it("MCP photo corrections remain drafts until the browser confirms the sav
   sqlite.exec("DROP TRIGGER fail_capture_audit");
   const saved = await call("cellar.save_capture_review", save);
   assert.notEqual(saved.isError, true, JSON.stringify(saved));
+  assert.equal(
+    content.parse(saved.structuredContent)["confirmationUrl"],
+    "http://localhost/?area=captures#capture?id=capture&revision=1",
+  );
   assert.deepEqual(content.parse(saved.structuredContent)["after"], {
     status: "needs_review",
     reviewRevision: 1,
@@ -419,5 +426,161 @@ await it("MCP photo corrections remain drafts until the browser confirms the sav
   assert.equal(
     (await call("cellar.save_capture_review", { ...save, expectedRevision: 1 })).isError,
     true,
+  );
+});
+
+await it("merges MCP corrections into extraction and saved drafts through browser confirmation", async (context) => {
+  const { call, request, sqlite, userId, close } = await setup();
+  context.after(close);
+  sqlite
+    .prepare(
+      "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity) VALUES ('draft','site',?,'needs_review',1)",
+    )
+    .run(userId);
+  const title = "X".repeat(181);
+  const wine = { wineryName: "Maker", designation: title, baseName: title, displayName: title };
+  const bottle = { volumeMl: 1500, lotCode: "L17", barcode: "123" };
+  sqlite
+    .prepare(
+      "INSERT INTO bottle_capture_runs(id,capture_id,status,extractor_version,prompt_version,schema_version,import_candidate_json) VALUES ('reading','draft','needs_review','v','v','v',?)",
+    )
+    .run(
+      JSON.stringify({
+        wine,
+        bottle,
+        validationIssues: ["designation", "baseName", "displayName"].map((field) => ({
+          path: `wine.${field}`,
+          rawValue: title,
+          message: "Too long",
+        })),
+      }),
+    );
+  const save = async (expectedRevision: number, candidate: object) =>
+    call("cellar.save_capture_review", { captureId: "draft", expectedRevision, candidate });
+  const first = await save(0, { wine: { designation: "Reserve" } });
+  assert.notEqual(first.isError, true, JSON.stringify(first));
+  const second = await save(1, { bottle: { notes: "Gift", barcode: null } });
+  assert.notEqual(second.isError, true, JSON.stringify(second));
+  assert.equal((await save(1, { bottle: { volumeMl: 750 } })).isError, true);
+  const read = await call("cellar.get_capture_review", { captureId: "draft" });
+  assert.deepEqual(
+    z.object({ reviewCandidate: z.unknown() }).parse(read.structuredContent).reviewCandidate,
+    {
+      copiedNameFields: ["baseName", "displayName"],
+      wine: { ...wine, designation: "Reserve", baseName: "Reserve", displayName: "Reserve" },
+      bottle: { volumeMl: 1500, lotCode: "L17", notes: "Gift" },
+    },
+  );
+  const imported = await request("/bottle-captures/draft/import", "POST", {
+    expectedReviewRevision: 2,
+  });
+  assert.equal(imported.status, 200, await imported.clone().text());
+  assert.deepEqual(
+    { ...sqlite.prepare("SELECT volume_ml,lot_code FROM bottles WHERE notes='Gift'").get() },
+    { volume_ml: 1500, lot_code: "L17" },
+  );
+});
+
+await it("keeps independently edited names independent after text matches and a retry has no reading", async (context) => {
+  const { call, sqlite, userId, close } = await setup();
+  context.after(close);
+  sqlite
+    .prepare(
+      "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity) VALUES ('names','site',?,'needs_review',1)",
+    )
+    .run(userId);
+  sqlite
+    .prepare(
+      "INSERT INTO bottle_capture_runs(id,capture_id,status,extractor_version,prompt_version,schema_version,import_candidate_json) VALUES ('r','names','needs_review','t','t','t',?)",
+    )
+    .run(
+      JSON.stringify({
+        wine: {
+          wineryName: "Maker",
+          designation: "Alpha",
+          baseName: "Alpha",
+          displayName: "Alpha",
+        },
+        bottle: {},
+      }),
+    );
+  const save = async (expectedRevision: number, wine: Record<string, string>) => {
+    const result = await call("cellar.save_capture_review", {
+      captureId: "names",
+      expectedRevision,
+      candidate: { wine },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result.content));
+  };
+  await save(0, { displayName: "Estate" });
+  await save(1, { designation: "Estate" });
+  sqlite.exec("UPDATE bottle_capture_runs SET import_candidate_json=NULL");
+  await save(2, { designation: "Reserve" });
+  const read = await call("cellar.get_capture_review", { captureId: "names" });
+  const names = z
+    .object({
+      reviewCandidate: z.object({
+        wine: z.object({ baseName: z.string(), displayName: z.string(), designation: z.string() }),
+      }),
+    })
+    .parse(read.structuredContent);
+  assert.deepEqual(names.reviewCandidate.wine, {
+    baseName: "Reserve",
+    displayName: "Estate",
+    designation: "Reserve",
+  });
+});
+
+await it("saves and confirms exact legacy IDs through the bounded browser routes", async (context) => {
+  const { request, sqlite, userId, close } = await setup();
+  context.after(close);
+  for (const captureId of [".", "..", "蓮".repeat(3000)]) {
+    sqlite
+      .prepare(
+        "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity) VALUES (?,'site',?,'failed',1)",
+      )
+      .run(captureId, userId);
+    const save = await request("/bottle-captures/review", "PATCH", {
+      captureId,
+      expectedRevision: 0,
+      candidate: {
+        wine: { wineryName: "Maker", designation: "Reserve" },
+        bottle: { volumeMl: 1500 },
+      },
+    });
+    assert.equal(save.status, 200, await save.clone().text());
+    const confirmation = await request("/bottle-captures/import", "POST", {
+      captureId,
+      expectedReviewRevision: 1,
+    });
+    assert.equal(confirmation.status, 200, await confirmation.clone().text());
+    assert.equal(
+      sqlite.prepare("SELECT status FROM bottle_captures WHERE id=?").get(captureId)?.["status"],
+      "imported",
+    );
+  }
+  assert.equal(
+    sqlite.prepare("SELECT count(*) AS n FROM bottles WHERE volume_ml=1500").get()?.["n"],
+    3,
+  );
+  sqlite
+    .prepare(
+      "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity) VALUES ('!','site',?,'needs_review',1)",
+    )
+    .run(userId);
+  sqlite.exec("INSERT INTO bottles(id,site_id,wine_vintage_id) VALUES ('bottle_0','site','wine')");
+  await request("/bottle-captures/review", "PATCH", {
+    captureId: "!",
+    expectedRevision: 0,
+    candidate: { wine: { wineryName: "Maker", designation: "Reserve" }, bottle: {} },
+  });
+  const ambiguous = await request("/bottle-captures/import", "POST", {
+    captureId: "!",
+    expectedReviewRevision: 1,
+  });
+  assert.equal(ambiguous.status, 409);
+  assert.equal(
+    sqlite.prepare("SELECT status FROM bottle_captures WHERE id='!'").get()?.["status"],
+    "needs_review",
   );
 });

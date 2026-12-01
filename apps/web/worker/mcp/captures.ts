@@ -2,7 +2,11 @@ import type { CellarToolRegistration } from "./server.ts";
 import { z } from "zod";
 import { captureSummarySchema } from "../../shared/capture-read-resources.ts";
 import { captureReviewCandidateResourceSchema } from "../../shared/capture-resources.ts";
-import { captureReviewCandidateSchema } from "../../shared/capture-review.ts";
+import {
+  applyCaptureCorrections,
+  captureCorrectionSchema,
+  extractedCandidateSchema,
+} from "../capture-corrections.ts";
 import { candidateValidationIssueSchema } from "../../shared/catalogue-inputs.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
 import { getBottleCapture, listBottleCaptures, saveCaptureReview } from "../capture-store.ts";
@@ -23,11 +27,6 @@ const captureFields = captureSummarySchema
   })
   .extend({ captureId: entityIdSchema });
 
-const extractedCandidateSchema = z.object({
-  // Historical extraction facts can require correction before they meet today's input schema.
-  wine: z.record(z.string(), z.unknown()),
-  bottle: z.record(z.string(), z.unknown()),
-});
 const validationIssuesSchema = z.object({
   validationIssues: z.array(candidateValidationIssueSchema),
 });
@@ -44,7 +43,7 @@ export function registerCaptureTools(
     readOnlyToolAnnotations,
     writeToolAnnotations,
   }: CellarToolRegistration,
-  confirmationUrl: string,
+  confirmationUrl: (id: string, revision: number) => string,
 ): void {
   server.registerTool(
     "cellar.list_captures",
@@ -101,7 +100,7 @@ export function registerCaptureTools(
         reviewCandidate: capture.reviewCandidate,
         extractedCandidate: extracted.success ? extracted.data : null,
         extractionIssues: issues.success ? issues.data.validationIssues : [],
-        confirmationUrl,
+        confirmationUrl: confirmationUrl(captureId, capture.reviewRevision),
       });
     },
   );
@@ -111,12 +110,12 @@ export function registerCaptureTools(
     {
       title: "Save photo capture corrections",
       description:
-        "Replace the complete draft at its expected revision. Preserve untouched wine and bottle fields from the current draft. Saving creates no stock. Direct the user to Captures in the browser to confirm this capture.",
+        "Correct individual wine or bottle fields at the expected revision. Omitted fields retain their saved or extracted values. Use null to clear a field. Correcting the designation also updates names copied from it. Saving creates no stock. Direct the user to Captures in the browser to confirm this capture.",
       annotations: writeToolAnnotations,
       inputSchema: z.strictObject({
         captureId: entityIdSchema,
         expectedRevision: reviewStateSchema.shape.reviewRevision,
-        candidate: captureReviewCandidateSchema,
+        candidate: captureCorrectionSchema,
       }),
       outputSchema: {
         captureId: entityIdSchema,
@@ -130,10 +129,23 @@ export function registerCaptureTools(
           .describe("Open Captures here to review the wine and quantity in the browser."),
       },
     },
-    async (input) =>
-      toolJson({
-        ...(await saveCaptureReview({ database, userId, source: "mcp" }, input)),
-        confirmationUrl,
-      }),
+    async ({ captureId, expectedRevision, candidate: changes }) => {
+      const capture = await getBottleCapture({ captureId, database, userId });
+      if (capture.reviewRevision !== expectedRevision)
+        throw new Error("Capture changed. Read its current review before saving.");
+      const candidate = applyCaptureCorrections(
+        capture.latestRun?.importCandidate,
+        capture.reviewCandidate,
+        changes,
+      );
+      const result = await saveCaptureReview(
+        { database, userId, source: "mcp" },
+        { captureId, expectedRevision, candidate },
+      );
+      return toolJson({
+        ...result,
+        confirmationUrl: confirmationUrl(captureId, result.after.reviewRevision),
+      });
+    },
   );
 }

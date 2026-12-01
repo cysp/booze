@@ -1,5 +1,5 @@
 // oxlint-disable import/max-dependencies -- Catalogue controllers coordinate domain payloads, durable addition identity, and mutation feedback.
-import { fetchCatalogueDetail } from "./useReadPage.ts";
+import { canUseIdPath, fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { contentDigest } from "../shared/addition-operation.ts";
 import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
@@ -351,6 +351,21 @@ export function useBottleController({
   };
 }
 
+async function writeCaptureReview(
+  captureId: string,
+  action: "review" | "import",
+  headers: Record<string, string>,
+  payload: object,
+): Promise<Response> {
+  const path = `/api/bottle-captures/${encodeURIComponent(captureId)}/${action}`;
+  const usePath = canUseIdPath(path, captureId);
+  return fetch(usePath ? path : `/api/bottle-captures/${action}`, {
+    method: action === "review" ? "PATCH" : "POST",
+    headers: jsonHeaders(headers),
+    body: JSON.stringify(usePath ? payload : { ...payload, captureId }),
+  });
+}
+
 export function useCaptureController({
   additionScope = "development",
   completeMutation,
@@ -493,13 +508,9 @@ export function useCaptureController({
   ): Promise<CaptureImportResult> {
     setStatus("Adding bottles from capture...");
     try {
-      const response = await fetch(`/api/bottle-captures/${encodeURIComponent(captureId)}/import`, {
-        method: "POST",
-        headers: jsonHeaders(await getAuthHeaders()),
-        body: JSON.stringify({
-          ...options,
-          ...(wineVintageId === undefined ? {} : { wineVintageId }),
-        }),
+      const response = await writeCaptureReview(captureId, "import", await getAuthHeaders(), {
+        ...options,
+        ...(wineVintageId === undefined ? {} : { wineVintageId }),
       });
       if (!response.ok) {
         const message =
@@ -526,10 +537,9 @@ export function useCaptureController({
     setStatus("Saving capture corrections...");
     let reviewRevision: number;
     try {
-      const response = await fetch(`/api/bottle-captures/${encodeURIComponent(captureId)}/review`, {
-        method: "PATCH",
-        headers: jsonHeaders(await getAuthHeaders()),
-        body: JSON.stringify({ expectedRevision, candidate }),
+      const response = await writeCaptureReview(captureId, "review", await getAuthHeaders(), {
+        expectedRevision,
+        candidate,
       });
       if (!response.ok) {
         const message =

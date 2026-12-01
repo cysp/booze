@@ -12,6 +12,8 @@ import type {
   CaptureReviewCandidate,
 } from "../shared/capture-import.ts";
 import {
+  copiedWineNames,
+  extraWineNames,
   captureReviewCandidateSchema,
   savedReviewResolvesIssue,
 } from "../shared/capture-review.ts";
@@ -60,6 +62,7 @@ type ReviewDraft = {
   readonly grapeVarieties: readonly string[];
   readonly wine: Readonly<Record<string, string>>;
   readonly bottle: Readonly<Record<string, string>>;
+  readonly copiedNames: ReturnType<typeof copiedWineNames>;
   readonly unresolvedNumbers: readonly string[];
 };
 
@@ -94,7 +97,7 @@ export function CaptureReview({
   );
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedDraft);
   const blocked = disabled || pending || !canWrite;
-  const needsSavedCandidate = revision === 0 && isMissing(objectField(initial, "wine"));
+  const needsSavedCandidate = requiresDraftSave(capture, revision, draft, initial, original);
   const volumeRequired = validationIssues(original).some(
     (issue) => issue.path === "bottle.volumeMl",
   );
@@ -129,6 +132,9 @@ export function CaptureReview({
       [section]: {
         ...draft[section],
         [key]: value,
+        ...(section === "wine" && key === "designation"
+          ? Object.fromEntries(draft.copiedNames.map((name) => [name, value]))
+          : {}),
         ...(changesVintageStatus && value !== "year" ? { vintageYear: "" } : {}),
       },
       unresolvedNumbers: draft.unresolvedNumbers.filter(
@@ -232,6 +238,7 @@ export function CaptureReview({
             ))}
           </ul>
         )}
+        <ExtractionDifferences saved={capture.reviewCandidate} original={original} />
         <OriginalCaptureFacts candidate={capture.latestRun?.importCandidate} />
         <div className="field-row">
           <Selector
@@ -248,7 +255,12 @@ export function CaptureReview({
               update("wine", "vintageStatus", value);
             }}
           />
-          {wineFields.map(([key, label]) => (
+          {[
+            ...wineFields,
+            ...extraWineNames.filter(
+              ([key]) => !draft.copiedNames.includes(key) && key in draft.wine,
+            ),
+          ].map(([key, label]) => (
             <CaptureReviewField
               fieldKey={key}
               key={key}
@@ -341,6 +353,26 @@ export function CaptureReview({
   );
 }
 
+function requiresDraftSave(
+  capture: CaptureResource,
+  revision: number,
+  draft: ReviewDraft,
+  initial: unknown,
+  original: unknown,
+): boolean {
+  return (
+    (capture.status === "failed" && capture.reviewRevision === revision) ||
+    (revision === 0 && isMissing(objectField(initial, "wine"))) ||
+    (capture.reviewCandidate !== null &&
+      capture.reviewRevision === revision &&
+      validationIssues(original).some(
+        (issue) =>
+          draft.copiedNames.some((key) => issue.path === `wine.${key}`) &&
+          !savedReviewResolvesIssue(capture.reviewCandidate, issue.path),
+      ))
+  );
+}
+
 function reviewDraft(saved: CaptureResource["reviewCandidate"], original: unknown): ReviewDraft {
   const candidate = saved ?? original;
   const wine = objectField(candidate, "wine");
@@ -363,11 +395,22 @@ function reviewDraft(saved: CaptureResource["reviewCandidate"], original: unknow
       displayField(objectField(section === "wine" ? wine : bottle, key))
     );
   }
+  const copiedNames = copiedWineNames(original, saved);
   return {
+    copiedNames,
     grapeVarieties: stringValues(objectField(wine, "grapeVarieties")),
     unresolvedNumbers: unresolved.map((issue) => issue.path),
     wine: {
       ...Object.fromEntries(wineFields.map(([key]) => [key, value("wine", key)])),
+      ...Object.fromEntries(
+        extraWineNames.flatMap(([key]) =>
+          copiedNames.includes(key)
+            ? [[key, value("wine", "designation")]]
+            : hasField(wine, key) || hasField(objectField(original, "wine"), key)
+              ? [[key, value("wine", key)]]
+              : [],
+        ),
+      ),
       vintageStatus:
         (unresolved.some((issue) => issue.path === "wine.vintageYear") ? "year" : "") ||
         displayField(objectField(wine, "vintageStatus")) ||
@@ -397,6 +440,7 @@ function draftCandidate(draft: ReviewDraft): CaptureReviewCandidate {
   if (wine["vintageStatus"] !== "year") wine["vintageYear"] = null;
   const status = draft.wine["vintageStatus"];
   return {
+    ...("baseName" in wine || "displayName" in wine ? { copiedNameFields: draft.copiedNames } : {}),
     wine: {
       ...wine,
       grapeVarieties: [...draft.grapeVarieties]
@@ -602,6 +646,55 @@ function ReviewDraftStatus({
       ) : null}
     </>
   );
+}
+
+function comparisonValue(value: unknown): string {
+  return Array.isArray(value) ? JSON.stringify(value) : displayField(value);
+}
+
+function ExtractionDifferences({
+  saved,
+  original,
+}: {
+  readonly saved: CaptureResource["reviewCandidate"];
+  readonly original: unknown;
+}): ReactElement | null {
+  if (saved === null || isMissing(original)) return null;
+  const issues = validationIssues(original);
+  const copied = copiedWineNames(original, saved);
+  const sections = [
+    [
+      "wine",
+      [
+        ...wineFields,
+        ...extraWineNames.filter(([name]) => !copied.includes(name)),
+        ["grapeVarieties", "Grape varieties"],
+        ["vintageStatus", "Vintage status"],
+      ],
+    ],
+    ["bottle", bottleFields],
+  ] as const;
+  const differences = sections.flatMap(([section, fields]) =>
+    fields.flatMap(([key, label]) => {
+      const savedValue = comparisonValue(objectField(saved[section], key));
+      const latest =
+        comparisonValue(objectField(objectField(original, section), key)) ||
+        issues.find((issue) => issue.path === `${section}.${key}`)?.rawValue;
+      return latest !== undefined && latest !== "" && latest !== savedValue
+        ? [
+            <li key={`${section}.${key}`}>
+              {label} — saved {savedValue || "unset"}, latest reading {latest}
+            </li>,
+          ]
+        : [];
+    }),
+  );
+  return differences.length > 0 ? (
+    <div>
+      <p>The saved corrections will be used when you confirm.</p>
+      <ul aria-label="Differences from the latest extraction">{differences}</ul>
+    </div>
+  ) : null;
 }
 
 function OriginalCaptureFacts({ candidate }: { readonly candidate: unknown }): ReactElement {

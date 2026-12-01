@@ -1,3 +1,4 @@
+import { captureConfirmationUrl } from "../shared/capture-link.ts";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -181,4 +182,18 @@ describe("catalogue URL state", () => {
     expect(result.current.area).toBe("inventory");
     expect(result.current.grouping).toBe("storage");
   });
+});
+
+it("round-trips an opaque capture ID without sending it in the document request and clears the link on navigation", () => {
+  const id = " /%#?麹".repeat(1500);
+  const url = new URL(captureConfirmationUrl(window.location.origin, id, 27));
+  expect(url.pathname + url.search).toBe("/?area=captures");
+  window.history.replaceState(null, "", url);
+  const { result } = renderHook(useCatalogueUrlState);
+  expect(result.current.linkedCapture).toEqual({ id, revision: 27 });
+  act(() => {
+    result.current.setArea("inventory");
+  });
+  expect(result.current.linkedCapture).toBeUndefined();
+  expect(window.location.hash).toBe("");
 });
