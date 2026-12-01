@@ -5,7 +5,10 @@ import {
   copiedWineNames,
   type CaptureReviewCandidate,
 } from "../shared/capture-review.ts";
-import type { CaptureReviewCandidateResource } from "../shared/capture-resources.ts";
+import {
+  copiedNameFieldsSchema,
+  type CaptureReviewCandidateResource,
+} from "../shared/capture-resources.ts";
 
 export const extractedCandidateSchema = z.object({
   // Historical extraction facts can require correction before they meet today's input schema.
@@ -15,6 +18,7 @@ export const extractedCandidateSchema = z.object({
 // A correction can clear a field explicitly. Omission keeps the current draft value.
 export const captureCorrectionSchema = z
   .strictObject({
+    copiedNameFields: copiedNameFieldsSchema,
     wine: z
       .object(wineInputSchema.shape)
       .partial()
@@ -52,7 +56,10 @@ export function applyCaptureCorrections(
   const base = saved ?? (extracted.success ? extracted.data : null);
   const wine: Record<string, unknown> = { ...base?.wine, ...changes.wine };
   const copiedNameFields = copiedWineNames(original, saved).filter(
-    (key) => changes.wine?.[key] === undefined,
+    (key) =>
+      changes.wine?.[key] === undefined ||
+      (changes.copiedNameFields?.includes(key) === true &&
+        changes.wine[key] === wine["designation"]),
   );
   for (const key of copiedNameFields) wine[key] = wine["designation"];
 
