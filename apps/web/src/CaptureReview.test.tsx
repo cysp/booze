@@ -144,6 +144,9 @@ it("preserves unsaved corrections when a newer extraction arrives", async () => 
     "true",
   );
   expect(onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
+  expect(screen.getByRole("textbox", { name: "Producer / winery" })).toHaveValue("New extraction");
+  expect(common.onDirtyChange).toHaveBeenLastCalledWith(false);
 });
 
 it("offers explicit recovery from concurrent corrections without silently discarding edits", async () => {
