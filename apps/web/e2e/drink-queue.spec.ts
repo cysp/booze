@@ -52,7 +52,7 @@ test("opens the whole drink queue and locates a physical bottle on its second pa
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/?area=management&status=consumed&q=unrelated&siteId=elsewhere");
-  await page.getByRole("button", { name: "Show drink queue (51 bottles)", exact: true }).click();
+  await page.getByRole("button", { name: "Drink queue 51", exact: true }).click();
   await expect(page).toHaveURL(/\/\?drink=queue$/u);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Drink queue", exact: true })).toBeVisible();

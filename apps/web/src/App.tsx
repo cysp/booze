@@ -268,11 +268,12 @@ function CatalogueWorkspace({
                 <dd>{summary.inStockBottleCount}</dd>
               </div>
               <div>
-                <dt>Drink queue</dt>
+                <dt id="drink-queue-label">Drink queue</dt>
                 <dd>
                   <Button
+                    aria-labelledby="drink-queue-label drink-queue-count"
+                    id="drink-queue-count"
                     label={String(summary.drinkQueueBottleCount)}
-                    aria-label={`Show drink queue (${summary.drinkQueueBottleCount} ${summary.drinkQueueBottleCount === 1 ? "bottle" : "bottles"})`}
                     onClick={urlState.openDrinkQueue}
                   />
                 </dd>
