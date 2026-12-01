@@ -9,19 +9,27 @@ import { fileURLToPath, URL } from "node:url";
 void it("accepts the migration graph and generates no changes from the committed schema", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "booze-migration-check-"));
   const migrations = path.join(directory, "migrations");
-  const cli = fileURLToPath(new URL("../node_modules/drizzle-kit/bin.cjs", import.meta.url));
   try {
     cpSync(new URL("../migrations/", import.meta.url), migrations, { recursive: true });
     const files = readdirSync(migrations, { recursive: true, encoding: "utf8" })
       .filter((name) => name.endsWith(".sql") || name.endsWith(".json"))
       .toSorted();
     const before = files.map((name) => readFileSync(path.join(migrations, name), "utf8"));
-    const options = { encoding: "utf8", timeout: 30_000 } as const;
-    execFileSync("node", [cli, "check", "--dialect=sqlite", `--out=${migrations}`], options);
+    const options = {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+      timeout: 30_000,
+    } as const;
+    execFileSync(
+      "pnpm",
+      ["exec", "drizzle-kit", "check", "--dialect=sqlite", `--out=${migrations}`],
+      options,
+    );
     const output = execFileSync(
-      "node",
+      "pnpm",
       [
-        cli,
+        "exec",
+        "drizzle-kit",
         "generate",
         "--dialect=sqlite",
         `--schema=${fileURLToPath(new URL("schema.ts", import.meta.url))}`,
