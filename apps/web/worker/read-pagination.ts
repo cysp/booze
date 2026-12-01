@@ -90,27 +90,6 @@ export function pageFromRows<TItem>({
   };
 }
 
-export function rowsAfterCursor<TItem, TCursor extends Cursor>({
-  cursor,
-  cursorForItem,
-  items,
-}: {
-  readonly cursor: TCursor | null;
-  readonly cursorForItem: (item: TItem) => TCursor;
-  readonly items: readonly TItem[];
-}): readonly TItem[] {
-  if (cursor === null) {
-    return items;
-  }
-
-  const cursorIndex = items.findIndex((item) => cursorsEqual(cursorForItem(item), cursor));
-  if (cursorIndex === -1) {
-    throw new Error("Invalid pageToken");
-  }
-
-  return items.slice(cursorIndex + 1);
-}
-
 function encodePageToken(token: z.infer<typeof pageTokenSchema>): string {
   // Escape UTF-16 code units so v1 tokens stay compatible with the existing decoder.
   const json = JSON.stringify(token).replaceAll(
@@ -119,15 +98,6 @@ function encodePageToken(token: z.infer<typeof pageTokenSchema>): string {
     (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`,
   );
   return btoa(json);
-}
-
-function cursorsEqual(left: Cursor, right: Cursor): boolean {
-  const leftEntries = Object.entries(left);
-  if (leftEntries.length !== Object.keys(right).length) {
-    return false;
-  }
-
-  return leftEntries.every(([key, value]) => right[key] === value);
 }
 
 function inputFilterHash(input: PaginationInput): string {

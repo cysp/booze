@@ -97,14 +97,18 @@ const criticReviewFactSchema = z.object({
 
 export async function listReviewSources({
   database,
+  limit,
   siteId,
   userId,
+  where,
 }: {
   readonly database: BoozeDatabase;
+  readonly limit?: number;
   readonly siteId?: string | undefined;
   readonly userId: string;
+  readonly where?: SQL | undefined;
 }): Promise<readonly ReviewSourceResource[]> {
-  const rows = await database
+  const query = database
     .select({
       id: reviewSources.id,
       siteId: reviewSources.siteId,
@@ -124,11 +128,13 @@ export async function listReviewSources({
         siteId === undefined
           ? undefined
           : or(isNull(reviewSources.siteId), eq(reviewSources.siteId, siteId)),
+        where,
       ),
-    )
-    .orderBy(asc(reviewSources.name));
-
-  return rows;
+    );
+  const order = asc(reviewSources.name);
+  return limit === undefined
+    ? query.orderBy(order)
+    : query.orderBy(order, asc(reviewSources.id)).limit(limit);
 }
 
 export async function createOrUpdateReviewSource({
@@ -207,14 +213,18 @@ function createReviewSourceUpsert({
 
 export async function listCriticReviews({
   database,
+  limit,
   wineVintageId,
   userId,
+  where,
 }: {
   readonly database: BoozeDatabase;
+  readonly limit?: number;
   readonly wineVintageId?: string | undefined;
   readonly userId: string;
+  readonly where?: SQL | undefined;
 }): Promise<readonly CriticReviewResource[]> {
-  const rows = await database
+  const query = database
     .select(criticReviewColumns())
     .from(criticReviews)
     .innerJoin(siteMemberships, eq(criticReviews.siteId, siteMemberships.siteId))
@@ -223,11 +233,13 @@ export async function listCriticReviews({
       and(
         eq(siteMemberships.userId, userId),
         wineVintageId === undefined ? undefined : eq(criticReviews.wineVintageId, wineVintageId),
+        where,
       ),
-    )
-    .orderBy(asc(reviewSources.name), asc(criticReviews.ratingText));
-
-  return rows.map((row) => criticReviewFromRow(row));
+    );
+  const order = [asc(reviewSources.name), asc(criticReviews.ratingText)];
+  return limit === undefined
+    ? query.orderBy(...order)
+    : query.orderBy(...order, asc(criticReviews.id)).limit(limit);
 }
 
 export async function replaceCriticReviewsForWine({
@@ -510,9 +522,8 @@ export async function deleteCriticReview({
   readonly reviewId: string;
 }): Promise<ReviewMutationResult<CriticReviewFact> & { readonly before: CriticReviewFact }> {
   const { database, userId } = context;
-  const review = (await listCriticReviews({ database, userId })).find(
-    (candidate) => candidate.id === reviewId,
-  );
+  const lookup = { database, userId, where: eq(criticReviews.id, reviewId), limit: 1 };
+  const [review] = await listCriticReviews(lookup);
   if (review === undefined) throw new HTTPException(404, { message: "Critic review not found" });
   const siteId = review.siteId;
   await requireSitePermission({ ...context, permission: "site.content.write", siteId });
@@ -550,8 +561,8 @@ export async function deleteCriticReview({
     return { ...result, before: result.before };
   } catch (error) {
     if (operationConstraintFailed(error, "NOT NULL constraint failed: critic_reviews.site_id")) {
-      const existing = await listCriticReviews({ database, userId });
-      if (!existing.some((candidate) => candidate.id === reviewId && candidate.siteId === siteId)) {
+      const [existing] = await listCriticReviews(lookup);
+      if (existing?.siteId !== siteId) {
         throw new HTTPException(404, { message: "Critic review not found" });
       }
     }
@@ -617,10 +628,6 @@ function criticReviewColumns() {
     createdAt: criticReviews.createdAt,
     updatedAt: criticReviews.updatedAt,
   };
-}
-
-function criticReviewFromRow(row: CriticReviewResource): CriticReviewResource {
-  return row;
 }
 
 function readReviewMutation<Snapshot>(
