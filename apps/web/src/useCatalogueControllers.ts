@@ -3,7 +3,14 @@ import { canUseIdPath, fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { contentDigest } from "../shared/addition-operation.ts";
 import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 
 import type {
   CaptureImportAction,
@@ -42,23 +49,25 @@ type SharedControllerContext = {
   readonly setStatus: (status: string) => void;
 };
 
+type BottleDialog =
+  | { readonly kind: "closed" | "loading" | "add" }
+  | { readonly kind: "details"; readonly item: InventoryItem };
+
 export type BottleController = {
   readonly addFormDefaults: FormState;
   readonly cancelAddition: (siteId: string) => void;
   readonly deleteBottle: (bottleId: string) => Promise<boolean>;
-  readonly selectedBottle: InventoryItem | null;
-  readonly closeBottleDetails: () => void;
-  readonly isAddOpen: boolean;
+  readonly dialog: BottleDialog;
+  readonly closeBottleDialog: () => void;
   readonly isSaving: boolean;
   readonly openBottleDetails: (item: { readonly id: string }) => Promise<void>;
+  readonly openAddBottle: (location?: LocationItem) => void;
   readonly saveBottle: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
   readonly saveBottleEdit: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
-  readonly setIsAddOpen: Dispatch<SetStateAction<boolean>>;
   readonly updateBottle: (request: {
     readonly bottleId: string;
     readonly payload: BottlePatch;
   }) => Promise<boolean>;
-  readonly useLocation: (location: LocationItem) => void;
 };
 
 export type CaptureController = {
@@ -102,47 +111,47 @@ export function useBottleController({
   readonly writableSites: readonly SiteItem[];
 }): BottleController {
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
-  const [selectedBottle, setSelectedBottle] = useState<InventoryItem | null>(null);
-  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [dialog, setDialog] = useState<BottleDialog>({ kind: "closed" });
   const addition = useAdditionOperation("bottles", additionScope);
   function cancelAddition(siteId: string): void {
     addition.clear(siteId);
-    setIsAddOpen(false);
+    closeBottleDialog();
   }
   const [isSaving, setIsSaving] = useState(false);
-  const editorRequest = useRef(0);
-  const actor = useRef({ additionScope, getAuthHeaders });
-  actor.current = { additionScope, getAuthHeaders };
-  useEffect(() => {
-    setSelectedBottle(null);
+  const detailView = useRef<BottleDialog | null>(null);
+  useLayoutEffect(() => {
+    setDialog((current) =>
+      current.kind === "loading" || current.kind === "details" ? { kind: "closed" } : current,
+    );
     return () => {
-      editorRequest.current += 1;
+      detailView.current = null;
     };
   }, [additionScope, getAuthHeaders]);
 
+  function showDialog(next: BottleDialog): void {
+    detailView.current = next.kind === "loading" || next.kind === "details" ? next : null;
+    setDialog(next);
+  }
+
+  async function readBottleDetails(id: string): Promise<InventoryItem> {
+    const response = await fetchCatalogueDetail("/api/bottles", id, await getAuthHeaders());
+    if (!response.ok) throw new Error("Bottle details unavailable");
+    const payload: unknown = await response.json();
+    return inventoryItem(bottleResourceSchema.parse(objectProperty(payload, "data")));
+  }
+
   async function openBottleDetails(target: { readonly id: string }): Promise<void> {
-    editorRequest.current += 1;
-    const version = editorRequest.current;
-    const isCurrent = () =>
-      version === editorRequest.current &&
-      actor.current.additionScope === additionScope &&
-      actor.current.getAuthHeaders === getAuthHeaders;
-    setStatus("Loading bottle details...");
+    const loading = { kind: "loading" } as const;
+    showDialog(loading);
     try {
-      const response = await fetchCatalogueDetail(
-        "/api/bottles",
-        target.id,
-        await getAuthHeaders(),
-      );
-      if (!response.ok) throw new Error("Bottle details unavailable");
-      const payload: unknown = await response.json();
-      const detail = bottleResourceSchema.parse(objectProperty(payload, "data"));
-      if (!isCurrent()) return;
-      setSelectedBottle(inventoryItem(detail));
+      const item = await readBottleDetails(target.id);
+      if (detailView.current !== loading) return;
+      showDialog({ kind: "details", item });
       setStatus("Bottle details loaded.");
     } catch {
-      if (isCurrent())
-        setStatus("Bottle details could not be loaded. Try opening the bottle again.");
+      if (detailView.current !== loading) return;
+      closeBottleDialog();
+      setStatus("Bottle details could not be loaded. Try opening the bottle again.");
     }
   }
 
@@ -199,7 +208,9 @@ export function useBottleController({
         position: form.position,
       });
       addition.clear(form.siteId);
-      setIsAddOpen(false);
+      setDialog((current) =>
+        current === dialog && current.kind === "add" ? { kind: "closed" } : current,
+      );
     } catch (error) {
       const message =
         error instanceof PendingAdditionChangedError
@@ -214,9 +225,8 @@ export function useBottleController({
     return { ok: true };
   }
 
-  function closeBottleDetails(): void {
-    editorRequest.current += 1;
-    setSelectedBottle(null);
+  function closeBottleDialog(): void {
+    showDialog({ kind: "closed" });
   }
 
   async function patchBottle({
@@ -227,12 +237,6 @@ export function useBottleController({
     readonly payload: BottlePatch;
   }): Promise<BottleModalSubmitResult> {
     if (Object.keys(payload).length === 0) return { ok: true };
-    const viewVersion = editorRequest.current;
-    const isCurrent = () =>
-      viewVersion === editorRequest.current &&
-      actor.current.additionScope === additionScope &&
-      actor.current.getAuthHeaders === getAuthHeaders;
-    const refreshDetails = selectedBottle?.id === bottleId;
     setStatus("Updating bottle...");
     const response = await fetch(`/api/bottles/${encodeURIComponent(bottleId)}`, {
       method: "PATCH",
@@ -247,22 +251,13 @@ export function useBottleController({
       return { ok: false, message };
     }
     await completeMutation({ refresh: "catalogue", successMessage: "Inventory updated." });
-    if (refreshDetails && isCurrent()) {
+    if (dialog.kind === "details" && dialog.item.id === bottleId && detailView.current === dialog) {
       try {
-        const detail = await fetch(`/api/bottles/${encodeURIComponent(bottleId)}`, {
-          headers: await getAuthHeaders(),
-        });
-        if (!detail.ok) throw new Error("Detail refresh failed");
-        const detailPayload: unknown = await detail.json();
-        const item = inventoryItem(
-          bottleResourceSchema.parse(objectProperty(detailPayload, "data")),
-        );
-        if (isCurrent()) {
-          setSelectedBottle((current) => (current?.id === bottleId ? item : current));
-        }
+        const item = await readBottleDetails(bottleId);
+        if (detailView.current === dialog) showDialog({ kind: "details", item });
       } catch {
-        if (isCurrent()) {
-          setSelectedBottle((current) => (current?.id === bottleId ? null : current));
+        if (detailView.current === dialog) {
+          closeBottleDialog();
           setStatus(
             "Bottle updated. Details could not be reloaded; open the bottle again to view its current facts.",
           );
@@ -302,15 +297,15 @@ export function useBottleController({
   }
 
   async function saveBottleEdit(submission: BottleModalSubmit): Promise<BottleModalSubmitResult> {
-    if (selectedBottle === null || submission.kind === "add") {
+    if (dialog.kind !== "details" || submission.kind === "add") {
       return { message: "Bottle is no longer available for this action.", ok: false };
     }
     setIsSaving(true);
     try {
       const { bottleEditPayload } = await import("./bottle-payload.ts");
       return await patchBottle({
-        bottleId: selectedBottle.id,
-        payload: bottleEditPayload(submission, selectedBottle),
+        bottleId: dialog.item.id,
+        payload: bottleEditPayload(submission, dialog.item),
       });
     } catch {
       const message =
@@ -322,32 +317,31 @@ export function useBottleController({
     }
   }
 
-  function useLocation(location: LocationItem): void {
-    setAddFormDefaults((current) => ({
-      ...current,
-      siteId: location.siteId,
-      site: location.siteName,
-      storageLocationId: location.id,
-      location: locationPath(location, locations),
-      position: "",
-    }));
-    setIsAddOpen(true);
+  function openAddBottle(location?: LocationItem): void {
+    if (location !== undefined)
+      setAddFormDefaults((current) => ({
+        ...current,
+        siteId: location.siteId,
+        site: location.siteName,
+        storageLocationId: location.id,
+        location: locationPath(location, locations),
+        position: "",
+      }));
+    showDialog({ kind: "add" });
   }
 
   return {
     addFormDefaults,
     cancelAddition,
     deleteBottle,
-    selectedBottle,
-    closeBottleDetails,
-    isAddOpen,
+    dialog,
+    closeBottleDialog,
     isSaving,
+    openAddBottle,
     openBottleDetails,
     saveBottle,
     saveBottleEdit,
-    setIsAddOpen,
     updateBottle,
-    useLocation,
   };
 }
 

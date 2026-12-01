@@ -640,7 +640,10 @@ it.each(["add", "edit", "delete", "capture"] as const)(
           }),
         ).toEqual({ ok: true });
       });
-      expect(result.current.bottle.selectedBottle?.id).toBe(bottle.id);
+      expect(result.current.bottle.dialog).toMatchObject({
+        kind: "details",
+        item: { id: bottle.id },
+      });
     }
     expect(mutations).toHaveLength(1);
     expect(result.current.catalogue.status).toContain("Latest data could not be refreshed.");
