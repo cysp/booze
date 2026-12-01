@@ -708,16 +708,17 @@ it("can reuse a depleted wine after saving capture corrections", async () => {
   });
 });
 
-it("retains a local draft for reference when another editor imports the capture", async () => {
+it("retains a local draft after another editor imports until the reviewer discards it", async () => {
   const user = userEvent.setup();
   const capture = captureFixture({ latestRun: incompleteRun });
-  const { rerender } = renderCapture({ captures: [capture] });
+  const onSaveReview = vi.fn(resolvedReview);
+  const { rerender } = renderCapture({ captures: [capture], onSaveReview });
   await openReview(user);
   await user.type(
     screen.getByRole("textbox", { name: "Bottle notes" }),
     "Unsubmitted bottle correction",
   );
-  rerender(captureElement({ captures: [{ ...capture, status: "imported" }] }));
+  rerender(captureElement({ captures: [{ ...capture, status: "imported" }], onSaveReview }));
   expect(screen.getByRole("textbox", { name: "Bottle notes" })).toHaveValue(
     "Unsubmitted bottle correction",
   );
@@ -733,6 +734,11 @@ it("retains a local draft for reference when another editor imports the capture"
     "aria-disabled",
     "true",
   );
+  await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
+  expect(screen.queryByRole("textbox", { name: "Bottle notes" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Close details" }));
+  expect(screen.queryByRole("button", { name: "Close details" })).not.toBeInTheDocument();
+  expect(onSaveReview).not.toHaveBeenCalled();
 });
 
 it("keeps an opened dirty capture mounted when a refreshed page no longer contains it", async () => {
@@ -838,4 +844,24 @@ it("keeps an unavailable capture link separate from other actionable captures", 
   render(captureElement({ linkedCapture: { id: "no longer accessible", revision: 1 } }));
   expect(await screen.findByText(/capture is unavailable/iu)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Add bottles as new wine" })).toBeNull();
+});
+
+it("restores the return link after discarding a linked capture's local corrections", async () => {
+  const user = userEvent.setup();
+  const target = captureFixture();
+  renderCapture({ captures: [target], linkedCapture: { id: target.id, revision: 0 } });
+  const notes = await screen.findByRole("textbox", { name: "Bottle notes" });
+  await user.type(notes, "Unsubmitted correction");
+  detailFixtures.set(target.id, { ...target, status: "imported" });
+  await user.click(screen.getByRole("button", { name: "Refresh capture details" }));
+  await waitFor(() => {
+    expect(notes).toHaveAttribute("readonly");
+  });
+  expect(notes).toHaveValue("Unsubmitted correction");
+  expect(screen.queryByRole("link", { name: "All captures" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
+  expect(screen.getByRole("link", { name: "All captures" })).toHaveAttribute(
+    "href",
+    "?area=captures",
+  );
 });

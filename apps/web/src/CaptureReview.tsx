@@ -97,6 +97,7 @@ export function CaptureReview({
   );
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedDraft);
   const blocked = disabled || pending || !canWrite;
+  const canLoadNewerCorrections = capture.reviewRevision > revision && !blocked;
   const needsSavedCandidate = requiresDraftSave(capture, revision, draft, initial, original);
   const volumeRequired = validationIssues(original).some(
     (issue) => issue.path === "bottle.volumeMl",
@@ -306,19 +307,22 @@ export function CaptureReview({
           invalidBottle={invalidBottle}
           invalidWine={invalidWine}
           needsSavedCandidate={needsSavedCandidate}
-          dirty={dirty}
         />
-        {capture.reviewRevision > revision ? (
+        {dirty ? (
           <div>
-            <p>Newer saved corrections are available. Loading them replaces your unsaved edits.</p>
+            <p role="status">Unsaved corrections.</p>
+            {canLoadNewerCorrections ? (
+              <p>
+                Newer saved corrections are available. Loading them replaces your unsaved edits.
+              </p>
+            ) : null}
             <Button
-              label="Load latest corrections"
-              isDisabled={blocked}
+              label={
+                canLoadNewerCorrections ? "Load latest corrections" : "Discard unsaved corrections"
+              }
+              isDisabled={pending}
               onClick={() => {
-                const latest = reviewDraft(capture.reviewCandidate, original);
-                setDraft(latest);
-                setSavedDraft(latest);
-                setRevision(capture.reviewRevision);
+                setDraft(savedDraft);
                 onDirtyChange(false);
                 setMessage(null);
               }}
@@ -608,14 +612,12 @@ function ReviewDraftStatus({
   invalidBottle,
   invalidWine,
   needsSavedCandidate,
-  dirty,
 }: {
   readonly volumeMl: string | undefined;
   readonly volumeRequired: boolean;
   readonly invalidBottle: boolean;
   readonly invalidWine: boolean;
   readonly needsSavedCandidate: boolean;
-  readonly dirty: boolean;
 }): ReactElement {
   return (
     <>
@@ -638,11 +640,6 @@ function ReviewDraftStatus({
       ) : null}
       {needsSavedCandidate ? (
         <p>Save these details before adding this capture to inventory.</p>
-      ) : null}
-      {dirty ? (
-        <p role="status">
-          Unsaved corrections. Save them before adding bottles or retrying extraction.
-        </p>
       ) : null}
     </>
   );
