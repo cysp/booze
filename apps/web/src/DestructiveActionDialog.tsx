@@ -50,9 +50,7 @@ export function DestructiveActionDialog({
         fallbackReturnFocusRef.current = activeElement;
       }
       setError(null);
-      requestAnimationFrame(() => {
-        cancelRef.current?.focus();
-      });
+      cancelRef.current?.focus();
     }
   }, [isOpen]);
 
