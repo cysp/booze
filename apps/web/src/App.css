@@ -388,6 +388,35 @@
     gap: var(--spacing-2);
   }
 
+  .load-error {
+    display: grid;
+    justify-items: start;
+    gap: var(--spacing-2);
+    border-inline-start: 4px solid var(--color-border-error);
+    padding: var(--spacing-4);
+    background: var(--color-background-card);
+  }
+
+  .load-error p {
+    margin: 0;
+  }
+
+  .load-error button {
+    min-height: 44px;
+    padding-inline: var(--spacing-4);
+    border: 1px solid var(--color-border-emphasized);
+    border-radius: var(--radius-element);
+    color: var(--color-text-primary);
+    background: var(--color-background-surface);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .load-error button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
   .auth-shell {
     display: grid;
     min-height: 100dvh;

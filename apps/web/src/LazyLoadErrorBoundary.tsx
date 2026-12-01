@@ -1,5 +1,3 @@
-import { Banner } from "@astryxdesign/core/Banner";
-import { Button } from "@astryxdesign/core/Button";
 import { Component, createRef, Suspense, type ReactElement, type ReactNode } from "react";
 
 type LazyLoadErrorBoundaryProps = {
@@ -18,7 +16,7 @@ export class LazyLoadErrorBoundary extends Component<
   LazyLoadErrorBoundaryState
 > {
   public override readonly state: LazyLoadErrorBoundaryState = { hasError: false };
-  private readonly recoveryRef = createRef<HTMLDivElement>();
+  private readonly retryButton = createRef<HTMLButtonElement>();
 
   public static getDerivedStateFromError(): LazyLoadErrorBoundaryState {
     return { hasError: true };
@@ -56,7 +54,7 @@ export class LazyLoadErrorBoundary extends Component<
   }
 
   private focusRetry(): void {
-    this.recoveryRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    this.retryButton.current?.focus();
   }
 
   public override render(): ReactNode {
@@ -64,23 +62,19 @@ export class LazyLoadErrorBoundary extends Component<
       return this.props.children;
     }
     return (
-      <Banner
-        aria-label={this.props.title}
-        ref={this.recoveryRef}
-        endContent={
-          <Button
-            label="Retry"
-            variant="ghost"
-            onClick={() => {
-              this.retry();
-            }}
-          />
-        }
-        description={this.props.description}
-        role="alert"
-        status="error"
-        title={this.props.title}
-      />
+      <div aria-label={this.props.title} className="load-error" role="alert">
+        <strong>{this.props.title}</strong>
+        <p>{this.props.description}</p>
+        <button
+          ref={this.retryButton}
+          type="button"
+          onClick={() => {
+            this.retry();
+          }}
+        >
+          Retry
+        </button>
+      </div>
     );
   }
 }
