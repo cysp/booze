@@ -1,15 +1,7 @@
 import { z } from "zod";
+import { drinkQueueStatuses } from "../../shared/drink-status.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
-
-export const drinkStatusSchema = z.enum([
-  "drink-now",
-  "drink-soon",
-  "hold",
-  "past-window",
-  "unknown",
-]);
-
-export const drinkQueueStatuses = ["drink-now", "drink-soon", "past-window"] as const;
+import { drinkStatusSchema } from "../../shared/inventory-queries.ts";
 
 export const paginationInputSchema = {
   limit: z

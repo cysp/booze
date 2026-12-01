@@ -103,7 +103,9 @@ export function InventoryArea({
       <div className="workspace-header">
         <div>
           <p>Inventory</p>
-          <h2 id="inventory-title">Browse bottles</h2>
+          <h2 id="inventory-title">
+            {drinkStatusFilter === "queue" ? "Drink queue" : "Browse bottles"}
+          </h2>
         </div>
         {editableSiteIds.size === 0 ? null : (
           <Button
@@ -192,7 +194,7 @@ export function InventoryArea({
             hasClear
             htmlName="drinkStatusFilter"
             label="Drink status"
-            options={[...drinkStatusOptions]}
+            options={[{ label: "Drink queue", value: "queue" }, ...drinkStatusOptions]}
             placeholder="All statuses"
             value={drinkStatusFilter}
             onChange={(value: string | null) => {

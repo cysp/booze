@@ -14,7 +14,6 @@ import { mcpToolAuditEventInputSchema } from "./mcp/audit.ts";
 import { decodePageCursor, pageFromRows, rowsAfterCursor } from "./read-pagination.ts";
 import { toolJson } from "./mcp/pagination.ts";
 import {
-  drinkQueueStatuses,
   createReviewSourceInputSchema,
   createStorageLocationInputSchema,
   deleteCriticReviewInputSchema,
@@ -197,7 +196,11 @@ await test("MCP tool input schemas enforce bounded limits", () => {
   assert.equal(listReviewSourcesInputSchema.parse({}).limit, 10);
   assert.equal(listReviewSourcesInputSchema.parse({}).includeInactive, false);
   assert.equal(listCriticReviewsInputSchema.parse({}).limit, 10);
-  assert.deepEqual(listDrinkQueueInputSchema.parse({}).drinkStatuses, drinkQueueStatuses);
+  assert.deepEqual(listDrinkQueueInputSchema.parse({}).drinkStatuses, [
+    "drink-now",
+    "drink-soon",
+    "past-window",
+  ]);
   assert.equal(listDrinkQueueInputSchema.parse({}).limit, 10);
   assert.equal(locationInventoryInputSchema.parse({ locationId: "rack-a" }).limit, 10);
   assert.equal(

@@ -169,7 +169,7 @@ The app must calculate:
 4. `drink-soon` when within two years of `drink_to_year`;
 5. `drink-now` otherwise, when inside or past the start of the window.
 
-The current drink queue displays `drink-now`, `drink-soon`, and `past-window` bottles.
+The drink queue count in the cellar summary opens the full inventory of accessible, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue.
 
 ## Image and Enrichment Requirements
 
