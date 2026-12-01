@@ -1,3 +1,4 @@
+import { storageLocationPaths } from "../shared/storage-location-paths.ts";
 import type { BottleInput, WinePatchInput } from "../shared/catalogue-inputs.ts";
 import type {
   BottleResource,
@@ -36,7 +37,10 @@ export type CaptureFormState = {
 
 export type InventoryItem = BottleResource & { readonly drinkStatus: DrinkStatus };
 export type InventorySummaryItem = BottleSummary & { readonly drinkStatus: DrinkStatus };
-export type LocationItem = StorageLocationResource;
+export type LocationItem = StorageLocationResource & {
+  readonly path: string;
+  readonly label: string;
+};
 export type SiteItem = SiteResource;
 
 export type FormState = {
@@ -221,64 +225,53 @@ export function bottleTitle(item: InventorySummaryItem): string {
   return [item.vintageLabel, item.displayName].filter((value) => value !== "").join(" ");
 }
 
-export function locationPath(location: LocationItem, locations: readonly LocationItem[]): string {
-  const locationsById = new Map(locations.map((candidate) => [candidate.id, candidate]));
-  const parts = [location.name];
-  let parentId = location.parentId;
-  const seen = new Set([location.id]);
-
-  while (parentId !== null && !seen.has(parentId)) {
-    const parent = locationsById.get(parentId);
-    if (parent === undefined) {
-      break;
-    }
-    parts.unshift(parent.name);
-    seen.add(parent.id);
-    parentId = parent.parentId;
+export function locationItems(
+  locations: readonly StorageLocationResource[],
+): readonly LocationItem[] {
+  const paths = storageLocationPaths(locations);
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { location, path } of paths) {
+    const key = JSON.stringify([location.siteId, path]);
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
   }
-
-  return parts.join(" / ");
+  return paths.map(({ location, path }) => ({
+    ...location,
+    path,
+    label: duplicates.has(JSON.stringify([location.siteId, path]))
+      ? `${path} (${location.id})`
+      : path,
+  }));
 }
 
-export function compareLocationPath(
+export function compareLocationPath(left: LocationItem, right: LocationItem): number {
+  return left.path.localeCompare(right.path);
+}
+
+export function storageLocationLabel(
+  item: Pick<InventorySummaryItem, "storageLocationId" | "storageLocationName">,
   locations: readonly LocationItem[],
-): (left: LocationItem, right: LocationItem) => number {
-  return (left, right) =>
-    locationPath(left, locations).localeCompare(locationPath(right, locations));
-}
-
-export function storageLocationLabel({
-  locationId,
-  locationName,
-  locations,
-}: {
-  readonly locationId: string | null;
-  readonly locationName: string | null;
-  readonly locations: readonly LocationItem[];
-}): string {
-  const location =
-    locationId === null ? undefined : locations.find((candidate) => candidate.id === locationId);
-  return location === undefined
-    ? (locationName ?? "No storage location")
-    : locationPath(location, locations);
-}
-
-export function storageLocationPath(
-  item: InventorySummaryItem,
-  locations: readonly LocationItem[] = [],
-): string {
-  return storageLocationLabel({
-    locationId: item.storageLocationId,
-    locationName: item.storageLocationName,
-    locations,
-  });
+): string | null {
+  return (
+    locations.find((location) => location.id === item.storageLocationId)?.label ??
+    item.storageLocationName
+  );
 }
 
 export function storagePath(
-  item: InventorySummaryItem,
-  locations: readonly LocationItem[] = [],
+  item: Pick<
+    InventorySummaryItem,
+    "siteName" | "storageLocationId" | "storageLocationName" | "positionHint"
+  >,
+  locations: readonly LocationItem[],
 ): string {
-  return [item.siteName, storageLocationPath(item, locations), item.positionHint]
+  const location = locations.find((candidate) => candidate.id === item.storageLocationId);
+  return [
+    item.siteName,
+    location?.path ?? item.storageLocationName ?? "No storage location",
+    item.positionHint,
+  ]
     .filter((value) => value !== null && value !== "")
     .join(" / ");
 }
@@ -404,16 +397,4 @@ export function siteLabel(
   return sites.some((candidate) => candidate.id !== site.id && candidate.name === site.name)
     ? `${site.name} (${site.id})`
     : site.name;
-}
-
-export function locationLabel(location: LocationItem, locations: readonly LocationItem[]): string {
-  const path = locationPath(location, locations);
-  return locations.some(
-    (candidate) =>
-      candidate.id !== location.id &&
-      candidate.siteId === location.siteId &&
-      locationPath(candidate, locations) === path,
-  )
-    ? `${path} (${location.id})`
-    : path;
 }

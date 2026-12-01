@@ -37,7 +37,7 @@ it("retains an uncertain bottle operation across retries and remount, blocks edi
     }),
   );
   const shared = context();
-  let hook = renderHook(() => useBottleController({ ...shared, locations: [] }));
+  let hook = renderHook(() => useBottleController(shared));
   await act(async () => {
     expect((await hook.result.current.saveBottle(submission)).ok).toBe(false);
   });
@@ -46,7 +46,7 @@ it("retains an uncertain bottle operation across retries and remount, blocks edi
   );
   expect(requests[0]?.["operationId"]).toEqual(expect.any(String));
   hook.unmount();
-  hook = renderHook(() => useBottleController({ ...shared, locations: [] }));
+  hook = renderHook(() => useBottleController(shared));
   await act(async () => {
     await hook.result.current.saveBottle(submission);
   });
@@ -128,18 +128,16 @@ it("clears bottle identity on deliberate cancellation and scopes pending operati
     }),
   );
   const shared = context();
-  let hook = renderHook(
-    ({ additionScope }) => useBottleController({ ...shared, additionScope, locations: [] }),
-    { initialProps: { additionScope: "user-one" } },
-  );
+  let hook = renderHook(({ additionScope }) => useBottleController({ ...shared, additionScope }), {
+    initialProps: { additionScope: "user-one" },
+  });
   await act(async () => {
     await hook.result.current.saveBottle(submission);
   });
   hook.unmount();
-  hook = renderHook(
-    ({ additionScope }) => useBottleController({ ...shared, additionScope, locations: [] }),
-    { initialProps: { additionScope: "user-one" } },
-  );
+  hook = renderHook(({ additionScope }) => useBottleController({ ...shared, additionScope }), {
+    initialProps: { additionScope: "user-one" },
+  });
   await act(async () => {
     hook.result.current.cancelAddition("site");
   });

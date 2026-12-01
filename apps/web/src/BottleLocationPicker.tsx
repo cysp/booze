@@ -1,5 +1,5 @@
 import { Selector } from "@astryxdesign/core/Selector";
-import type { ReactElement } from "react";
+import { useMemo, type ReactElement } from "react";
 
 import {
   bottleLocationOptions,
@@ -7,7 +7,7 @@ import {
   resolveBottleLocation,
   type BottleLocationAssignment,
 } from "./bottle-location.ts";
-import { compareLocationPath, type LocationItem, type SiteItem } from "./inventory-model.ts";
+import type { LocationItem, SiteItem } from "./inventory-model.ts";
 
 type BottleLocationPickerProps = {
   readonly idPrefix: string;
@@ -29,12 +29,8 @@ export function BottleLocationPicker({
   onChange,
 }: BottleLocationPickerProps): ReactElement {
   const selectedSite = sites.find((site) => site.id === selectedSiteId);
-  const selectableSites = disabledSite && selectedSite !== undefined ? [selectedSite] : sites;
-  const siteLocations = locations
-    .filter((location) => location.siteId === selectedSiteId)
-    .toSorted(compareLocationPath(locations));
-  const selectedStorageLocation = siteLocations.find(
-    (location) => location.id === selectedStorageLocationId,
+  const selectedStorageLocation = locations.find(
+    (location) => location.siteId === selectedSite?.id && location.id === selectedStorageLocationId,
   );
   const selectedValue = bottleLocationValue(
     selectedSiteId,
@@ -42,7 +38,14 @@ export function BottleLocationPicker({
     sites,
     locations,
   );
-  const options = bottleLocationOptions(selectableSites, locations);
+  const options = useMemo(
+    () =>
+      bottleLocationOptions(
+        disabledSite && selectedSite !== undefined ? [selectedSite] : sites,
+        locations,
+      ),
+    [disabledSite, locations, selectedSite, sites],
+  );
 
   return (
     <Selector
@@ -53,12 +56,12 @@ export function BottleLocationPicker({
           ? "Choose the site, or the most specific known place."
           : selectedStorageLocation.locationType
       }
-      {...(selectableSites.length === 0
+      {...(sites.length === 0
         ? { disabledMessage: "Create a site before assigning a bottle location." }
         : {})}
-      isDisabled={selectableSites.length === 0}
+      isDisabled={sites.length === 0}
       label="Bottle location"
-      options={[...options]}
+      options={options}
       placeholder={sites.length === 0 ? "Create a site first" : "Choose site or location"}
       value={selectedValue}
       onChange={(value: string) => {

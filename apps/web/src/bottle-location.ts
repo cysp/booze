@@ -1,6 +1,5 @@
 import {
   compareLocationPath,
-  locationLabel,
   siteLabel,
   type LocationItem,
   type SiteItem,
@@ -16,20 +15,20 @@ export type BottleLocationAssignment = {
 export function bottleLocationOptions(
   sites: readonly SiteItem[],
   locations: readonly LocationItem[],
-): readonly { readonly label: string; readonly value: string }[] {
-  return sites.flatMap((site) => [
-    {
-      label: `${siteLabel(site, sites)} / No specific location`,
-      value: `site:${site.id}`,
-    },
-    ...locations
-      .filter((location) => location.siteId === site.id)
-      .toSorted(compareLocationPath(locations))
-      .map((location) => ({
-        label: `${siteLabel(site, sites)} / ${locationLabel(location, locations)}`,
-        value: `location:${location.id}`,
-      })),
-  ]);
+): { readonly label: string; readonly value: string }[] {
+  return sites.flatMap((site) => {
+    const label = siteLabel(site, sites);
+    return [
+      { label: `${label} / No specific location`, value: `site:${site.id}` },
+      ...locations
+        .filter((location) => location.siteId === site.id)
+        .toSorted(compareLocationPath)
+        .map((location) => ({
+          label: `${label} / ${location.label}`,
+          value: `location:${location.id}`,
+        })),
+    ];
+  });
 }
 
 export function bottleLocationValue(
@@ -68,12 +67,13 @@ export function resolveBottleLocation(
     const locationId = value.slice("location:".length);
     const location = locations.find((candidate) => candidate.id === locationId);
     const site = sites.find((candidate) => candidate.id === location?.siteId);
-    return {
-      location: location?.name ?? "",
-      site: site?.name ?? "",
-      siteId: site?.id ?? "",
-      storageLocationId: location?.id ?? "",
-    };
+    if (location !== undefined && site !== undefined)
+      return {
+        location: location.name,
+        site: site.name,
+        siteId: site.id,
+        storageLocationId: location.id,
+      };
   }
   return { location: "", site: "", siteId: "", storageLocationId: "" };
 }

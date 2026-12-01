@@ -5,7 +5,6 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 
 import {
   compareLocationPath,
-  locationLabel,
   siteLabel,
   type LocationFormState,
   type LocationItem,
@@ -33,9 +32,7 @@ export function LocationCreateForm({
   const [nameError, setNameError] = useState<string | null>(null);
   const siteLocations = useMemo(
     () =>
-      locations
-        .filter((location) => location.siteId === form.siteId)
-        .toSorted(compareLocationPath(locations)),
+      locations.filter((location) => location.siteId === form.siteId).toSorted(compareLocationPath),
     [form.siteId, locations],
   );
   const parentLocationId = siteLocations.some((location) => location.id === form.parentLocationId)
@@ -107,7 +104,7 @@ export function LocationCreateForm({
           isDisabled={form.siteId === ""}
           label="Inside"
           options={siteLocations.map((location) => ({
-            label: locationLabel(location, locations),
+            label: location.label,
             value: location.id,
           }))}
           placeholder="Top level"

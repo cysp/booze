@@ -357,6 +357,27 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Browse bottles" })).toBeVisible();
 });
 
+test("shows viewers which rack contains a bottle on a same-named shelf", async ({ page }) => {
+  const rack = locations[0];
+  const shelf = locations[1];
+  if (rack === undefined || shelf === undefined) throw new Error("Missing location fixtures");
+  await page.unroute("**/api/**");
+  await mockCatalogue(page, {
+    locationData: [
+      rack,
+      shelf,
+      { ...rack, id: "right-rack", name: "Right rack" },
+      { ...shelf, id: "right-shelf", parentId: "right-rack" },
+    ],
+    siteData: sites.map((site) => ({ ...site, role: "viewer" })),
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "View details" }).click();
+  const details = page.getByRole("dialog", { name: "Bottle details" });
+  await expect(details.getByText("Left rack / Top shelf", { exact: true })).toBeVisible();
+  await expect(details.getByRole("button", { name: "Move" })).toHaveCount(0);
+});
+
 test("reads bounded page resources and opens capture/bottle detail only on demand", async ({
   page,
 }) => {

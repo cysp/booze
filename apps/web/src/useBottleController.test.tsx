@@ -9,7 +9,6 @@ function context() {
       await Promise.resolve();
     }),
     getAuthHeaders: async () => ({}),
-    locations: [],
     setStatus: vi.fn<(status: string) => void>(),
     writableSites: sitesFixture,
   };
@@ -72,7 +71,7 @@ describe("direct bottle detail and explicit mutations", () => {
         "fetch",
         vi.fn(async () => detail.promise),
       );
-      const shared = { ...context(), locations: locationsFixture };
+      const shared = context();
       const { result } = renderHook(() => useBottleController(shared));
       let opening: Promise<void> | undefined;
       act(() => {

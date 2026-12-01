@@ -32,7 +32,7 @@ import type {
   LocationItem,
   SiteItem,
 } from "./inventory-model.ts";
-import { storageLocationLabel } from "./inventory-model.ts";
+import { storagePath } from "./inventory-model.ts";
 import { BottleLocationPicker } from "./BottleLocationPicker.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import { MAX_CAPTURE_FILES, mergeCaptureFiles } from "./capture-files.ts";
@@ -775,7 +775,7 @@ function CaptureCard({
       <div className="card-title">
         <div>
           <h3>{detail === null ? `Capture ${capture.id.slice(0, 8)}` : captureTitle(detail)}</h3>
-          <p>{captureStoragePath(capture, locations)}</p>
+          <p>{storagePath(capture, locations)}</p>
         </div>
         <Badge label={captureStatus(status).label} variant={captureStatus(status).badge} />
       </div>
@@ -924,20 +924,6 @@ function compactIssuePreview(message: string): string {
   const firstLine = message.split("\n", 1)[0]?.trim() ?? "";
   const preview = firstLine === "" ? message.trim() : firstLine;
   return preview.length <= 180 ? preview : `${preview.slice(0, 177)}...`;
-}
-
-function captureStoragePath(capture: CaptureSummary, locations: readonly LocationItem[]): string {
-  return [
-    capture.siteName,
-    storageLocationLabel({
-      locationId: capture.storageLocationId,
-      locationName: capture.storageLocationName,
-      locations,
-    }),
-    capture.positionHint,
-  ]
-    .filter((value) => value !== null && value !== "")
-    .join(" / ");
 }
 
 function CaptureThumbnail({

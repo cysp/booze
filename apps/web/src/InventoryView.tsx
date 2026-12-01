@@ -12,9 +12,9 @@ import {
   drinkLabel,
   drinkWindow,
   grapeSummary,
-  storageLocationPath,
+  storageLocationLabel,
+  storagePath,
   siteLabel,
-  locationLabel,
   wineOrigin,
   type InventoryGrouping,
   type InventorySummaryItem,
@@ -319,14 +319,7 @@ function StorageInventory({
           {groupBy(
             siteGroup.items,
             (item) => JSON.stringify(["location", item.storageLocationId]),
-            (item) => {
-              const location = locations.find(
-                (candidate) => candidate.id === item.storageLocationId,
-              );
-              return location === undefined
-                ? storageLocationPath(item, locations)
-                : locationLabel(location, locations);
-            },
+            (item) => storageLocationLabel(item, locations) ?? "No storage location",
             (item) => item.storageLocationId ?? item.siteId,
           ).map((locationGroup) => (
             <section className="nested-group" key={`${siteGroup.key}-${locationGroup.key}`}>
@@ -474,7 +467,7 @@ function WineCard({
             {row.bottles.map((bottle, index) => (
               <li key={bottle.id}>
                 <div>
-                  <p>{`Bottle ${index + 1} · ${storagePathLabel(bottle, locations)}`}</p>
+                  <p>{`Bottle ${index + 1} · ${storagePath(bottle, locations)}`}</p>
                   <p className="field-hint">
                     {[
                       bottleFacts(bottle),
@@ -522,7 +515,7 @@ function hasDuplicateBottleDescription(
   locations: readonly LocationItem[],
 ): boolean {
   const description = (item: InventorySummaryItem) =>
-    JSON.stringify([storagePathLabel(item, locations), bottleFacts(item), item.bottleNumber]);
+    JSON.stringify([storagePath(item, locations), bottleFacts(item), item.bottleNumber]);
   return bottles.some(
     (candidate) => candidate.id !== bottle.id && description(candidate) === description(bottle),
   );
@@ -550,9 +543,7 @@ function drinkStatusBadge(
 
 function wineSubtitle(row: WineRow, locations: readonly LocationItem[]): string {
   const item = row.item;
-  const storagePaths = uniqueSorted(
-    row.bottles.map((bottle) => storagePathLabel(bottle, locations)),
-  );
+  const storagePaths = uniqueSorted(row.bottles.map((bottle) => storagePath(bottle, locations)));
   const storageSummary = storagePaths.slice(0, 3).join(" / ");
   const storageLabel =
     storagePaths.length > 3
@@ -566,12 +557,6 @@ function wineBrandLabel(item: InventorySummaryItem): string {
   return brandName === undefined || brandName === "" || brandName === item.wineryName
     ? item.wineryName
     : `${item.wineryName} / ${brandName}`;
-}
-
-function storagePathLabel(item: InventorySummaryItem, locations: readonly LocationItem[]): string {
-  return [item.siteName, storageLocationPath(item, locations), item.positionHint]
-    .filter((value) => value !== null && value !== "")
-    .join(" / ");
 }
 
 function uniqueSorted(values: readonly string[]): readonly string[] {

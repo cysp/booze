@@ -20,6 +20,7 @@ import { catalogueSummarySchema } from "../shared/catalogue-summary.ts";
 import { isProcessingCaptureStatus } from "../shared/capture-status.ts";
 import {
   inventorySummaryItem,
+  locationItems,
   type Area,
   type InventorySummaryItem,
   type LocationItem,
@@ -155,7 +156,7 @@ export function useCatalogue(
           const data = z
             .object({ data: z.array(storageLocationResourceSchema) })
             .parse(payload).data;
-          if (current()) setLocations(data);
+          if (current()) setLocations(locationItems(data));
         } else if (name === "sites") {
           const data = z.object({ data: z.array(siteResourceSchema) }).parse(payload).data;
           if (current()) setSites(data);

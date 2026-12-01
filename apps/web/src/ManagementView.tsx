@@ -9,8 +9,6 @@ import { LocationCreateForm } from "./LocationCreateForm.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import {
   compareLocationPath,
-  locationPath,
-  locationLabel,
   siteLabel,
   type LocationFormState,
   type LocationItem,
@@ -89,10 +87,7 @@ function LocationArea({
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
   const [deletingLocation, setDeletingLocation] = useState<LocationItem | null>(null);
   const [visibleCount, setVisibleCount] = useState(PROGRESSIVE_PAGE_SIZE);
-  const sortedLocations = useMemo(
-    () => locations.toSorted(compareLocationPath(locations)),
-    [locations],
-  );
+  const sortedLocations = useMemo(() => locations.toSorted(compareLocationPath), [locations]);
   const visibleLocations = sortedLocations.slice(0, visibleCount);
 
   return (
@@ -129,7 +124,7 @@ function LocationArea({
               ) : (
                 <>
                   <div>
-                    <h3>{locationLabel(location, locations)}</h3>
+                    <h3>{location.label}</h3>
                     <p>{location.siteName}</p>
                   </div>
                   <dl>
@@ -182,7 +177,7 @@ function LocationArea({
       {deletingLocation === null ? null : (
         <DestructiveActionDialog
           actionLabel="Delete location"
-          description={`Bottles in ${locationPath(deletingLocation, locations)} will remain in ${deletingLocation.siteName} without a storage location. This action cannot be undone.`}
+          description={`Bottles in ${deletingLocation.path} will remain in ${deletingLocation.siteName} without a storage location. This action cannot be undone.`}
           fallbackFocus={() => sectionHeadingRef.current}
           failureMessage="Location was not deleted. Try again."
           isOpen
