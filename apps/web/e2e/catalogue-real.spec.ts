@@ -34,6 +34,54 @@ function bottleRows(siteId: string) {
   );
 }
 
+test("finds a bottle by its award in the browser and MCP", async ({
+  page,
+  request,
+  localCatalogue,
+}) => {
+  const query = "Regional Trophy";
+  const add = async (designation: string, awards: { awardName: string; awardLevel: string }[]) => {
+    const response = await request.post("/api/additions/bottles", {
+      headers: { "x-dev-user": "local-browser" },
+      data: {
+        operationId: crypto.randomUUID(),
+        siteId: localCatalogue.siteId,
+        wine: { wineryName: "Estate", designation },
+        awards,
+      },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    return additionSchema.parse(await response.json()).data.bottleIds;
+  };
+  const [winner] = await add("Reserve", [{ awardName: query, awardLevel: "Gold" }]);
+  await add("Estate Shiraz", []);
+
+  await page.goto("/");
+  const cards = page.locator(".bottle-card");
+  await expect(cards).toHaveCount(2);
+  await page.getByRole("textbox", { name: "Search bottles" }).fill(query);
+  await expect(page).toHaveURL((url) => url.searchParams.get("q") === query);
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveAttribute("data-inventory-bottle-ids", winner ?? "");
+
+  const mcp = new Client({ name: "bottle-search-browser-test", version: "1" });
+  try {
+    await mcp.connect(
+      new StreamableHTTPClientTransport(new URL("/mcp", page.url()), {
+        requestInit: { headers: { "x-dev-user": "local-browser" } },
+      }),
+    );
+    const found = await mcp.callTool({ name: "cellar.search_bottles", arguments: { query } });
+    expect(found.isError, JSON.stringify(found.content)).not.toBe(true);
+    expect(found.structuredContent).toMatchObject({
+      bottles: [{ bottleId: winner }],
+      returnedCount: 1,
+    });
+  } finally {
+    await mcp.close();
+  }
+});
+
 test("persists physical bottle additions, moves, consumed history and restore through the local Worker", async ({
   page,
   localCatalogue,

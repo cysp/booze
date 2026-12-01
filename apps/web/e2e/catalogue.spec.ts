@@ -66,19 +66,10 @@ function catalogueReadResponse(url: URL, fixtures: CatalogueFixtures): unknown {
         captures: captureCounts,
       },
     };
-  if (url.pathname === "/api/bottles") {
+  if (url.pathname === "/api/bottles" && !url.searchParams.has("query")) {
     const filtered = bottleData.filter(
       (bottle) =>
         bottle.status === (url.searchParams.get("status") ?? "in_stock") &&
-        matchesQuery(
-          [
-            bottle.wineryName,
-            bottle.brandName,
-            bottle.displayName,
-            bottle.grapeVarieties.join(" "),
-            bottle.region,
-          ].join(" "),
-        ) &&
         (!url.searchParams.has("siteId") || bottle.siteId === url.searchParams.get("siteId")) &&
         (!url.searchParams.has("storageLocationId") ||
           bottle.storageLocationId === url.searchParams.get("storageLocationId")) &&
@@ -489,8 +480,6 @@ test("persists navigation and filters while remaining accessible at reduced moti
   ).toBe(true);
   await expectNoAxeViolations(page);
 
-  await page.getByRole("textbox", { name: "Search bottles" }).fill("Shiraz");
-  await expect(page).toHaveURL(/\?q=Shiraz/u);
   await page.getByRole("radio", { name: "Storage" }).click();
   await expect(page).toHaveURL(/grouping=storage/u);
 

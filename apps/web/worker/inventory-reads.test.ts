@@ -13,6 +13,8 @@ import { problemResponseForError } from "./api/http.ts";
 import { userIdForClerkUser } from "./api/ids.ts";
 import { drinkStatusExpression, getBottle, queryInventory } from "./api/inventory.ts";
 import { inventoryQuerySchema } from "./api/read-query-inputs.ts";
+import { listBottleSummaries } from "./mcp/bottles.ts";
+import { searchBottlesInputSchema } from "./mcp/schemas.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
 import { bottleRoutes } from "./routes/bottles.ts";
 import { wineRoutes } from "./routes/wines.ts";
@@ -287,22 +289,28 @@ await describe("bounded authorized catalogue reads", async () => {
     );
   });
 
-  await it("searches persisted text and ancestor paths without hydrating evidence, with literal SQL metacharacters", async (context) => {
+  await it("finds the same authorised bottles by persisted text, literal punctuation and ancestor paths in HTTP and MCP", async (context) => {
     const fixture = setup();
     context.after(() => {
       fixture.sqlite.close();
     });
     fixture.add("match");
     fixture.add("other", "other-wine");
+    fixture.add("consumed", "wine", "consumed");
+    fixture.add("hidden", "private-wine");
     fixture.sqlite
       .exec(`INSERT INTO bottle_locations(bottle_id,site_id,storage_location_id,position_hint) VALUES ('match','site','leaf','Position token');
-      UPDATE bottles SET notes='Bottle-note-token',lot_code='Lot-token',barcode='100%_"quote' WHERE id='match';
+      UPDATE bottles SET notes='Bottle-note-token' WHERE id='hidden';
+      UPDATE bottles SET notes='Bottle-note-token',bottle_number='Bottle-no-31',volume_ml=1500,lot_code='Lot-token',barcode='100%_"quote' WHERE id='match';
       UPDATE wine_vintages SET description='Description-token',drinking_advice='Advice-token',label_text='Label-token',notes='Wine-note-token',source_url='https://example.com/source-token',address_qualification='Address-token' WHERE id='wine';
       INSERT INTO review_sources(id,site_id,name) VALUES ('source','site','Critic-token');
       INSERT INTO critic_reviews(id,site_id,wine_vintage_id,review_source_id,rating_text,provenance,notes) VALUES ('review','site','wine','source','95 points','Review-provenance-token','Review-note-token');
       INSERT INTO wine_awards(id,site_id,wine_vintage_id,award_name,award_level,award_body,category,provenance,notes) VALUES ('award','site','wine','Show-token','Gold','Award-body-token','Category-token','Award-provenance-token','Award-note-token');`);
     for (const query of [
+      "Show-token",
       "Position token",
+      "Bottle-no-31",
+      "1500",
       "Bottle-note-token",
       "Lot-token",
       '100%_"quote',
@@ -315,7 +323,6 @@ await describe("bounded authorized catalogue reads", async () => {
       "Critic-token: 95 points",
       "Review-provenance-token",
       "Review-note-token",
-      "Show-token",
       "Award-body-token",
       "Category-token",
       "Award-provenance-token",
@@ -332,6 +339,18 @@ await describe("bounded authorized catalogue reads", async () => {
         ["match"],
         query,
       );
+      const mcp = await listBottleSummaries({
+        database: fixture.database,
+        userId: fixture.userId,
+        input: searchBottlesInputSchema.parse({ query }),
+        storageLocationId: undefined,
+      });
+      assert.deepEqual(
+        mcp.items.map((item) => item.bottleId),
+        ["match"],
+        `MCP search for ${query}`,
+      );
+      assert.equal(mcp.items[0]?.storageLocation, "Rack, A / Shelf 蓮🍷");
     }
     assert.equal(
       inventoryPageSchema.parse(await (await fixture.get("/bottles?query=%25")).json()).totalCount,
