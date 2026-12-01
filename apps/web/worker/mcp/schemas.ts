@@ -3,6 +3,8 @@ import { drinkQueueStatuses } from "../../shared/drink-status.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
 import { drinkStatusSchema } from "../../shared/inventory-queries.ts";
 
+export const maxPageTokenLength = 16_384;
+
 export const paginationInputSchema = {
   limit: z
     .number()
@@ -15,7 +17,7 @@ export const paginationInputSchema = {
     .string()
     .trim()
     .min(1)
-    .max(16_384)
+    .max(maxPageTokenLength)
     .optional()
     .describe("Opaque token from a previous page. Pass it back unchanged to fetch the next page."),
 };

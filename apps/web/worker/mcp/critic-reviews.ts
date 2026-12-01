@@ -4,7 +4,7 @@ import {
   siteMemberships,
   type createD1Client,
 } from "@chikachow/booze-db";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import type { CellarToolRegistration } from "./server.ts";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -19,7 +19,13 @@ import {
   type ReviewSourceResource,
 } from "../api/critic-reviews.ts";
 import { resolveWineVintageId } from "./catalogue.ts";
-import { decodePageCursor, pageFromRows, rowsAfterCursor, type Page } from "../read-pagination.ts";
+import {
+  decodePageCursor,
+  pageFromRows,
+  pageLimit,
+  type Page,
+  type PaginationInput,
+} from "../read-pagination.ts";
 import { toolJson } from "./pagination.ts";
 import {
   createReviewSourceInputSchema,
@@ -29,6 +35,7 @@ import {
   deleteCriticReviewOutputSchema,
   listCriticReviewsInputSchema,
   listReviewSourcesInputSchema,
+  maxPageTokenLength,
   paginationOutputSchema,
   reviewSourceSummarySchema,
   upsertCriticReviewInputSchema,
@@ -37,12 +44,15 @@ import {
 
 const listReviewSourcesToolName = "cellar.list_review_sources";
 const listCriticReviewsToolName = "cellar.list_critic_reviews";
-const listReviewSourcesCursorSchema = z.strictObject({
-  reviewSourceId: z.string(),
-});
-const listCriticReviewsCursorSchema = z.strictObject({
-  reviewId: z.string(),
-});
+const compactCursor = z.strictObject({ id: z.string() });
+const listReviewSourcesCursorSchema = compactCursor
+  .extend({ name: z.string() })
+  .or(compactCursor)
+  .or(z.strictObject({ reviewSourceId: z.string() }));
+const listCriticReviewsCursorSchema = compactCursor
+  .extend({ name: z.string(), ratingText: z.string() })
+  .or(compactCursor)
+  .or(z.strictObject({ reviewId: z.string() }));
 
 export function registerCriticReviewTools({
   database,
@@ -148,7 +158,7 @@ export function registerCriticReviewTools({
     async ({ criticReviewId }) => {
       const result = await deleteCriticReview({
         database,
-        reviewId: await resolveCriticReviewId({ criticReviewId, database, userId }),
+        reviewId: criticReviewId,
         source: "mcp",
         userId,
       });
@@ -203,25 +213,46 @@ export async function listReviewSourceSummaries({
   readonly input: z.infer<typeof listReviewSourcesInputSchema>;
   readonly userId: string;
 }): Promise<Page<z.infer<typeof reviewSourceSummarySchema>>> {
-  const cursor = decodePageCursor({
-    cursorSchema: listReviewSourcesCursorSchema,
-    input,
-    toolName: listReviewSourcesToolName,
-  });
-  const rows = (await listReviewSources({ database, siteId: input.siteId, userId })).filter(
-    (source) => input.includeInactive || source.isActive,
-  );
-  const summaries = rows.map((source) => reviewSourceSummary(source));
-  return pageFromRows({
-    cursorForItem: (item) => ({ reviewSourceId: item.reviewSourceId }),
-    input,
-    items: rowsAfterCursor({
-      cursor,
+  const paging = { input, toolName: listReviewSourcesToolName };
+  let cursor = decodePageCursor({ ...paging, cursorSchema: listReviewSourcesCursorSchema });
+  const scope = { database, siteId: input.siteId, userId };
+  if (cursor !== null && "reviewSourceId" in cursor) {
+    const rows = (await listReviewSources(scope)).filter(
+      (row) => input.includeInactive || row.isActive,
+    );
+    return pageFromRows({
+      ...paging,
+      items: rowsAfterLegacyId(rows, cursor.reviewSourceId).map((row) => reviewSourceSummary(row)),
       cursorForItem: (item) => ({ reviewSourceId: item.reviewSourceId }),
-      items: summaries,
-    }),
-    toolName: listReviewSourcesToolName,
+    });
+  }
+  const active = input.includeInactive ? undefined : eq(reviewSources.isActive, true);
+  if (cursor !== null && !("name" in cursor)) {
+    const [anchor] = await listReviewSources({
+      ...scope,
+      where: and(active, eq(reviewSources.id, cursor.id)),
+      limit: 1,
+    });
+    if (anchor === undefined) throw new Error("Invalid pageToken");
+    cursor = { name: anchor.name, id: anchor.id };
+  }
+  const after =
+    cursor === null
+      ? undefined
+      : sql`(${reviewSources.name}, ${reviewSources.id}) > (${cursor.name}, ${cursor.id})`;
+  const rows = await listReviewSources({
+    ...scope,
+    where: and(active, after),
+    limit: pageLimit(input),
   });
+  return reviewPage(
+    paging,
+    rows.map((row) => reviewSourceSummary(row)),
+    (item) => ({
+      name: item.reviewSource,
+      id: item.reviewSourceId,
+    }),
+  );
 }
 
 export async function listCriticReviewSummaries({
@@ -235,25 +266,79 @@ export async function listCriticReviewSummaries({
   readonly userId: string;
   readonly wineVintageId?: string | undefined;
 }): Promise<Page<z.infer<typeof criticReviewSummarySchema>>> {
-  const cursor = decodePageCursor({
-    cursorSchema: listCriticReviewsCursorSchema,
-    input,
-    toolName: listCriticReviewsToolName,
-  });
-  const rows = (await listCriticReviews({ database, userId, wineVintageId })).filter(
-    (review) => input.siteId === undefined || review.siteId === input.siteId,
-  );
-  const summaries = rows.map((review) => criticReviewSummary(review));
-  return pageFromRows({
-    cursorForItem: (item) => ({ reviewId: item.criticReviewId }),
-    input,
-    items: rowsAfterCursor({
-      cursor,
+  const paging = { input, toolName: listCriticReviewsToolName };
+  let cursor = decodePageCursor({ ...paging, cursorSchema: listCriticReviewsCursorSchema });
+  const scope = { database, userId, wineVintageId };
+  if (cursor !== null && "reviewId" in cursor) {
+    const rows = (await listCriticReviews(scope)).filter(
+      (row) => input.siteId === undefined || row.siteId === input.siteId,
+    );
+    return pageFromRows({
+      ...paging,
+      items: rowsAfterLegacyId(rows, cursor.reviewId).map((row) => criticReviewSummary(row)),
       cursorForItem: (item) => ({ reviewId: item.criticReviewId }),
-      items: summaries,
-    }),
-    toolName: listCriticReviewsToolName,
+    });
+  }
+  const site = input.siteId === undefined ? undefined : eq(criticReviews.siteId, input.siteId);
+  if (cursor !== null && !("name" in cursor)) {
+    const [anchor] = await listCriticReviews({
+      ...scope,
+      where: and(site, eq(criticReviews.id, cursor.id)),
+      limit: 1,
+    });
+    if (anchor === undefined) throw new Error("Invalid pageToken");
+    cursor = { name: anchor.reviewSourceName, ratingText: anchor.ratingText, id: anchor.id };
+  }
+  const after =
+    cursor === null
+      ? undefined
+      : sql`(${reviewSources.name}, ${criticReviews.ratingText}, ${criticReviews.id})
+        > (${cursor.name}, ${cursor.ratingText}, ${cursor.id})`;
+  const rows = await listCriticReviews({
+    ...scope,
+    where: and(site, after),
+    limit: pageLimit(input),
   });
+  return reviewPage(
+    paging,
+    rows.map((row) => criticReviewSummary(row)),
+    (item) => ({
+      name: item.reviewSource,
+      ratingText: item.ratingText,
+      id: item.criticReviewId,
+    }),
+  );
+}
+
+// Old ID-only tokens used the database's original ordering among equal names and ratings.
+function rowsAfterLegacyId<Row extends { id: string }>(
+  rows: readonly Row[],
+  id: string,
+): readonly Row[] {
+  const index = rows.findIndex((row) => row.id === id);
+  if (index === -1) throw new Error("Invalid pageToken");
+  return rows.slice(index + 1);
+}
+
+function reviewPage<T>(
+  paging: { readonly input: PaginationInput; readonly toolName: string },
+  items: readonly T[],
+  cursorForItem: (item: T) => { id: string; name: string; ratingText?: string },
+): Page<T> {
+  const page = pageFromRows({ ...paging, items, cursorForItem });
+  // A historical name or rating can exceed the token input bound. Its compact cursor
+  // remains usable while the anchor is visible in this result set.
+  if (
+    page.metadata.nextPageToken !== null &&
+    page.metadata.nextPageToken.length > maxPageTokenLength
+  ) {
+    return pageFromRows({
+      ...paging,
+      items,
+      cursorForItem: (item) => ({ id: cursorForItem(item).id }),
+    });
+  }
+  return page;
 }
 
 export async function resolveReviewSourceId({
@@ -280,27 +365,6 @@ export async function resolveReviewSourceId({
     throw new HTTPException(404, { message: "Review source not found" });
   }
   return source.id;
-}
-
-export async function resolveCriticReviewId({
-  criticReviewId,
-  database,
-  userId,
-}: {
-  readonly criticReviewId: string;
-  readonly database: ReturnType<typeof createD1Client>;
-  readonly userId: string;
-}): Promise<string> {
-  const [review] = await database
-    .select({ id: criticReviews.id })
-    .from(criticReviews)
-    .innerJoin(siteMemberships, eq(criticReviews.siteId, siteMemberships.siteId))
-    .where(and(eq(criticReviews.id, criticReviewId), eq(siteMemberships.userId, userId)))
-    .limit(1);
-  if (review === undefined) {
-    throw new HTTPException(404, { message: "Critic review not found" });
-  }
-  return review.id;
 }
 
 export function reviewSourceSummary(

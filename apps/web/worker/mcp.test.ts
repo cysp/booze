@@ -11,7 +11,7 @@ import { z } from "zod";
 import { problemResponseForError } from "./api/http.ts";
 import { calculateDrinkStatus } from "./api/inventory.ts";
 import { mcpToolAuditEventInputSchema } from "./mcp/audit.ts";
-import { decodePageCursor, pageFromRows, rowsAfterCursor } from "./read-pagination.ts";
+import { decodePageCursor, pageFromRows } from "./read-pagination.ts";
 import { toolJson } from "./mcp/pagination.ts";
 import {
   createReviewSourceInputSchema,
@@ -320,30 +320,6 @@ await test("MCP pagination uses opaque page tokens", () => {
     nextPageToken: null,
     returnedCount: 2,
   });
-});
-
-await test("MCP in-memory pagination advances past decoded cursor rows", () => {
-  const items = [
-    { id: "review_source_a", name: "James Suckling" },
-    { id: "review_source_b", name: "Wine Companion" },
-    { id: "review_source_c", name: "Winepilot" },
-  ];
-
-  assert.deepEqual(
-    rowsAfterCursor({
-      cursor: { reviewSourceId: "review_source_b" },
-      cursorForItem: (item) => ({ reviewSourceId: item.id }),
-      items,
-    }),
-    [{ id: "review_source_c", name: "Winepilot" }],
-  );
-  assert.throws(() =>
-    rowsAfterCursor({
-      cursor: { reviewSourceId: "review_source_missing" },
-      cursorForItem: (item) => ({ reviewSourceId: item.id }),
-      items,
-    }),
-  );
 });
 
 await test("MCP tool text content does not duplicate structured JSON", () => {
