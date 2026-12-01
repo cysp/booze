@@ -60,3 +60,29 @@ export async function readDetailId(request: Request, pathId: string | undefined)
   if (pathId !== undefined) return pathId;
   return z.object({ id: entityIdSchema }).parse(await readRequestJson(request)).id;
 }
+
+export async function readMutationId(
+  request: Request,
+  pathId: string | undefined,
+): Promise<string> {
+  // These POST aliases can mutate cookie-authenticated local development data.
+  // Require JSON so another origin cannot submit them as a simple form request.
+  if (
+    pathId === undefined &&
+    request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+      "application/json"
+  ) {
+    throw new HTTPException(415, { message: "Use application/json for this mutation" });
+  }
+  return readDetailId(request, pathId);
+}
+
+export async function readEntityPatch(
+  request: Request,
+  pathId: string | undefined,
+): Promise<{ id: string; patch: unknown }> {
+  const body = await readRequestJson(request);
+  if (pathId !== undefined) return { id: pathId, patch: body };
+  const { id, ...patch } = z.looseObject({ id: entityIdSchema }).parse(body);
+  return { id, patch };
+}

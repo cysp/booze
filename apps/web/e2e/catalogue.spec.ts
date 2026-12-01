@@ -1,5 +1,6 @@
 /* oxlint-disable typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return, typescript/no-unsafe-type-assertion -- Page evaluation runs in Chrome's DOM context rather than the Worker TypeScript environment. */
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { z } from "zod";
 import { createRequire } from "node:module";
 
 import { bottles, captures, locations, sites } from "./catalogue-fixtures.ts";
@@ -22,7 +23,6 @@ type CatalogueFixtures = {
 
 type StaleRefreshScenario = {
   mutationCount: number;
-  readonly mutationMethod: "DELETE" | "POST";
   readonly mutationPath: string;
   readonly refreshFailurePath: string;
 };
@@ -155,26 +155,14 @@ async function fulfillSuccessfulRename(
 }> {
   const request = route.request();
   const path = new URL(request.url()).pathname;
-  const id = path.split("/").at(-1);
-  const payload: unknown = request.postDataJSON();
-  const name =
-    typeof payload === "object" &&
-    payload !== null &&
-    "name" in payload &&
-    typeof payload.name === "string"
-      ? payload.name
-      : null;
+  const { id, name } = z.object({ id: z.string(), name: z.string() }).parse(request.postDataJSON());
   let nextLocationData = locationData;
   let nextSiteData = siteData;
-  if (name === null) {
-    await route.fulfill({ body: "Invalid rename payload", status: 400 });
-    return { locationData: nextLocationData, siteData: nextSiteData };
-  }
-  if (path.startsWith("/api/storage-locations/")) {
+  if (path === "/api/storage-locations") {
     nextLocationData = locationData.map((location) =>
       location.id === id ? { ...location, name } : location,
     );
-  } else if (path.startsWith("/api/sites/")) {
+  } else if (path === "/api/sites") {
     nextSiteData = siteData.map((site) => (site.id === id ? { ...site, name } : site));
   } else {
     await route.fulfill({ body: `Unexpected PATCH ${path}`, status: 501 });
@@ -197,8 +185,8 @@ async function mockCatalogue(page: Page, fixtures: CatalogueFixtures = {}): Prom
       ({ locationData, siteData } = await fulfillSuccessfulRename(route, locationData, siteData));
       return;
     }
-    if (method === "DELETE" && fixtures.successfulDeletes === true) {
-      const id = path.split("/").at(-1);
+    if (method === "POST" && path.endsWith("/delete") && fixtures.successfulDeletes === true) {
+      const { id } = z.object({ id: z.string() }).parse(request.postDataJSON());
       if (path.startsWith("/api/bottle-captures/")) {
         captureData = captureData.filter((capture) => capture.id !== id);
       } else if (path.startsWith("/api/storage-locations/")) {
@@ -208,7 +196,7 @@ async function mockCatalogue(page: Page, fixtures: CatalogueFixtures = {}): Prom
       } else if (path.startsWith("/api/bottles/")) {
         bottleData = bottleData.filter((bottle) => bottle.id !== id);
       } else {
-        await route.fulfill({ body: `Unexpected DELETE ${path}`, status: 501 });
+        await route.fulfill({ body: `Unexpected deletion ${path}`, status: 501 });
         return;
       }
       await route.fulfill({ body: "{}", contentType: "application/json", status: 200 });
@@ -292,16 +280,16 @@ async function mockCommittedMutationWithStaleRefresh(
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
-    if (method === scenario.mutationMethod && path === scenario.mutationPath) {
+    if (method === "POST" && path === scenario.mutationPath) {
       scenario.mutationCount += 1;
       failRefresh = true;
-      if (method === "DELETE" && path.startsWith("/api/bottles/")) {
-        const bottleId = path.split("/").at(-1);
+      if (path === "/api/bottles/delete") {
+        const { id: bottleId } = z.object({ id: z.string() }).parse(request.postDataJSON());
         bottleData = bottleData.filter((bottle) => bottle.id !== bottleId);
       }
       await route.fulfill({
         body:
-          method === "POST"
+          path === "/api/additions/bottle-captures"
             ? JSON.stringify({
                 data: { captureId: "submitted-capture", errorMessage: null, intakeComplete: true },
               })
@@ -697,8 +685,8 @@ test("returns focus to the Sites heading after a committed delete even when a re
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
   const trigger = sitesRegion.getByRole("button", { name: "Delete" });
   await trigger.click();
-  await page.route("**/api/sites/*", async (route) => {
-    if (route.request().method() === "DELETE") {
+  await page.route("**/api/sites/delete", async (route) => {
+    if (route.request().method() === "POST") {
       await route.fulfill({ status: 204 });
     } else {
       await route.fallback();
@@ -715,8 +703,7 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
   await page.unroute("**/api/**");
   const scenario: StaleRefreshScenario = {
     mutationCount: 0,
-    mutationMethod: "DELETE",
-    mutationPath: "/api/bottles/bottle-1",
+    mutationPath: "/api/bottles/delete",
     refreshFailurePath: "/api/bottles",
   };
   await mockCommittedMutationWithStaleRefresh(page, scenario);
@@ -748,7 +735,6 @@ test("clears submitted capture files without duplicating a committed capture", a
   await page.unroute("**/api/**");
   const scenario: StaleRefreshScenario = {
     mutationCount: 0,
-    mutationMethod: "POST",
     mutationPath: "/api/additions/bottle-captures",
     refreshFailurePath: "/api/bottle-captures",
   };

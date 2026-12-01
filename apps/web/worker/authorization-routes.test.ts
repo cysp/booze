@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
+import { z } from "zod";
 import { createD1Client } from "@chikachow/booze-db";
 
 import { requireSitePermission } from "./api/auth.ts";
@@ -102,6 +103,56 @@ await describe("database-backed route authorization", async () => {
       sqlite.prepare("SELECT count(*) AS count FROM bottle_captures").get()?.["count"],
       1,
     );
+  });
+
+  await it("renames and deletes only the addressed site and location with their required roles", async (context) => {
+    const sqlite = migratedDatabase();
+    context.after(() => {
+      sqlite.close();
+    });
+    const siteId = ".";
+    const locationId = "蓮".repeat(3000);
+    seedMembership(sqlite, "owner", "owner", siteId);
+    seedMembership(sqlite, "editor", "editor", siteId);
+    seedMembership(sqlite, "viewer", "viewer", siteId);
+    sqlite
+      .prepare("INSERT INTO storage_locations(id,site_id,name) VALUES (?,?,'Rack')")
+      .run(locationId, siteId);
+    const bindings = testBindings(sqlite);
+    for (const [routes, path, id, allowed, denied] of [
+      [storageLocationRoutes, "/storage-locations", locationId, "editor", "viewer"],
+      [siteRoutes, "/sites", siteId, "owner", "editor"],
+    ] as const) {
+      const request = async (actor: string, deletion = false) =>
+        routes.request(
+          "http://localhost" + path + (deletion ? "/delete" : ""),
+          authenticatedRequest(
+            actor,
+            deletion ? "POST" : "PATCH",
+            deletion ? { id } : { id, name: "Renamed" },
+          ),
+          bindings,
+        );
+      assert.equal((await request(denied)).status, 403);
+      assert.equal((await request(denied, true)).status, 403);
+      assert.equal((await request(allowed)).status, 200);
+      const list = await routes.request(
+        "http://localhost" + path,
+        authenticatedRequest(allowed, "GET"),
+        bindings,
+      );
+      const rows = z
+        .object({ data: z.array(z.object({ id: z.string(), name: z.string() })) })
+        .parse(await list.json()).data;
+      assert.deepEqual(rows, [{ id, name: "Renamed" }]);
+      assert.equal((await request(allowed, true)).status, 204);
+      const after = await routes.request(
+        "http://localhost" + path,
+        authenticatedRequest(allowed, "GET"),
+        bindings,
+      );
+      assert.deepEqual(await after.json(), { data: [] });
+    }
   });
 
   await it("uses the same database role boundary for MCP write authorization", async () => {

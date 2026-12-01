@@ -280,6 +280,33 @@ await describe("durable capture launch intent", async () => {
     assert.match(fixture.launches[0] ?? "", /^[0-9a-f-]{36}$/u);
   });
 
+  await it("retries a settled capture by body ID and permits deletion only after processing settles", async (context) => {
+    const { sqlite, input, launches, bindings } = setup();
+    context.after(() => {
+      sqlite.close();
+    });
+    const id = "..";
+    sqlite
+      .prepare("INSERT INTO bottle_captures(id,site_id,user_id,status) VALUES(?,'site',?,'failed')")
+      .run(id, input.userId);
+    const request = async (action: string) =>
+      app.request(
+        "http://localhost/bottle-captures/" + action,
+        {
+          method: "POST",
+          headers: { "x-dev-user": "tester", "content-type": "application/json" },
+          body: JSON.stringify({ id }),
+        },
+        bindings,
+      );
+    assert.equal((await request("retry")).status, 200);
+    assert.equal(launches.length, 1);
+    assert.equal((await request("delete")).status, 409);
+    sqlite.prepare("UPDATE bottle_captures SET status='failed' WHERE id=?").run(id);
+    assert.equal((await request("delete")).status, 204);
+    assert.equal(sqlite.prepare("SELECT id FROM bottle_captures WHERE id=?").get(id), undefined);
+  });
+
   await it("rejects a stale retry snapshot when saved corrections change before reservation", async () => {
     const fixture = setup();
     fixture.sqlite

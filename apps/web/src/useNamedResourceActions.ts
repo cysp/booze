@@ -1,3 +1,4 @@
+import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { useRef, useState } from "react";
 
 import type { MutationCompletion } from "./useCatalogue.ts";
@@ -114,13 +115,11 @@ export function useNamedResourceActions({
 
   async function patchName(editor: NamedResourceEditor): Promise<string | null> {
     try {
-      const response = await fetch(
-        `${definition.collectionPath}/${encodeURIComponent(editor.id)}`,
-        {
-          method: "PATCH",
-          headers: jsonHeaders(await getAuthHeaders()),
-          body: JSON.stringify({ name: editor.name }),
-        },
+      const response = await writeCatalogueJson(
+        definition.collectionPath,
+        "PATCH",
+        await getAuthHeaders(),
+        { id: editor.id, name: editor.name },
       );
       if (response.ok) return null;
       setStatus(`${definition.title} was not updated.`);
@@ -132,10 +131,12 @@ export function useNamedResourceActions({
 
   async function remove(id: string): Promise<boolean> {
     setStatus(`Deleting ${definition.label}...`);
-    const response = await fetch(`${definition.collectionPath}/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: await getAuthHeaders(),
-    });
+    const response = await writeCatalogueJson(
+      definition.collectionPath + "/delete",
+      "POST",
+      await getAuthHeaders(),
+      { id },
+    );
     if (!response.ok) {
       setStatus(`${definition.title} was not deleted.`);
       return false;
@@ -156,8 +157,4 @@ export function useNamedResourceActions({
     saveRename,
     setRename,
   };
-}
-
-function jsonHeaders(authHeaders: Record<string, string>): Record<string, string> {
-  return { "content-type": "application/json", ...authHeaders };
 }

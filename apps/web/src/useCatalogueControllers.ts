@@ -1,5 +1,6 @@
 // oxlint-disable import/max-dependencies -- Catalogue controllers coordinate domain payloads, durable addition identity, and mutation feedback.
-import { canUseIdPath, fetchCatalogueDetail } from "./useReadPage.ts";
+import { writeCatalogueJson } from "./writeCatalogueJson.ts";
+import { fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { contentDigest } from "../shared/addition-operation.ts";
 import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
@@ -181,14 +182,15 @@ export function useBottleController({
         quantity: quantity.value,
       };
       const operationId = await addition.operationId(form.siteId, payload);
-      const response = await fetch("/api/additions/bottles", {
-        method: "POST",
-        headers: jsonHeaders(await getAuthHeaders()),
-        body: JSON.stringify({
+      const response = await writeCatalogueJson(
+        "/api/additions/bottles",
+        "POST",
+        await getAuthHeaders(),
+        {
           ...payload,
           operationId,
-        }),
-      });
+        },
+      );
       if (!response.ok) {
         if ([400, 413, 415, 422].includes(response.status)) addition.clear(form.siteId);
         const message =
@@ -238,10 +240,9 @@ export function useBottleController({
   }): Promise<BottleModalSubmitResult> {
     if (Object.keys(payload).length === 0) return { ok: true };
     setStatus("Updating bottle...");
-    const response = await fetch(`/api/bottles/${encodeURIComponent(bottleId)}`, {
-      method: "PATCH",
-      headers: jsonHeaders(await getAuthHeaders()),
-      body: JSON.stringify(payload),
+    const response = await writeCatalogueJson("/api/bottles", "PATCH", await getAuthHeaders(), {
+      ...payload,
+      id: bottleId,
     });
     if (!response.ok) {
       const message =
@@ -284,10 +285,12 @@ export function useBottleController({
 
   async function deleteBottle(bottleId: string): Promise<boolean> {
     setStatus("Deleting bottle...");
-    const response = await fetch(`/api/bottles/${encodeURIComponent(bottleId)}`, {
-      method: "DELETE",
-      headers: await getAuthHeaders(),
-    });
+    const response = await writeCatalogueJson(
+      "/api/bottles/delete",
+      "POST",
+      await getAuthHeaders(),
+      { id: bottleId },
+    );
     if (!response.ok) {
       setStatus("Bottle was not deleted.");
       return false;
@@ -343,21 +346,6 @@ export function useBottleController({
     saveBottleEdit,
     updateBottle,
   };
-}
-
-async function writeCaptureReview(
-  captureId: string,
-  action: "review" | "import",
-  headers: Record<string, string>,
-  payload: object,
-): Promise<Response> {
-  const path = `/api/bottle-captures/${encodeURIComponent(captureId)}/${action}`;
-  const usePath = canUseIdPath(path, captureId);
-  return fetch(usePath ? path : `/api/bottle-captures/${action}`, {
-    method: action === "review" ? "PATCH" : "POST",
-    headers: jsonHeaders(headers),
-    body: JSON.stringify(usePath ? payload : { ...payload, captureId }),
-  });
 }
 
 export function useCaptureController({
@@ -479,10 +467,12 @@ export function useCaptureController({
 
   async function retryCapture(captureId: string): Promise<boolean> {
     setStatus("Retrying capture...");
-    const response = await fetch(`/api/bottle-captures/${encodeURIComponent(captureId)}/retry`, {
-      method: "POST",
-      headers: await getAuthHeaders(),
-    });
+    const response = await writeCatalogueJson(
+      "/api/bottle-captures/retry",
+      "POST",
+      await getAuthHeaders(),
+      { id: captureId },
+    );
     if (!response.ok) {
       setStatus("Capture was not retried.");
       return false;
@@ -502,10 +492,16 @@ export function useCaptureController({
   ): Promise<CaptureImportResult> {
     setStatus("Adding bottles from capture...");
     try {
-      const response = await writeCaptureReview(captureId, "import", await getAuthHeaders(), {
-        ...options,
-        ...(wineVintageId === undefined ? {} : { wineVintageId }),
-      });
+      const response = await writeCatalogueJson(
+        "/api/bottle-captures/import",
+        "POST",
+        await getAuthHeaders(),
+        {
+          ...options,
+          ...(wineVintageId === undefined ? {} : { wineVintageId }),
+          captureId,
+        },
+      );
       if (!response.ok) {
         const message =
           (await responseErrorMessage(response)) ??
@@ -531,10 +527,16 @@ export function useCaptureController({
     setStatus("Saving capture corrections...");
     let reviewRevision: number;
     try {
-      const response = await writeCaptureReview(captureId, "review", await getAuthHeaders(), {
-        expectedRevision,
-        candidate,
-      });
+      const response = await writeCatalogueJson(
+        "/api/bottle-captures/review",
+        "PATCH",
+        await getAuthHeaders(),
+        {
+          expectedRevision,
+          candidate,
+          captureId,
+        },
+      );
       if (!response.ok) {
         const message =
           (await responseErrorMessage(response)) ??
@@ -571,10 +573,12 @@ export function useCaptureController({
 
   async function deleteCapture(captureId: string): Promise<boolean> {
     setStatus("Deleting capture...");
-    const response = await fetch(`/api/bottle-captures/${encodeURIComponent(captureId)}`, {
-      method: "DELETE",
-      headers: await getAuthHeaders(),
-    });
+    const response = await writeCatalogueJson(
+      "/api/bottle-captures/delete",
+      "POST",
+      await getAuthHeaders(),
+      { id: captureId },
+    );
     if (!response.ok) {
       const message = await responseErrorMessage(response);
       setStatus(message === null ? "Capture was not deleted." : `Delete failed: ${message}`);
@@ -628,15 +632,16 @@ export function useLocationController({
       return false;
     }
     setStatus("Saving location...");
-    const response = await fetch("/api/storage-locations", {
-      method: "POST",
-      headers: jsonHeaders(await getAuthHeaders()),
-      body: JSON.stringify({
+    const response = await writeCatalogueJson(
+      "/api/storage-locations",
+      "POST",
+      await getAuthHeaders(),
+      {
         siteId: form.siteId,
         parentId: form.parentLocationId === "" ? null : form.parentLocationId,
         name: form.location,
-      }),
-    });
+      },
+    );
     if (!response.ok) {
       setStatus("Location was not saved.");
       return false;
@@ -677,10 +682,8 @@ export function useSiteController({
       return false;
     }
     setStatus("Saving site...");
-    const response = await fetch("/api/sites", {
-      method: "POST",
-      headers: jsonHeaders(await getAuthHeaders()),
-      body: JSON.stringify({ name: form.site }),
+    const response = await writeCatalogueJson("/api/sites", "POST", await getAuthHeaders(), {
+      name: form.site,
     });
     if (!response.ok) {
       setStatus("Site was not saved.");
@@ -719,10 +722,6 @@ function useDefaultSite<T extends FormState | CaptureFormState | LocationFormSta
           },
     );
   }, [setForm, writableSites]);
-}
-
-function jsonHeaders(authHeaders: Record<string, string>): Record<string, string> {
-  return { "content-type": "application/json", ...authHeaders };
 }
 
 async function responseErrorMessage(response: Response): Promise<string | null> {

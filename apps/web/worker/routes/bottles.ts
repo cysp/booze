@@ -4,7 +4,12 @@ import { requireAuthenticatedUser } from "../api/auth.ts";
 import { created, locationHeader, noContent } from "../api/http.ts";
 import { getBottle, getCatalogueSummary, queryInventory } from "../api/inventory.ts";
 import { inventoryQuerySchema } from "../api/read-query-inputs.ts";
-import { readDetailId, readRequestJson } from "../api/request-body.ts";
+import {
+  readDetailId,
+  readMutationId,
+  readEntityPatch,
+  readRequestJson,
+} from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 import {
   addBottles,
@@ -44,8 +49,9 @@ export const bottleRoutes = new Hono<{ Bindings: Bindings }>()
       locationHeader(`/api/bottles/${encodeURIComponent(result.bottleIds[0] ?? "")}`),
     );
   })
-  .patch("/bottles/:bottleId", async (context) => {
-    const payload = patchBottleSchema.parse(await readRequestJson(context.req.raw));
+  .on("PATCH", ["/bottles/:bottleId", "/bottles"], async (context) => {
+    const { id, patch } = await readEntityPatch(context.req.raw, context.req.param("bottleId"));
+    const payload = patchBottleSchema.parse(patch);
     const database = createD1Client(context.env.DB);
     const { userId } = await requireAuthenticatedUser({
       database,
@@ -53,21 +59,26 @@ export const bottleRoutes = new Hono<{ Bindings: Bindings }>()
       headers: context.req.raw.headers,
       secretKey: context.env.CLERK_SECRET_KEY,
     });
-    const id = context.req.param("bottleId");
     await editBottle({ database, userId, source: "http" }, id, payload);
     return context.json({ data: { id } });
   })
-  .delete("/bottles/:bottleId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const { userId } = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    await deleteBottle({ database, userId, source: "http" }, context.req.param("bottleId"));
-    return noContent();
+  .on("DELETE", "/bottles/:bottleId", deleteBottleRoute)
+  .on("POST", "/bottles/delete", deleteBottleRoute);
+
+async function deleteBottleRoute(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const { userId } = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
   });
+  await deleteBottle(
+    { database, userId, source: "http" },
+    await readMutationId(context.req.raw, context.req.param("bottleId")),
+  );
+  return noContent();
+}
 
 async function readInventory(context: Context<{ Bindings: Bindings }>) {
   const database = createD1Client(context.env.DB);
