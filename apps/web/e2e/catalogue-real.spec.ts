@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Page } from "@playwright/test";
 import { z } from "zod";
 
@@ -240,6 +242,48 @@ test("reviews a photo capture before committing the corrected bottles through th
   ]);
   expect(saved.status(), await saved.text()).toBe(200);
   expect(bottleRows(siteId)).toEqual([]);
+  const mcp = new Client({ name: "capture-review-browser-test", version: "1" });
+  try {
+    await mcp.connect(
+      new StreamableHTTPClientTransport(new URL("/mcp", page.url()), {
+        requestInit: { headers: { "x-dev-user": "local-browser" } },
+      }),
+    );
+    expect((await mcp.listTools()).tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([
+        "cellar.add_bottles",
+        "cellar.restore_bottle",
+        "cellar.list_captures",
+        "cellar.get_capture_review",
+        "cellar.save_capture_review",
+      ]),
+    );
+    const read = await mcp.callTool({
+      name: "cellar.get_capture_review",
+      arguments: { captureId },
+    });
+    const { confirmationUrl, reviewRevision } = z
+      .object({ confirmationUrl: z.url(), reviewRevision: z.number() })
+      .parse(read.structuredContent);
+    const corrected = await mcp.callTool({
+      name: "cellar.save_capture_review",
+      arguments: {
+        captureId,
+        expectedRevision: reviewRevision,
+        candidate: { bottle: { volumeMl: 1500, lotCode: "L17" } },
+      },
+    });
+    expect(corrected.isError, JSON.stringify(corrected.content)).not.toBe(true);
+    await page.goto(confirmationUrl);
+    await expect(
+      page.getByText(/link was created for revision 1.*current revision is 2/iu),
+    ).toBeVisible();
+    await expect(producer).toHaveValue("Corrected producer");
+    await expect(page.getByRole("textbox", { name: "Bottle size (ml)" })).toHaveValue("1500");
+    expect(bottleRows(siteId)).toEqual([]);
+  } finally {
+    await mcp.close();
+  }
   const [confirmation] = await Promise.all([
     page.waitForResponse(`**/api/bottle-captures/${captureId}/import`),
     page.getByRole("button", { exact: true, name: "Add bottles as new wine" }).click(),
@@ -247,7 +291,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   expect(confirmation.status(), await confirmation.text()).toBe(200);
   expect(
     nativeRows(
-      `SELECT w.name AS producer, l.storage_location_id, b.status
+      `SELECT w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code
        FROM bottles b JOIN wine_vintages v ON v.id = b.wine_vintage_id
        JOIN wineries w ON w.id = v.winery_id JOIN bottle_locations l ON l.bottle_id = b.id
        WHERE b.site_id = ?`,
@@ -256,6 +300,8 @@ test("reviews a photo capture before committing the corrected bottles through th
   ).toEqual(
     Array.from({ length: 2 }, () => ({
       producer: "Corrected producer",
+      volume_ml: 1500,
+      lot_code: "L17",
       status: "in_stock",
       storage_location_id: firstLocationId,
     })),

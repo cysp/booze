@@ -44,17 +44,20 @@ export async function fetchCatalogueDetail(
   headers: Record<string, string>,
 ): Promise<Response> {
   const path = collection + "/" + encodeURIComponent(id);
-  if (
-    id !== "." &&
-    id !== ".." &&
-    new URL(path, window.location.origin).href.length < maximumUrlLength
-  )
-    return fetch(path, { headers });
+  if (canUseIdPath(path, id)) return fetch(path, { headers });
   return fetch(collection + "/detail", {
     method: "POST",
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify({ id }),
   });
+}
+
+export function canUseIdPath(path: string, id: string): boolean {
+  return (
+    id !== "." &&
+    id !== ".." &&
+    new URL(path, window.location.origin).href.length < maximumUrlLength
+  );
 }
 
 /** Owns one bounded query. A refresh replaces its pages; only explicit loadMore appends. */

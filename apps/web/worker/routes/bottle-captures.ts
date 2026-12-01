@@ -18,7 +18,7 @@ import { z } from "zod";
 import { requireAuthenticatedUser, requireSitePermission } from "../api/auth.ts";
 import { created, noContent } from "../api/http.ts";
 import { optionalText } from "../api/ids.ts";
-import { readDetailId, readRequestJson } from "../api/request-body.ts";
+import { readDetailId, readRequestBytes, readRequestJson } from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
 import { getCommittedCaptureImport, importReviewedCapture } from "../bottle-importer.ts";
 import type { ImportCandidate } from "../bottle-extractor.ts";
@@ -36,6 +36,7 @@ import { deleteBottleCaptureData, tryDrainR2ObjectDeletionQueue } from "../delet
 import { ensureCaptureWorkflowStarted } from "../capture-start.ts";
 
 const manualImportSchema = z.object({
+  captureId: entityIdSchema.optional(),
   wineVintageId: entityIdSchema.optional(),
   expectedReviewRevision: z.number().int().nonnegative().default(0),
   allowUnidentified: z.boolean().default(false),
@@ -101,45 +102,8 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
   })
   .on("GET", "/bottle-captures/:captureId", readCapture)
   .on("POST", "/bottle-captures/detail", readCapture)
-  .get("/bottle-captures/:captureId/images/:imageAssetId", async (context) => {
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    const image = await getCaptureImageObject({
-      captureId: context.req.param("captureId"),
-      database,
-      imageAssetId: context.req.param("imageAssetId"),
-      original: context.req.query("original") === "1",
-      userId: authenticatedUser.userId,
-    });
-    const object = await context.env.IMAGE_BUCKET.get(image.r2Key);
-    if (object === null) {
-      throw new HTTPException(404, { message: "Capture image object not found" });
-    }
-    const response = new Response(object.body, { headers: { "content-type": image.contentType } });
-    if (image.needsThumbnail && context.env.IMAGES !== undefined && response.body !== null) {
-      const bytes = response.body.pipeThrough(
-        new TransformStream<unknown, Uint8Array>({
-          transform(chunk, controller) {
-            if (!(chunk instanceof Uint8Array))
-              throw new TypeError("Image object body must contain bytes");
-            controller.enqueue(chunk);
-          },
-        }),
-      );
-      const thumbnail = await context.env.IMAGES.input(bytes)
-        .transform({ fit: "cover", height: 240, width: 240 })
-        .output({ format: "image/webp", quality: 75 });
-      return new Response(thumbnail.image(), {
-        headers: { "content-type": thumbnail.contentType() },
-      });
-    }
-    return response;
-  })
+  .on("GET", "/bottle-captures/:captureId/images/:imageAssetId", readCaptureImage)
+  .on("POST", "/bottle-capture-image", readCaptureImage)
   .post("/bottle-captures/:captureId/retry", async (context) => {
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
@@ -186,123 +150,135 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
     });
     return context.json({ data: { captureId: capture.id, ...started } });
   })
-  .patch("/bottle-captures/:captureId/review", async (context) => {
-    const payload = z
-      .object({
-        expectedRevision: z.number().int().nonnegative(),
-        candidate: captureReviewCandidateSchema,
-      })
-      .parse(await readRequestJson(context.req.raw));
-    const database = createD1Client(context.env.DB);
-    const user = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    const { after } = await saveCaptureReview(
-      { database, userId: user.userId, source: "http" },
-      { captureId: context.req.param("captureId"), ...payload },
-    );
-    return context.json({
-      data: { reviewRevision: after.reviewRevision, reviewCandidate: payload.candidate },
-    });
-  })
-  .post("/bottle-captures/:captureId/import", async (context) => {
-    const payload = manualImportSchema.parse(await readRequestJson(context.req.raw));
-    const database = createD1Client(context.env.DB);
-    const authenticatedUser = await requireAuthenticatedUser({
-      database,
-      request: context.req.raw,
-      headers: context.req.raw.headers,
-      secretKey: context.env.CLERK_SECRET_KEY,
-    });
-    const capture = await getBottleCapture({
-      captureId: context.req.param("captureId"),
-      database,
-      userId: authenticatedUser.userId,
-    });
-    await requireSitePermission({
-      database,
-      permission: "site.content.write",
-      siteId: capture.siteId,
-      userId: authenticatedUser.userId,
-    });
-    if (capture.status === "imported" && capture.latestRun !== null) {
-      const committed = await getCommittedCaptureImport({
-        captureId: capture.id,
+  .on(
+    "PATCH",
+    ["/bottle-captures/:captureId/review", "/bottle-captures/review"],
+    async (context) => {
+      const payload = z
+        .object({
+          captureId: entityIdSchema.optional(),
+          expectedRevision: z.number().int().nonnegative(),
+          candidate: captureReviewCandidateSchema,
+        })
+        .parse(await readRequestJson(context.req.raw));
+      const database = createD1Client(context.env.DB);
+      const user = await requireAuthenticatedUser({
         database,
-        runId: capture.latestRun.id,
+        request: context.req.raw,
+        headers: context.req.raw.headers,
+        secretKey: context.env.CLERK_SECRET_KEY,
       });
-      if (committed !== null) return context.json({ data: committed });
-    }
-    if (!canImportCapture(capture.status)) {
-      throw new HTTPException(409, { message: "Capture is not ready for manual import" });
-    }
-    if (capture.reviewRevision !== payload.expectedReviewRevision) {
-      throw new HTTPException(409, {
-        message: "Saved corrections changed. Refresh the capture before importing.",
+      const { after } = await saveCaptureReview(
+        { database, userId: user.userId, source: "http" },
+        {
+          ...payload,
+          captureId: entityIdSchema.parse(context.req.param("captureId") ?? payload.captureId),
+        },
+      );
+      return context.json({
+        data: { reviewRevision: after.reviewRevision, reviewCandidate: payload.candidate },
       });
-    }
-    const source = capture.reviewCandidate ?? capture.latestRun?.importCandidate;
-    const extractionIssues = z
-      .object({ validationIssues: z.array(candidateValidationIssueSchema).optional() })
-      .safeParse(capture.latestRun?.importCandidate);
-    const unresolved = (
-      extractionIssues.success ? (extractionIssues.data.validationIssues ?? []) : []
-    ).filter((issue) => {
-      if (payload.wineVintageId !== undefined && issue.path.startsWith("wine.")) return false;
-      return !savedReviewResolvesIssue(capture.reviewCandidate, issue.path);
-    });
-    if (unresolved.length > 0) {
-      throw new HTTPException(400, {
-        message: `${unresolved.map((issue) => `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`).join(" ")} Save corrected details before importing this capture.`,
-      });
-    }
-    // Reusing a selected wine does not apply OCR wine metadata. Validate only
-    // the physical bottle facts, so conflicting OCR wine facts cannot block it.
-    const reviewed =
-      payload.wineVintageId === undefined
-        ? captureReviewCandidateSchema.parse(source)
-        : captureReviewCandidateSchema.parse({
-            wine: {},
-            bottle: z.object({ bottle: captureReviewCandidateSchema.shape.bottle }).parse(source)
-              .bottle,
-          });
-    const candidate: ImportCandidate = { ...reviewed, rawSuggestion: {} };
-    if (
-      payload.wineVintageId === undefined &&
-      !isIdentifiedCapture(reviewed) &&
-      !payload.allowUnidentified
-    ) {
-      throw new HTTPException(400, {
-        message:
-          "Confirm saving as an unidentified wine, or enter a producer and a designation, grape variety, or appellation.",
-      });
-    }
-    const runId =
-      capture.latestRun?.id ??
-      (await ensureManualCaptureRun({
-        captureId: capture.id,
+    },
+  )
+  .on(
+    "POST",
+    ["/bottle-captures/:captureId/import", "/bottle-captures/import"],
+    async (context) => {
+      const payload = manualImportSchema.parse(await readRequestJson(context.req.raw));
+      const database = createD1Client(context.env.DB);
+      const authenticatedUser = await requireAuthenticatedUser({
         database,
-        expectedReviewRevision: payload.expectedReviewRevision,
+        request: context.req.raw,
+        headers: context.req.raw.headers,
+        secretKey: context.env.CLERK_SECRET_KEY,
+      });
+      const capture = await getBottleCapture({
+        captureId: entityIdSchema.parse(context.req.param("captureId") ?? payload.captureId),
+        database,
+        userId: authenticatedUser.userId,
+      });
+      await requireSitePermission({
+        database,
+        permission: "site.content.write",
         siteId: capture.siteId,
         userId: authenticatedUser.userId,
-      }));
-    const imported = await importReviewedCapture({
-      candidate,
-      captureId: capture.id,
-      database,
-      runId,
-      workflowInstanceId: capture.workflowInstanceId,
-      quantity: capture.quantity,
-      siteId: capture.siteId,
-      wineVintageId: payload.wineVintageId,
-      userId: authenticatedUser.userId,
-      expectedReviewRevision: payload.expectedReviewRevision,
-    });
-    return context.json({ data: imported });
-  })
+      });
+      if (capture.status === "imported" && capture.latestRun !== null) {
+        const committed = await getCommittedCaptureImport({
+          captureId: capture.id,
+          database,
+          runId: capture.latestRun.id,
+        });
+        if (committed !== null) return context.json({ data: committed });
+      }
+      if (!canImportCapture(capture.status)) {
+        throw new HTTPException(409, { message: "Capture is not ready for manual import" });
+      }
+      if (capture.reviewRevision !== payload.expectedReviewRevision) {
+        throw new HTTPException(409, {
+          message: "Saved corrections changed. Refresh the capture before importing.",
+        });
+      }
+      const source = capture.reviewCandidate ?? capture.latestRun?.importCandidate;
+      const extractionIssues = z
+        .object({ validationIssues: z.array(candidateValidationIssueSchema).optional() })
+        .safeParse(capture.latestRun?.importCandidate);
+      const unresolved = (
+        extractionIssues.success ? (extractionIssues.data.validationIssues ?? []) : []
+      ).filter((issue) => {
+        if (payload.wineVintageId !== undefined && issue.path.startsWith("wine.")) return false;
+        return !savedReviewResolvesIssue(capture.reviewCandidate, issue.path);
+      });
+      if (unresolved.length > 0) {
+        throw new HTTPException(400, {
+          message: `${unresolved.map((issue) => `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`).join(" ")} Save corrected details before importing this capture.`,
+        });
+      }
+      // Reusing a selected wine does not apply OCR wine metadata. Validate only
+      // the physical bottle facts, so conflicting OCR wine facts cannot block it.
+      const reviewed =
+        payload.wineVintageId === undefined
+          ? captureReviewCandidateSchema.parse(source)
+          : captureReviewCandidateSchema.parse({
+              wine: {},
+              bottle: z.object({ bottle: captureReviewCandidateSchema.shape.bottle }).parse(source)
+                .bottle,
+            });
+      const candidate: ImportCandidate = { ...reviewed, rawSuggestion: {} };
+      if (
+        payload.wineVintageId === undefined &&
+        !isIdentifiedCapture(reviewed) &&
+        !payload.allowUnidentified
+      ) {
+        throw new HTTPException(400, {
+          message:
+            "Confirm saving as an unidentified wine, or enter a producer and a designation, grape variety, or appellation.",
+        });
+      }
+      const runId =
+        capture.latestRun?.id ??
+        (await ensureManualCaptureRun({
+          captureId: capture.id,
+          database,
+          expectedReviewRevision: payload.expectedReviewRevision,
+          siteId: capture.siteId,
+          userId: authenticatedUser.userId,
+        }));
+      const imported = await importReviewedCapture({
+        candidate,
+        captureId: capture.id,
+        database,
+        runId,
+        workflowInstanceId: capture.workflowInstanceId,
+        quantity: capture.quantity,
+        siteId: capture.siteId,
+        wineVintageId: payload.wineVintageId,
+        userId: authenticatedUser.userId,
+        expectedReviewRevision: payload.expectedReviewRevision,
+      });
+      return context.json({ data: imported });
+    },
+  )
   .delete("/bottle-captures/:captureId", async (context) => {
     const database = createD1Client(context.env.DB);
     const authenticatedUser = await requireAuthenticatedUser({
@@ -475,4 +451,50 @@ async function readCapture(context: Context<{ Bindings: Bindings }>) {
       userId: authenticatedUser.userId,
     }),
   });
+}
+
+async function readCaptureImage(context: Context<{ Bindings: Bindings }>) {
+  const database = createD1Client(context.env.DB);
+  const authenticatedUser = await requireAuthenticatedUser({
+    database,
+    request: context.req.raw,
+    headers: context.req.raw.headers,
+    secretKey: context.env.CLERK_SECRET_KEY,
+  });
+  const parameters =
+    context.req.method === "POST"
+      ? new URLSearchParams(new TextDecoder().decode(await readRequestBytes(context.req.raw)))
+      : null;
+  const image = await getCaptureImageObject({
+    captureId: entityIdSchema.parse(parameters?.get("captureId") ?? context.req.param("captureId")),
+    database,
+    imageAssetId: entityIdSchema.parse(
+      parameters?.get("imageAssetId") ?? context.req.param("imageAssetId"),
+    ),
+    original: (parameters?.get("original") ?? context.req.query("original")) === "1",
+    userId: authenticatedUser.userId,
+  });
+  const object = await context.env.IMAGE_BUCKET.get(image.r2Key);
+  if (object === null) {
+    throw new HTTPException(404, { message: "Capture image object not found" });
+  }
+  const response = new Response(object.body, { headers: { "content-type": image.contentType } });
+  if (image.needsThumbnail && context.env.IMAGES !== undefined && response.body !== null) {
+    const bytes = response.body.pipeThrough(
+      new TransformStream<unknown, Uint8Array>({
+        transform(chunk, controller) {
+          if (!(chunk instanceof Uint8Array))
+            throw new TypeError("Image object body must contain bytes");
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    const thumbnail = await context.env.IMAGES.input(bytes)
+      .transform({ fit: "cover", height: 240, width: 240 })
+      .output({ format: "image/webp", quality: 75 });
+    return new Response(thumbnail.image(), {
+      headers: { "content-type": thumbnail.contentType() },
+    });
+  }
+  return response;
 }

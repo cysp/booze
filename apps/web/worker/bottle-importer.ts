@@ -12,7 +12,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
-import { stableId } from "./api/ids.ts";
+import { generatedId, stableId } from "./api/ids.ts";
 import { retryCatalogueTransaction } from "./api/catalogue-transaction.ts";
 import { bottleQuantitySchema, catalogueCandidateSchema } from "../shared/catalogue-inputs.ts";
 import type { ImportCandidate } from "./bottle-extractor.ts";
@@ -137,7 +137,7 @@ async function commitCaptureImport({
       ? await prepareWineVintage({ database, siteId, wine: candidate.wine })
       : await getExistingVintage({ database, siteId, wineVintageId });
   const { bottleIds, statements } = createBottleStatements({
-    bottleIds: bottleIdsForCapture({ captureId, quantity }),
+    bottleIds: await bottleIdsForCapture({ captureId, quantity, database }),
     database,
     siteId,
     wineVintageId: vintage.wineVintageId,
@@ -423,14 +423,31 @@ export function databaseFromD1(database: D1Database): BoozeDatabase {
   return createD1Client(database);
 }
 
-function bottleIdsForCapture({
+async function bottleIdsForCapture({
   captureId,
   quantity,
+  database,
 }: {
   readonly captureId: string;
   readonly quantity: number;
-}): readonly string[] {
-  return Array.from({ length: quantity }, (_, index) =>
+  readonly database: BoozeDatabase;
+}): Promise<readonly string[]> {
+  const legacyIds = Array.from({ length: quantity }, (_, index) =>
     stableId("bottle", `${captureId}-${index}`),
   );
+  if (legacyIds.every((id, index) => id === `bottle_${captureId}-${index}`)) return legacyIds;
+
+  // Historical slugs can collapse distinct capture IDs or truncate the bottle index.
+  // Existing ambiguous stock requires reconciliation before another physical bottle is added.
+  const [existing] = await database
+    .select({ id: bottles.id })
+    .from(bottles)
+    .where(inArray(bottles.id, legacyIds))
+    .limit(1);
+  if (existing)
+    throw new HTTPException(409, {
+      message:
+        "A historical bottle ID overlaps this capture. Reconcile the existing stock before importing.",
+    });
+  return Array.from({ length: quantity }, () => generatedId("bottle"));
 }

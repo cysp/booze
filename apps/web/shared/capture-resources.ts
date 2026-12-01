@@ -9,8 +9,15 @@ const nullableNumber = number.nullable();
 
 // Stored capture details are loaded only when a capture is opened.
 
+export const copiedNameFieldsSchema = z
+  .array(z.enum(["baseName", "displayName"]))
+  .max(2)
+  .readonly()
+  .optional();
+
 export const captureReviewCandidateResourceSchema = z
   .object({
+    copiedNameFields: copiedNameFieldsSchema,
     wine: wineFactsResourceSchema
       .partial()
       .required({ wineryName: true, designation: true })

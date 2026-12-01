@@ -556,3 +556,111 @@ it("opens a saved non-vintage correction without asking the reviewer to resolve 
   });
   expect(actions.onSaveReview).not.toHaveBeenCalled();
 });
+
+it("corrects copied label names together and keeps independently supplied names editable", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  const title = "X".repeat(181);
+  const wine = {
+    wineryName: "Maker",
+    designation: title,
+    baseName: title,
+    displayName: "Estate selection",
+  };
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({ latestRun: { ...run, importCandidate: { wine, bottle: {} } } })}
+    />,
+  );
+  expect(screen.queryByRole("textbox", { name: "Base name" })).toBeNull();
+  const name = screen.getByRole("textbox", { name: /Wine name \/ designation/u });
+  await user.clear(name);
+  await user.type(name, "Reserve");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview.mock.calls[0]?.[2].wine).toMatchObject({
+    designation: "Reserve",
+    baseName: "Reserve",
+    displayName: "Estate selection",
+  });
+  expect(screen.getByRole("textbox", { name: "Display name" })).toHaveValue("Estate selection");
+});
+
+it("shows the latest conflicting reading alongside the saved value used for confirmation", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({
+        latestRun: run,
+        reviewRevision: 3,
+        reviewCandidate: {
+          wine: { wineryName: "Rowlee", designation: "Reserve", vintageYear: 2022 },
+          bottle: { volumeMl: 1500 },
+        },
+      })}
+    />,
+  );
+  const differences = screen.getByRole("list", { name: /Differences from the latest extraction/u });
+  expect(differences).toHaveTextContent(/Bottle size \(ml\).*1500.*750/u);
+  expect(differences).toHaveTextContent(/Vintage year.*2022.*2023/u);
+  expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toHaveValue("1500");
+  expect(actions.onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 3,
+  });
+});
+
+it("can save an unchanged draft after a failed retry before confirming", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({
+        status: "failed",
+        reviewRevision: 2,
+        latestRun: null,
+        reviewCandidate: {
+          wine: { wineryName: "Maker", designation: "Reserve" },
+          bottle: { volumeMl: 1500 },
+        },
+      })}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Add bottles as new wine" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 3,
+  });
+});
+
+it("distinguishes grape names containing commas when a later reading splits them", () => {
+  const actions = reviewActions();
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({
+        reviewRevision: 2,
+        latestRun: {
+          ...run,
+          importCandidate: { wine: { grapeVarieties: ["A", "B"] }, bottle: {} },
+        },
+        reviewCandidate: {
+          wine: { wineryName: "Maker", designation: "Reserve", grapeVarieties: ["A, B"] },
+          bottle: {},
+        },
+      })}
+    />,
+  );
+  expect(
+    screen.getByRole("list", { name: "Differences from the latest extraction" }),
+  ).toHaveTextContent('saved ["A, B"], latest reading ["A","B"]');
+});

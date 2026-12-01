@@ -14,8 +14,10 @@ import type {
   CaptureReviewSaveAction,
 } from "../shared/capture-import.ts";
 import { captureResourceSchema } from "../shared/capture-resources.ts";
+import type { CaptureLink } from "../shared/capture-link.ts";
+import { isProcessingCaptureStatus } from "../shared/capture-status.ts";
 import type { CaptureSummary, CaptureCounts } from "../shared/capture-read-resources.ts";
-import { fetchCatalogueDetail, type AuthHeadersProvider } from "./useReadPage.ts";
+import { canUseIdPath, fetchCatalogueDetail, type AuthHeadersProvider } from "./useReadPage.ts";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import { formatWineLabel } from "../shared/wine-identity.ts";
 import { validateBottleQuantity } from "../shared/quantity.ts";
@@ -35,6 +37,7 @@ import { captureStatus } from "./capture-status.ts";
 import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
+  readonly linkedCapture?: CaptureLink | undefined;
   readonly captures: readonly CaptureSummary[];
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly counts: CaptureCounts;
@@ -78,6 +81,7 @@ export type CaptureSubmitResult =
     };
 
 export function CaptureArea({
+  linkedCapture,
   captures,
   getAuthHeaders,
   counts,
@@ -142,6 +146,17 @@ export function CaptureArea({
     }
   }
 
+  if (linkedCapture)
+    return (
+      <LinkedCaptureReview
+        key={linkedCapture.id}
+        link={linkedCapture}
+        getAuthHeaders={getAuthHeaders}
+        writableSiteIds={writableSiteIds}
+        onImport={onImport}
+        onSaveReview={onSaveReview}
+      />
+    );
   return (
     <section className="workspace" aria-labelledby="capture-title">
       <div className="workspace-header">
@@ -329,6 +344,126 @@ export function CaptureArea({
         onSaveReview={onSaveReview}
         onRetry={onRetry}
       />
+    </section>
+  );
+}
+
+async function loadCapture(
+  id: string,
+  getAuthHeaders: AuthHeadersProvider,
+): Promise<CaptureResource> {
+  const response = await fetchCatalogueDetail("/api/bottle-captures", id, await getAuthHeaders());
+  if (!response.ok)
+    throw new Error(
+      response.status === 404 || response.status === 403
+        ? "This capture is unavailable."
+        : "Capture details could not be refreshed.",
+    );
+  const payload: unknown = await response.json();
+  const capture = captureResourceSchema.parse(candidateProperty(payload, "data"));
+  if (capture.id !== id) throw new Error("The requested capture could not be loaded.");
+  return capture;
+}
+
+function LinkedCaptureReview({
+  link,
+  getAuthHeaders,
+  writableSiteIds,
+  onImport,
+  onSaveReview,
+}: Pick<CaptureAreaProps, "getAuthHeaders" | "writableSiteIds" | "onImport" | "onSaveReview"> & {
+  readonly link: CaptureLink;
+}): ReactElement {
+  const [loaded, setLoaded] = useState<{ data: CaptureResource; auth: AuthHeadersProvider } | null>(
+    null,
+  );
+  const capture = loaded?.auth === getAuthHeaders ? loaded.data : null;
+  const [message, setMessage] = useState("");
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const refresh = () => {
+    setVersion((current) => current + 1);
+  };
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    void (async () => {
+      try {
+        const data = await loadCapture(link.id, getAuthHeaders);
+        if (!active) return;
+        setLoaded({ data, auth: getAuthHeaders });
+        setMessage("");
+        if (isProcessingCaptureStatus(data.status)) timer = setTimeout(refresh, 5000);
+      } catch (error) {
+        if (!active) return;
+        const unavailable =
+          error instanceof Error && error.message === "This capture is unavailable.";
+        if (unavailable) setLoaded(null);
+        setMessage(
+          unavailable ? "This capture is unavailable." : "Capture details could not be refreshed.",
+        );
+      }
+    })();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [link.id, link.revision, getAuthHeaders, version]);
+  return (
+    <section className="workspace" aria-label="Linked photo capture">
+      <h2>{capture ? captureTitle(capture) : "Photo capture"}</h2>
+      {capture === null && !message ? <p role="status">Loading capture details…</p> : null}
+      {message ? <p role="alert">{message}</p> : null}
+      {capture ? (
+        <>
+          <p>
+            {capture.siteName} · {captureStatus(capture.status).label} · {capture.quantity}{" "}
+            {capture.quantity === 1 ? "bottle" : "bottles"}
+          </p>
+          {capture.reviewRevision === link.revision ? null : (
+            <p role="status">
+              This link was created for revision {link.revision}. The current revision is{" "}
+              {capture.reviewRevision}. Review the current details before confirming.
+            </p>
+          )}
+          <div className="capture-thumbnails">
+            {capture.images.map((image) => (
+              <CaptureThumbnail
+                key={image.imageAssetId}
+                image={image}
+                captureId={capture.id}
+                getAuthHeaders={getAuthHeaders}
+              />
+            ))}
+          </div>
+          {capture.status === "needs_review" || capture.status === "failed" || dirty ? (
+            <CaptureReview
+              capture={capture}
+              getAuthHeaders={getAuthHeaders}
+              canWrite={writableSiteIds.has(capture.siteId)}
+              disabled={
+                Boolean(message) ||
+                !(capture.status === "needs_review" || capture.status === "failed")
+              }
+              onBusyChange={setBusy}
+              onDirtyChange={setDirty}
+              onImport={async (...args) => {
+                const result = await onImport(...args);
+                refresh();
+                return result;
+              }}
+              onSaveReview={async (...args) => {
+                const result = await onSaveReview(...args);
+                refresh();
+                return result;
+              }}
+            />
+          ) : null}
+        </>
+      ) : null}
+      <Button label="Refresh capture details" isDisabled={busy} onClick={refresh} />
+      {busy || dirty ? null : <a href="?area=captures">All captures</a>}
     </section>
   );
 }
@@ -565,14 +700,7 @@ function CaptureCard({
       setDetailLoading(true);
       void (async () => {
         try {
-          const response = await fetchCatalogueDetail(
-            "/api/bottle-captures",
-            capture.id,
-            await getAuthHeaders(),
-          );
-          if (!response.ok) throw new Error("Capture detail failed");
-          const payload: unknown = await response.json();
-          const data = captureResourceSchema.parse(candidateProperty(payload, "data"));
+          const data = await loadCapture(capture.id, getAuthHeaders);
           if (current) {
             setDetail(data);
             setDetailError(false);
@@ -646,7 +774,14 @@ function CaptureCard({
             />
           )
         ) : (
-          detail.images.map((image) => <CaptureThumbnail image={image} key={image.imageAssetId} />)
+          detail.images.map((image) => (
+            <CaptureThumbnail
+              image={image}
+              key={image.imageAssetId}
+              captureId={capture.id}
+              getAuthHeaders={getAuthHeaders}
+            />
+          ))
         )}
       </div>
       <dl>
@@ -819,7 +954,22 @@ function captureStoragePath(capture: CaptureSummary, locations: readonly Locatio
     .join(" / ");
 }
 
-function CaptureThumbnail({ image }: { readonly image: CaptureImageResource }): ReactElement {
+function CaptureThumbnail({
+  image,
+  captureId,
+  getAuthHeaders,
+}: {
+  readonly image: CaptureImageResource;
+  readonly captureId: string;
+  readonly getAuthHeaders: AuthHeadersProvider;
+}): ReactElement {
+  if (
+    !canUseIdPath(image.imageUrl + "?original=1", captureId) ||
+    image.imageAssetId === "." ||
+    image.imageAssetId === ".."
+  )
+    return <CapturePhotoById captureId={captureId} image={image} getAuthHeaders={getAuthHeaders} />;
+
   const filename = image.originalFilename ?? "Bottle photo";
   return (
     <div className="capture-photo">
@@ -831,6 +981,58 @@ function CaptureThumbnail({ image }: { readonly image: CaptureImageResource }): 
       >
         Open original
       </Link>
+    </div>
+  );
+}
+
+// A form opens the original with the same browser session as a direct photo link.
+function CapturePhotoById({
+  captureId,
+  image,
+  getAuthHeaders,
+}: {
+  readonly captureId: string;
+  readonly image: CaptureImageResource;
+  readonly getAuthHeaders: AuthHeadersProvider;
+}): ReactElement {
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    let current = true;
+    let objectUrl: string | undefined;
+    void (async () => {
+      try {
+        const response = await fetch("/api/bottle-capture-image", {
+          method: "POST",
+          headers: await getAuthHeaders(),
+          body: new URLSearchParams({ captureId, imageAssetId: image.imageAssetId }),
+        });
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (current) {
+          objectUrl = URL.createObjectURL(blob);
+          setPreview(objectUrl);
+        }
+      } catch {
+        /* The original photo remains accessible if its preview fails. */
+      }
+    })();
+    return () => {
+      current = false;
+      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl);
+    };
+  }, [captureId, image.imageAssetId, getAuthHeaders]);
+  const filename = image.originalFilename ?? "Bottle photo";
+  return (
+    <div className="capture-photo">
+      {preview === "" ? null : <Thumbnail alt={filename} label={filename} src={preview} />}
+      <form action="/api/bottle-capture-image" method="post" target="_blank" rel="noopener">
+        <input type="hidden" name="captureId" value={captureId} />
+        <input type="hidden" name="imageAssetId" value={image.imageAssetId} />
+        <input type="hidden" name="original" value="1" />
+        <button type="submit" aria-label={`Open original photo ${filename}`}>
+          Open original
+        </button>
+      </form>
     </div>
   );
 }

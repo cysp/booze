@@ -85,6 +85,26 @@ await describe("capture lifecycle recovery", async () => {
       bindings,
     );
     assert.equal(await original.text(), "photo");
+    for (const [actor, status] of [
+      ["tester", 200],
+      ["different-user", 404],
+    ] as const) {
+      const byId = await app.request(
+        "http://localhost/bottle-capture-image",
+        {
+          method: "POST",
+          headers: { "x-dev-user": actor },
+          body: new URLSearchParams({
+            captureId,
+            imageAssetId: image["image_asset_id"],
+            original: "1",
+          }),
+        },
+        bindings,
+      );
+      assert.equal(byId.status, status);
+      if (status === 200) assert.equal(await byId.text(), "photo");
+    }
     const retry = await app.request(
       `http://localhost/bottle-captures/${captureId}/retry`,
       { method: "POST", headers: { "x-dev-user": "tester" } },

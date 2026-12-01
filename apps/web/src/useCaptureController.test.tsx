@@ -112,3 +112,37 @@ it("tracks the canonical submitted capture ID before refreshing its page", async
   });
   expect(trackPendingCapture).toHaveBeenCalledExactlyOnceWith("capture / opaque");
 });
+
+it("keeps dot segments and long capture IDs in the body for save and confirmation", async () => {
+  const candidate = { wine: { wineryName: "Maker", designation: "Reserve" }, bottle: {} };
+  const fetchMock = vi.fn(async () =>
+    Response.json({ data: { reviewRevision: 1, reviewCandidate: candidate } }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const { result } = renderHook(() =>
+    useCaptureController({
+      completeMutation: async () => {
+        /* The fetch assertions observe the mutation request. */
+      },
+      getAuthHeaders: async () => ({}),
+      setStatus: vi.fn<(message: string) => void>(),
+      writableSites: sitesFixture,
+    }),
+  );
+  for (const captureId of [".", "..", "蓮".repeat(3000)]) {
+    await act(async () => {
+      await result.current.saveCaptureReview(captureId, 0, candidate);
+      await result.current.importCapture(captureId, undefined, { expectedReviewRevision: 1 });
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/bottle-captures/review",
+      expect.objectContaining({
+        body: JSON.stringify({ expectedRevision: 0, candidate, captureId }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/bottle-captures/import",
+      expect.objectContaining({ body: JSON.stringify({ expectedReviewRevision: 1, captureId }) }),
+    );
+  }
+});

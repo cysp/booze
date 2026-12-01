@@ -52,6 +52,7 @@ async function openReview(user: ReturnType<typeof userEvent.setup>): Promise<voi
 }
 
 function captureElement({
+  linkedCapture,
   captures = capturesFixture,
   isLoading = false,
   wines = [],
@@ -62,6 +63,7 @@ function captureElement({
   onSubmit = resolvedCapture,
   onCancelAddition,
 }: {
+  readonly linkedCapture?: { id: string; revision: number };
   readonly captures?: readonly CaptureResource[];
   readonly isLoading?: boolean;
   readonly wines?: readonly WineOption[];
@@ -93,6 +95,7 @@ function captureElement({
   );
   return (
     <CaptureArea
+      {...(linkedCapture ? { linkedCapture } : {})}
       isLoading={isLoading}
       getAuthHeaders={auth}
       captures={captures.map((capture) =>
@@ -746,4 +749,35 @@ it("keeps a photo selected while the previous submission was pending", async () 
   expect(screen.getByRole("list", { name: "Selected bottle photos" })).toHaveTextContent(
     "second.jpg",
   );
+});
+
+it("opens the exact off-page capture and confirms only its current revision", async () => {
+  const user = userEvent.setup();
+  const target = captureFixture({
+    id: "unlisted / #1",
+    reviewRevision: 4,
+    status: "needs_review",
+    reviewCandidate: {
+      wine: { wineryName: "Linked maker", designation: "Reserve" },
+      bottle: { volumeMl: 1500 },
+    },
+  });
+  detailFixtures.set(target.id, target);
+  const onImport = vi.fn(resolvedImport);
+  render(captureElement({ captures: [], linkedCapture: { id: target.id, revision: 2 }, onImport }));
+  expect(
+    await screen.findByText(/link was created for revision 2.*current revision is 4/iu),
+  ).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toHaveValue("1500");
+  expect(onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(onImport).toHaveBeenCalledExactlyOnceWith(target.id, undefined, {
+    expectedReviewRevision: 4,
+  });
+});
+
+it("keeps an unavailable capture link separate from other actionable captures", async () => {
+  render(captureElement({ linkedCapture: { id: "no longer accessible", revision: 1 } }));
+  expect(await screen.findByText(/capture is unavailable/iu)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Add bottles as new wine" })).toBeNull();
 });

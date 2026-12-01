@@ -203,7 +203,7 @@ MCP read and write authorisation requires valid Clerk OAuth identity plus server
 
 Manual stock entry accepts either an existing wine ID or new wine details. Each distinct addition uses a fresh operation ID. Retrying the same addition returns its original receipt, including the bottle IDs and affected count. Bottle search defaults to in-stock bottles and accepts `status: "consumed"` to find a bottle to restore.
 
-MCP clients can list photo captures, read the original extracted facts and saved draft, and replace the complete draft at the revision they read. The user confirms the wine and quantity in the browser’s Captures screen before a photo capture adds stock.
+MCP clients can list photo captures, read the original extracted facts and saved draft, and correct individual fields at the revision they read. Omitted fields keep their values. An explicit null clears a field. Correcting the designation updates its extracted copies while independently supplied names stay editable. The browser shows differences between a saved draft and the latest reading. The user confirms the wine and quantity in the browser’s Captures screen before a photo capture adds stock.
 
 The primary MCP client is ChatGPT. Tool results treat `structuredContent` as the canonical data channel and keep textual content terse instead of duplicating serialized JSON.
 
