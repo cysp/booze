@@ -1,11 +1,12 @@
 import { bottleCaptures, type BoozeDatabase } from "@chikachow/booze-db";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { BottleCaptureWorkflowParams } from "./api/types.ts";
+import { settleEndedExtraction } from "./capture-store.ts";
 import { errorDetails, logError } from "./observability.ts";
 
 const pendingStartupMessage =
   "Capture is queued, but extraction startup has not been confirmed. It will be tried again automatically.";
-const maximumLaunchesPerPass = 50;
+const maximumCapturesPerPass = 50;
 
 type CaptureWorkflow = Pick<Workflow<BottleCaptureWorkflowParams>, "createBatch" | "get">;
 
@@ -59,7 +60,7 @@ export async function ensureCaptureWorkflowStarted({
       const instance = await workflow.get(workflowInstanceId);
       const { status } = await instance.status();
       if (status === "unknown") throw new Error("Existing Workflow status is unknown");
-      if (status === "errored" || status === "terminated" || status === "complete") {
+      if (workflowEnded(status)) {
         const errorMessage =
           "Extraction ended before it started processing this capture. Retry extraction.";
         const [failed] = await database
@@ -95,24 +96,61 @@ export async function ensureCaptureWorkflowStarted({
   }
 }
 
-export async function startQueuedCaptureWorkflows({
+function workflowEnded(status: InstanceStatus["status"]): boolean {
+  return status === "errored" || status === "terminated" || status === "complete";
+}
+
+export async function reconcileCaptureWorkflows({
   database,
   workflow,
 }: {
   readonly database: BoozeDatabase;
   readonly workflow: CaptureWorkflow;
 }): Promise<void> {
-  const queued = await database
-    .select({ captureId: bottleCaptures.id })
+  const staleExtraction = and(
+    eq(bottleCaptures.status, "extracting"),
+    isNotNull(bottleCaptures.workflowInstanceId),
+    lt(bottleCaptures.updatedAt, sql`datetime('now', '-5 minutes')`),
+  );
+  const captures = await database
+    .select({
+      captureId: bottleCaptures.id,
+      status: bottleCaptures.status,
+      workflowInstanceId: bottleCaptures.workflowInstanceId,
+    })
     .from(bottleCaptures)
-    .where(eq(bottleCaptures.status, "queued"))
+    .where(or(eq(bottleCaptures.status, "queued"), staleExtraction))
     .orderBy(asc(bottleCaptures.updatedAt), asc(bottleCaptures.id))
-    .limit(maximumLaunchesPerPass);
-  for (const { captureId } of queued) {
+    .limit(maximumCapturesPerPass);
+  for (const { captureId, status, workflowInstanceId } of captures) {
     try {
-      await ensureCaptureWorkflowStarted({ captureId, database, workflow });
+      if (status === "queued") {
+        await ensureCaptureWorkflowStarted({ captureId, database, workflow });
+      } else if (workflowInstanceId !== null) {
+        // Rotate this owner even if lookup fails so later captures get a turn.
+        const [claimed] = await database
+          .update(bottleCaptures)
+          .set({ updatedAt: sql`CURRENT_TIMESTAMP` })
+          .where(
+            and(
+              staleExtraction,
+              eq(bottleCaptures.id, captureId),
+              eq(bottleCaptures.workflowInstanceId, workflowInstanceId),
+            ),
+          )
+          .returning({ id: bottleCaptures.id });
+        if (claimed === undefined) continue;
+        const instance = await workflow.get(workflowInstanceId);
+        if (workflowEnded((await instance.status()).status)) {
+          await settleEndedExtraction({ database, captureId, workflowInstanceId });
+        }
+      }
     } catch (error) {
-      logError("bottle_capture_queued_start_failed", { captureId, error: errorDetails(error) });
+      logError("bottle_capture_workflow_reconciliation_failed", {
+        captureId,
+        workflowInstanceId,
+        error: errorDetails(error),
+      });
     }
   }
 }
