@@ -92,8 +92,8 @@ export function wineTextSearch(query: string | undefined): SQL | undefined {
 
 // Traverse only this bottle's location chain. JSON membership makes the cycle
 // guard independent of characters in opaque IDs and names containing slashes.
-function locationPathExpression(): SQL<string> {
-  return sql<string>`coalesce((
+export function bottleLocationPath(): SQL<string | null> {
+  return sql<string | null>`(
     with recursive ancestors(id, parent_id, path, visited, depth) as (
       select location.id, location.parent_id, location.name, json_array(location.id), 0
       from storage_locations location
@@ -105,7 +105,7 @@ function locationPathExpression(): SQL<string> {
       where parent.site_id = ${bottles.siteId}
         and not exists (select 1 from json_each(ancestors.visited) where value = parent.id)
     ) select path from ancestors order by depth desc limit 1
-  ), 'No storage location')`;
+  )`;
 }
 
 export function bottleTextSearch(query: string | undefined): SQL | undefined {
@@ -113,7 +113,7 @@ export function bottleTextSearch(query: string | undefined): SQL | undefined {
   return or(
     wineTextSearch(query),
     ...[
-      locationPathExpression(),
+      sql`coalesce(${bottleLocationPath()}, 'No storage location')`,
       bottleLocations.positionHint,
       bottles.bottleNumber,
       bottles.volumeMl,

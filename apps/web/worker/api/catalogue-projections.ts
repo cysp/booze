@@ -18,7 +18,7 @@ import { storedVintageLabel, storedVintageStatus } from "./wine-vintage.ts";
 
 const grapesSchema = z.array(z.string());
 
-export function readGrapeVarieties(value: string): readonly string[] {
+export function readGrapeVarieties(value: string): string[] {
   return grapesSchema.parse(JSON.parse(value));
 }
 
