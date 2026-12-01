@@ -141,8 +141,20 @@ describe("InventoryArea", () => {
     const first = inventoryItemFixture({ id: "physical-first", siteId: "site-viewer" });
     const second = inventoryItemFixture({ id: "physical-second", siteId: "site-viewer" });
     const onOpenBottle = vi.fn<(item: InventorySummaryItem) => void>();
-    renderInventory(new Set(), [first, second], onOpenBottle);
+    renderInventory(
+      new Set(),
+      [
+        first,
+        second,
+        { ...first, id: "numbered", bottleNumber: "A42" },
+        { ...first, id: "magnum", volumeMl: 1500 },
+        { ...first, id: "other-slot", positionHint: "Slot 2" },
+      ],
+      onOpenBottle,
+    );
     await user.click(screen.getByText("Choose a bottle to view details"));
+    expect(screen.getAllByText(/Bottle ID:/u)).toHaveLength(2);
+    expect(screen.getByText(/Bottle ID: physical-first/u)).toBeVisible();
     const secondRow = screen.getByText(/Bottle ID: physical-second/u).closest("li");
     expect(secondRow).not.toBeNull();
     if (secondRow === null) throw new Error("Missing physical bottle row");
