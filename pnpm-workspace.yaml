@@ -7,6 +7,11 @@ strictPeerDependencies: false
 
 minimumReleaseAge: 1440
 
+# GHSA-37g9-w4hg-h9qr affects the ws versions pinned by Cloudflare's development tools.
+overrides:
+  ws@8.21.0: 8.23.1
+  ws@8.22.0: 8.23.1
+
 # CI installs the manifest pin; keep the lockfile compatible with GitHub dependency updates.
 pmOnFail: ignore
 
