@@ -7,7 +7,8 @@ import { problemResponseForError } from "./api/http.ts";
 import { userIdForClerkUser } from "./api/ids.ts";
 import type { Bindings } from "./api/types.ts";
 import { createBottleCapture } from "./capture-intake.ts";
-import { ensureCaptureWorkflowStarted, startQueuedCaptureWorkflows } from "./capture-start.ts";
+import { ensureCaptureWorkflowStarted, reconcileCaptureWorkflows } from "./capture-start.ts";
+import { beginCaptureWorkflow, createCaptureRun, updateCaptureRun } from "./capture-store.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
 import { multipartBucket } from "./multipart-support.ts";
 import { bottleCaptureRoutes } from "./routes/bottle-captures.ts";
@@ -165,7 +166,7 @@ await describe("durable capture launch intent", async () => {
             created: [],
             errors: [{ index: 0, id: saved.captureId, code: 10405, message: "exists" }],
           }),
-          terminal,
+          () => terminal,
         ),
       });
       assert.equal(
@@ -182,6 +183,155 @@ await describe("durable capture launch intent", async () => {
       assert.notEqual(fixture.launches[0], saved.captureId);
     });
   }
+
+  await it("recovers an ended extraction and allows a deliberate retry of the same capture", async () => {
+    const fixture = setup();
+    const { database } = fixture.input;
+    const { captureId } = await createBottleCapture(fixture.input);
+    const owner = { database, captureId, workflowInstanceId: captureId };
+    assert.ok(await beginCaptureWorkflow(owner));
+    const runId = `run_${captureId}`;
+    assert.ok(await createCaptureRun({ ...owner, runId }));
+    fixture.sqlite.exec("UPDATE bottle_captures SET updated_at = '2000-01-01 00:00:00'");
+    await reconcileCaptureWorkflows({
+      database,
+      workflow: batchBinding(
+        async () => assert.fail("Extraction already started"),
+        () => "terminated",
+      ),
+    });
+    const retry = await app.request(
+      `http://localhost/bottle-captures/${captureId}/retry`,
+      { method: "POST", headers: { "x-dev-user": "tester" } },
+      fixture.bindings,
+    );
+    assert.equal(retry.status, 200, await retry.clone().text());
+    assert.equal(fixture.launches.length, 1);
+    assert.notEqual(fixture.launches[0], captureId);
+    const run = fixture.sqlite
+      .prepare("SELECT status,completed_at FROM bottle_capture_runs WHERE id=?")
+      .get(runId);
+    assert.equal(run?.["status"], "failed");
+    assert.equal(typeof run["completed_at"], "string");
+    assert.equal(fixture.sqlite.prepare("SELECT count(*) AS n FROM bottles").get()?.["n"], 0);
+  });
+
+  await it("restores a durable review only if it belongs to the ended extraction", async () => {
+    for (const sameOwner of [true, false]) {
+      const fixture = setup();
+      const { database } = fixture.input;
+      const { captureId } = await createBottleCapture(fixture.input);
+      const owner = { database, captureId, workflowInstanceId: captureId };
+      assert.ok(await beginCaptureWorkflow(owner));
+      const run = await createCaptureRun({ ...owner, runId: `run_${captureId}` });
+      assert.ok(run);
+      fixture.sqlite
+        .prepare(
+          "UPDATE bottle_capture_runs SET status='needs_review', import_candidate_json=? WHERE id=?",
+        )
+        .run('{"wine":{"designation":"Saved review"}}', run.runId);
+      const expectedOwner = sameOwner ? captureId : "next-owner";
+      fixture.sqlite
+        .prepare(
+          "UPDATE bottle_captures SET workflow_instance_id=?, updated_at='2000-01-01 00:00:00' WHERE id=?",
+        )
+        .run(expectedOwner, captureId);
+      await reconcileCaptureWorkflows({
+        database,
+        workflow: batchBinding(
+          async () => assert.fail("Extraction already started"),
+          (id) => {
+            assert.equal(id, expectedOwner);
+            return "complete";
+          },
+        ),
+      });
+      assert.equal(
+        fixture.sqlite.prepare("SELECT status FROM bottle_captures WHERE id=?").get(captureId)?.[
+          "status"
+        ],
+        sameOwner ? "needs_review" : "failed",
+      );
+      const saved = fixture.sqlite
+        .prepare("SELECT status, import_candidate_json FROM bottle_capture_runs WHERE id=?")
+        .get(run.runId);
+      assert.equal(saved?.["status"], "needs_review");
+      assert.equal(saved["import_candidate_json"], '{"wine":{"designation":"Saved review"}}');
+    }
+  });
+
+  await it("recovers a saved failure diagnostic only for its own extraction", async () => {
+    const diagnostic = "Label extraction failed because the image could not be decoded.";
+    const fallback =
+      "Extraction ended before it finished processing this capture. Retry extraction.";
+    for (const sameOwner of [true, false]) {
+      const fixture = setup();
+      const { database } = fixture.input;
+      const { captureId } = await createBottleCapture(fixture.input);
+      const owner = { database, captureId, workflowInstanceId: captureId };
+      assert.ok(await beginCaptureWorkflow(owner));
+      const runId = `run_${captureId}`;
+      assert.ok(await createCaptureRun({ ...owner, runId }));
+      assert.ok(
+        await updateCaptureRun({ database, runId, status: "failed", errorMessage: diagnostic }),
+      );
+      fixture.sqlite
+        .prepare(
+          "UPDATE bottle_captures SET workflow_instance_id=?, updated_at='2000-01-01 00:00:00' WHERE id=?",
+        )
+        .run(sameOwner ? captureId : "next-owner", captureId);
+      await reconcileCaptureWorkflows({
+        database,
+        workflow: batchBinding(
+          async () => assert.fail("Extraction already started"),
+          () => "errored",
+        ),
+      });
+      const capture = fixture.sqlite
+        .prepare("SELECT status,error_message FROM bottle_captures WHERE id=?")
+        .get(captureId);
+      assert.equal(capture?.["status"], "failed");
+      assert.equal(capture["error_message"], sameOwner ? diagnostic : fallback);
+    }
+  });
+
+  await it("leaves active, unknown and replaced owners alone and keeps a concurrent review", async () => {
+    const fixture = setup();
+    const owners = ["running", "paused", "unknown", "replaced", "reviewed", "recent"];
+    const insert = fixture.sqlite
+      .prepare(`INSERT INTO bottle_captures(id,site_id,user_id,status,workflow_instance_id,updated_at)
+      VALUES(?,'site',?,'extracting',?,coalesce(?,CURRENT_TIMESTAMP))`);
+    for (const id of owners)
+      insert.run(id, fixture.input.userId, id, id === "recent" ? null : "2000-01-01 00:00:00");
+    const inspected: string[] = [];
+    await reconcileCaptureWorkflows({
+      database: fixture.input.database,
+      workflow: batchBinding(
+        async () => assert.fail("Extraction already started"),
+        (id) => {
+          inspected.push(id);
+          if (id === "running" || id === "paused" || id === "unknown") return id;
+          if (id === "reviewed")
+            fixture.sqlite.exec(
+              "UPDATE bottle_captures SET status='needs_review' WHERE id='reviewed'",
+            );
+          if (id === "replaced")
+            fixture.sqlite.exec(
+              "UPDATE bottle_captures SET workflow_instance_id='replacement' WHERE id='replaced'",
+            );
+          return "errored";
+        },
+      ),
+    });
+    assert.deepEqual(inspected.toSorted(), owners.filter((id) => id !== "recent").toSorted());
+    for (const id of owners) {
+      const capture = fixture.sqlite
+        .prepare("SELECT status,workflow_instance_id FROM bottle_captures WHERE id=?")
+        .get(id);
+      assert.equal(capture?.["status"], id === "reviewed" ? "needs_review" : "extracting");
+      assert.equal(capture["workflow_instance_id"], id === "replaced" ? "replacement" : id);
+    }
+  });
 
   await it("keeps one Workflow ID when replay and maintenance overlap", async () => {
     const fixture = setup();
@@ -201,44 +351,62 @@ await describe("durable capture launch intent", async () => {
         database: fixture.input.database,
         workflow,
       }),
-      startQueuedCaptureWorkflows({ database: fixture.input.database, workflow }),
+      reconcileCaptureWorkflows({ database: fixture.input.database, workflow }),
     ]);
     assert.deepEqual([...instances], [saved.captureId]);
   });
 
-  await it("bounds maintenance and rotates unavailable intents so later captures get a turn", async (context) => {
+  await it("bounds maintenance and rotates unavailable owners so later captures get a turn", async (context) => {
     context.mock.method(console, "error", () => {
       /* Expected injected platform failures. */
     });
-    const fixture = setup(async () => {
-      throw new Error("Unavailable");
-    });
-    for (let index = 0; index < 70; index += 1) {
+    const fixture = setup();
+    const checks: string[] = [];
+    const launches: string[] = [];
+    const workflow = batchBinding(
+      async ({ instances }) => {
+        const id = instances[0]?.id;
+        assert.ok(id !== undefined);
+        launches.push(id);
+        throw new Error("Launch unavailable");
+      },
+      (id) => {
+        checks.push(id);
+        throw new Error("Status unavailable");
+      },
+    );
+    for (let index = 0; index < 140; index += 1) {
       fixture.sqlite
         .prepare(`INSERT INTO bottle_captures(id,site_id,user_id,status,workflow_instance_id,updated_at)
-        VALUES (?,'site',?,'queued',?,'2000-01-01 00:00:00')`)
+        VALUES (?,'site',?,?,?,'2000-01-01 00:00:00')`)
         .run(
-          `capture_${index.toString().padStart(2, "0")}`,
+          `capture_${index.toString().padStart(3, "0")}`,
           fixture.input.userId,
+          index >= 70 && index < 130 ? "extracting" : "queued",
           `owner_${index}`,
         );
     }
-    await startQueuedCaptureWorkflows({
-      database: fixture.input.database,
-      workflow: fixture.bindings.BOTTLE_CAPTURE_WORKFLOW,
-    });
-    assert.equal(fixture.launches.length, 50);
-    await startQueuedCaptureWorkflows({
-      database: fixture.input.database,
-      workflow: fixture.bindings.BOTTLE_CAPTURE_WORKFLOW,
-    });
-    assert.equal(fixture.launches.length, 100);
-    assert.equal(new Set(fixture.launches).size, 70);
+    const pass = { database: fixture.input.database, workflow };
+    await reconcileCaptureWorkflows(pass);
+    assert.equal(launches.length, 50);
+    assert.equal(checks.length, 0);
+    await reconcileCaptureWorkflows(pass);
+    assert.equal(new Set(launches).size, 70);
+    assert.equal(checks.length, 30);
+    await reconcileCaptureWorkflows(pass);
+    assert.equal(new Set(launches).size, 80);
+    assert.equal(new Set(checks).size, 60);
+    assert.equal(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM bottle_captures WHERE status='extracting'")
+        .get()?.["n"],
+      60,
+    );
     assert.equal(
       fixture.sqlite
         .prepare("SELECT count(*) AS n FROM bottle_captures WHERE status='queued'")
         .get()?.["n"],
-      70,
+      80,
     );
   });
 
@@ -257,7 +425,7 @@ await describe("durable capture launch intent", async () => {
         VALUES (?,'site',?,?,?)`)
         .run(status, fixture.input.userId, status, `${status}_owner`);
     }
-    await startQueuedCaptureWorkflows({
+    await reconcileCaptureWorkflows({
       database: fixture.input.database,
       workflow: fixture.bindings.BOTTLE_CAPTURE_WORKFLOW,
     });
@@ -374,7 +542,7 @@ await describe("durable capture launch intent", async () => {
         );
         assert.equal(response.status, 200);
       } else {
-        await startQueuedCaptureWorkflows({
+        await reconcileCaptureWorkflows({
           database: fixture.input.database,
           workflow: fixture.bindings.BOTTLE_CAPTURE_WORKFLOW,
         });
@@ -394,11 +562,11 @@ function batchBinding(
   createBatch: (input: {
     readonly instances: readonly { readonly id?: string }[];
   }) => Promise<unknown>,
-  status: InstanceStatus["status"] = "running",
+  getStatus: (id: string) => InstanceStatus["status"] = () => "running",
 ): Pick<Workflow, "createBatch" | "get"> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The fixture returns the documented object-form Workflow createBatch results.
   return {
     createBatch,
-    get: async () => ({ status: async () => ({ status }) }),
+    get: async (id: string) => ({ status: async () => ({ status: getStatus(id) }) }),
   } as unknown as Pick<Workflow, "createBatch" | "get">;
 }

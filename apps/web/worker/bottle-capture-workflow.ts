@@ -20,6 +20,7 @@ import {
   type RetainedCaptureExtraction,
 } from "./capture-artifacts.ts";
 import {
+  captureWorkflowRunId,
   createCaptureRun,
   beginCaptureWorkflow,
   getCaptureForWorkflow,
@@ -64,7 +65,7 @@ export class BottleCaptureWorkflow extends WorkflowEntrypoint<
         const run = await createCaptureRun({
           captureId,
           database,
-          runId: `run_${workflowInstanceId}`,
+          runId: captureWorkflowRunId(workflowInstanceId),
           workflowInstanceId,
         });
         if (run === null) return null;

@@ -9,7 +9,7 @@ import {
   storageLocations,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, asc, desc, eq, gt, inArray, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   commitOperation,
   createOperationAudit,
@@ -376,6 +376,10 @@ export async function getCaptureImageObject({
   return image;
 }
 
+export function captureWorkflowRunId(workflowInstanceId: string): string {
+  return `run_${workflowInstanceId}`;
+}
+
 export async function createCaptureRun({
   captureId,
   database,
@@ -411,6 +415,60 @@ export async function createCaptureRun({
     )
     .limit(1);
   return run ?? null;
+}
+
+// A stopped Workflow may have saved its review before updating the capture.
+// Only settle the latest run belonging to this owner; a retry may have left an older review.
+export async function settleEndedExtraction({
+  database,
+  captureId,
+  workflowInstanceId,
+}: {
+  readonly database: BoozeDatabase;
+  readonly captureId: string;
+  readonly workflowInstanceId: string;
+}): Promise<void> {
+  const owner = and(
+    eq(bottleCaptures.id, captureId),
+    eq(bottleCaptures.status, "extracting"),
+    eq(bottleCaptures.workflowInstanceId, workflowInstanceId),
+  );
+  const run = and(
+    eq(bottleCaptureRuns.id, captureWorkflowRunId(workflowInstanceId)),
+    eq(bottleCaptureRuns.id, latestCaptureRunId(captureId)),
+  );
+  const currentCapture = database
+    .select({ id: bottleCaptures.id })
+    .from(bottleCaptures)
+    .where(owner);
+  const savedReview = database
+    .select({ id: bottleCaptureRuns.id })
+    .from(bottleCaptureRuns)
+    .where(and(run, eq(bottleCaptureRuns.status, "needs_review")));
+  const savedErrorMessage = database
+    .select({ message: bottleCaptureRuns.errorMessage })
+    .from(bottleCaptureRuns)
+    .where(and(run, eq(bottleCaptureRuns.status, "failed")));
+  const errorMessage =
+    "Extraction ended before it finished processing this capture. Retry extraction.";
+  await database.batch([
+    database
+      .update(bottleCaptureRuns)
+      .set({ status: "failed", errorMessage, completedAt: new Date().toISOString() })
+      .where(and(run, eq(bottleCaptureRuns.status, "extracting"), exists(currentCapture))),
+    database
+      .update(bottleCaptures)
+      .set({ status: "needs_review", errorMessage: null, updatedAt: sql`CURRENT_TIMESTAMP` })
+      .where(and(owner, exists(savedReview))),
+    database
+      .update(bottleCaptures)
+      .set({
+        status: "failed",
+        errorMessage: sql`coalesce(nullif(${savedErrorMessage}, ''), ${errorMessage})`,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+      })
+      .where(owner),
+  ]);
 }
 
 export async function updateCaptureStatus({
