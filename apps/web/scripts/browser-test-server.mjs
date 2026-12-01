@@ -99,9 +99,16 @@ async function serveLabelFixture(request, response) {
     return;
   }
   response.setHeader("content-type", "application/json");
+  const reading = labelExtractionFixture();
+  const fields = {
+    ...reading.fields,
+    displayName: { ...reading.fields.displayName, value: "X".repeat(181) },
+    bottleVolumeMl: { ...reading.fields.bottleVolumeMl, value: "1.5 L" },
+    lotCode: { ...reading.fields.lotCode, value: "L17" },
+  };
   response.end(
     JSON.stringify({
-      choices: [{ message: { content: JSON.stringify(labelExtractionFixture()) } }],
+      choices: [{ message: { content: JSON.stringify({ ...reading, fields }) } }],
     }),
   );
 }

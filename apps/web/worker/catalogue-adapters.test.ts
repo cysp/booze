@@ -513,9 +513,19 @@ await it("keeps independently edited names independent after text matches and a 
     assert.notEqual(result.isError, true, JSON.stringify(result.content));
   };
   await save(0, { displayName: "Estate" });
-  await save(1, { designation: "Estate" });
+  const current = await call("cellar.get_capture_review", { captureId: "names" });
+  const fullDraft = z
+    .object({ reviewCandidate: z.record(z.string(), z.unknown()) })
+    .parse(current.structuredContent).reviewCandidate;
+  const resaved = await call("cellar.save_capture_review", {
+    captureId: "names",
+    expectedRevision: 1,
+    candidate: fullDraft,
+  });
+  assert.notEqual(resaved.isError, true, JSON.stringify(resaved.content));
+  await save(2, { designation: "Estate" });
   sqlite.exec("UPDATE bottle_capture_runs SET import_candidate_json=NULL");
-  await save(2, { designation: "Reserve" });
+  await save(3, { designation: "Reserve" });
   const read = await call("cellar.get_capture_review", { captureId: "names" });
   const names = z
     .object({

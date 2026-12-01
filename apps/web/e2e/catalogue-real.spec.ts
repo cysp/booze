@@ -235,6 +235,9 @@ test("reviews a photo capture before committing the corrected bottles through th
   expect(await original.body()).toEqual(photo);
   expect(bottleRows(siteId)).toEqual([]);
 
+  const designation = page.getByRole("textbox", { name: /Wine name \/ designation/u });
+  await expect(designation).toHaveValue("X".repeat(181));
+  await designation.fill("Estate Reserve");
   await producer.fill("Corrected producer");
   const [saved] = await Promise.all([
     page.waitForResponse(`**/api/bottle-captures/${captureId}/review`),
@@ -270,7 +273,7 @@ test("reviews a photo capture before committing the corrected bottles through th
       arguments: {
         captureId,
         expectedRevision: reviewRevision,
-        candidate: { bottle: { volumeMl: 1500, lotCode: "L17" } },
+        candidate: { bottle: { notes: "Gift" } },
       },
     });
     expect(corrected.isError, JSON.stringify(corrected.content)).not.toBe(true);
@@ -291,7 +294,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   expect(confirmation.status(), await confirmation.text()).toBe(200);
   expect(
     nativeRows(
-      `SELECT w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code
+      `SELECT w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code, b.notes, v.designation
        FROM bottles b JOIN wine_vintages v ON v.id = b.wine_vintage_id
        JOIN wineries w ON w.id = v.winery_id JOIN bottle_locations l ON l.bottle_id = b.id
        WHERE b.site_id = ?`,
@@ -300,6 +303,8 @@ test("reviews a photo capture before committing the corrected bottles through th
   ).toEqual(
     Array.from({ length: 2 }, () => ({
       producer: "Corrected producer",
+      designation: "Estate Reserve",
+      notes: "Gift",
       volume_ml: 1500,
       lot_code: "L17",
       status: "in_stock",
