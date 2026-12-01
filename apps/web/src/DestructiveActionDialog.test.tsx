@@ -70,22 +70,33 @@ describe("DestructiveActionDialog", () => {
     );
     const onOpenChange = vi.fn();
 
-    render(
-      <DestructiveActionDialog
-        actionLabel="Delete site"
-        description="This cannot be undone."
-        failureMessage="Site was not deleted. Try again."
-        isOpen
-        title="Delete this site?"
-        onAction={onAction}
-        onOpenChange={(isOpen) => {
-          onOpenChange(isOpen);
-        }}
-      />,
-    );
+    // A user can activate Delete before the browser paints the opening dialog.
+    const openingFrames: FrameRequestCallback[] = [];
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      requestFrame.mockImplementation((frame) => openingFrames.push(frame));
+      render(
+        <DestructiveActionDialog
+          actionLabel="Delete site"
+          description="This cannot be undone."
+          failureMessage="Site was not deleted. Try again."
+          isOpen
+          title="Delete this site?"
+          onAction={onAction}
+          onOpenChange={(isOpen) => {
+            onOpenChange(isOpen);
+          }}
+        />,
+      );
+    } finally {
+      requestFrame.mockRestore();
+    }
 
     const action = screen.getByRole("button", { name: "Delete site" });
     await user.dblClick(action);
+    act(() => {
+      for (const frame of openingFrames) frame(0);
+    });
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(action).toHaveAttribute("aria-busy", "true");
     expect(action).toHaveAttribute("aria-disabled", "true");
