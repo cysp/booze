@@ -208,7 +208,8 @@ function CatalogueWorkspace({
     getAuthHeaders,
     setStatus,
   });
-  const isBottleDialogOpen = bottleController.isAddOpen || bottleController.selectedBottle !== null;
+  const bottleDialog = bottleController.dialog;
+  const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";
   const captureBottleDialogTrigger = useReturnFocus(isBottleDialogOpen, "#add-bottle-trigger");
 
   const varietalOptions = inventory.page?.facets.grapeVarieties ?? [];
@@ -266,7 +267,7 @@ function CatalogueWorkspace({
           <section className="hero-band" aria-label="Cellar summary">
             <div className="hero-copy">
               <p aria-live="polite" role="status">
-                {status}
+                {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
               </p>
               <h1>Find the right bottle without digging through boxes.</h1>
             </div>
@@ -362,7 +363,7 @@ function CatalogueWorkspace({
                 setVarietalFilter={setVarietalFilter}
                 onAddBottle={() => {
                   captureBottleDialogTrigger();
-                  bottleController.setIsAddOpen(true);
+                  bottleController.openAddBottle();
                 }}
                 onOpenBottle={(item) => {
                   captureBottleDialogTrigger();
@@ -404,12 +405,12 @@ function CatalogueWorkspace({
                 writableSiteIds={writableSiteIds}
                 onUseLocation={(location) => {
                   captureBottleDialogTrigger();
-                  bottleController.useLocation(location);
+                  bottleController.openAddBottle(location);
                 }}
               />
             )}
 
-            {bottleController.isAddOpen ? (
+            {bottleDialog.kind === "add" ? (
               <BottleModal
                 getAuthHeaders={getAuthHeaders}
                 action={{ kind: "add", form: bottleController.addFormDefaults }}
@@ -419,30 +420,26 @@ function CatalogueWorkspace({
                 onClose={bottleController.cancelAddition}
                 onSubmit={bottleController.saveBottle}
               />
-            ) : null}
-
-            {bottleController.selectedBottle === null ? null : (
+            ) : bottleDialog.kind === "details" ? (
               <BottleDetails
-                key={bottleController.selectedBottle.id}
-                item={bottleController.selectedBottle}
-                canEdit={writableSiteIds.has(bottleController.selectedBottle.siteId)}
+                key={bottleDialog.item.id}
+                item={bottleDialog.item}
+                canEdit={writableSiteIds.has(bottleDialog.item.siteId)}
                 getAuthHeaders={getAuthHeaders}
                 isSaving={bottleController.isSaving}
                 locations={writableLocations}
                 sites={writableSites}
-                onClose={bottleController.closeBottleDetails}
-                onDelete={async () =>
-                  bottleController.deleteBottle(bottleController.selectedBottle?.id ?? "")
-                }
+                onClose={bottleController.closeBottleDialog}
+                onDelete={async () => bottleController.deleteBottle(bottleDialog.item.id)}
                 onStatusChange={async (bottleStatus) =>
                   bottleController.updateBottle({
-                    bottleId: bottleController.selectedBottle?.id ?? "",
+                    bottleId: bottleDialog.item.id,
                     payload: { status: bottleStatus },
                   })
                 }
                 onSubmit={bottleController.saveBottleEdit}
               />
-            )}
+            ) : null}
           </Suspense>
         </LazyLoadErrorBoundary>
       </div>

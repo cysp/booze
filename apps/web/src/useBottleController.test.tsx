@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { inventoryItemFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
+import { inventoryItemFixture, locationsFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
 import { useBottleController } from "./useCatalogueControllers.ts";
 
 function context() {
@@ -35,11 +35,11 @@ describe("direct bottle detail and explicit mutations", () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0]).toEqual(["/api/bottles/physical%20%2F%20bottle", { headers: {} }]);
-    expect(result.current.selectedBottle?.id).toBe(item.id);
+    expect(result.current.dialog).toMatchObject({ kind: "details", item: { id: item.id } });
     act(() => {
-      result.current.closeBottleDetails();
+      result.current.closeBottleDialog();
     });
-    expect(result.current.selectedBottle).toBeNull();
+    expect(result.current.dialog).toEqual({ kind: "closed" });
     expect(shared.completeMutation).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
@@ -56,14 +56,41 @@ describe("direct bottle detail and explicit mutations", () => {
       opening = result.current.openBottleDetails({ id: "bottle-1" });
     });
     act(() => {
-      result.current.closeBottleDetails();
+      result.current.closeBottleDialog();
     });
     detail.resolve(Response.json({ data: inventoryItemFixture() }));
     await act(async () => {
       await opening;
     });
-    expect(result.current.selectedBottle).toBeNull();
+    expect(result.current.dialog).toEqual({ kind: "closed" });
   });
+  it.each(["inventory", "storage"])(
+    "keeps the add draft opened from %s when an earlier detail read finishes",
+    async (source) => {
+      const detail = deferred<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => detail.promise),
+      );
+      const shared = { ...context(), locations: locationsFixture };
+      const { result } = renderHook(() => useBottleController(shared));
+      let opening: Promise<void> | undefined;
+      act(() => {
+        opening = result.current.openBottleDetails({ id: "bottle-1" });
+      });
+      act(() => {
+        result.current.openAddBottle(source === "storage" ? locationsFixture[1] : undefined);
+      });
+      detail.resolve(Response.json({ data: inventoryItemFixture() }));
+      await act(async () => {
+        await opening;
+      });
+      expect(shared.setStatus).not.toHaveBeenCalledWith("Bottle details loaded.");
+      expect(result.current.dialog).toEqual({ kind: "add" });
+      if (source === "storage")
+        expect(result.current.addFormDefaults.storageLocationId).toBe("location-top");
+    },
+  );
   it("rereads direct details after a confirmed edit and catalogue refresh", async () => {
     const original = inventoryItemFixture();
     const saved = inventoryItemFixture({ bottleNotes: "Saved note" });
@@ -91,7 +118,10 @@ describe("direct bottle detail and explicit mutations", () => {
         }),
       ).toEqual({ ok: true });
     });
-    expect(result.current.selectedBottle?.bottleNotes).toBe("Saved note");
+    expect(result.current.dialog).toMatchObject({
+      kind: "details",
+      item: { bottleNotes: "Saved note" },
+    });
     expect(requests.filter((request) => request.method === "PATCH")).toHaveLength(1);
     expect(requests.find((request) => request.method === "PATCH")?.body).toBe(
       JSON.stringify({ bottle: { notes: "Saved note" } }),
@@ -129,7 +159,7 @@ describe("direct bottle detail and explicit mutations", () => {
         }),
       ).toBe(true);
     });
-    expect(result.current.selectedBottle).toBeNull();
+    expect(result.current.dialog).toEqual({ kind: "closed" });
     expect(shared.setStatus).toHaveBeenLastCalledWith(
       "Bottle updated. Details could not be reloaded; open the bottle again to view its current facts.",
     );
@@ -155,9 +185,9 @@ describe("direct bottle detail and explicit mutations", () => {
       expect(await result.current.deleteBottle("bottle-1")).toBe(true);
     });
     act(() => {
-      result.current.closeBottleDetails();
+      result.current.closeBottleDialog();
     });
-    expect(result.current.selectedBottle).toBeNull();
+    expect(result.current.dialog).toEqual({ kind: "closed" });
     expect(methods.filter((method) => method === "DELETE")).toHaveLength(1);
     expect(shared.completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
@@ -200,13 +230,19 @@ describe("direct bottle detail and explicit mutations", () => {
     await act(async () => {
       await result.current.openBottleDetails({ id: "bottle-1" });
     });
-    expect(result.current.selectedBottle?.bottleNotes).toBe("New actor detail");
+    expect(result.current.dialog).toMatchObject({
+      kind: "details",
+      item: { bottleNotes: "New actor detail" },
+    });
     const statusAfterNewActorRead = shared.setStatus.mock.lastCall;
     oldRead.reject(new Error("old actor refresh failed"));
     await act(async () => {
       await saving;
     });
-    expect(result.current.selectedBottle?.bottleNotes).toBe("New actor detail");
+    expect(result.current.dialog).toMatchObject({
+      kind: "details",
+      item: { bottleNotes: "New actor detail" },
+    });
     expect(shared.setStatus.mock.lastCall).toEqual(statusAfterNewActorRead);
   });
   it("does not issue a PATCH for an unchanged focused action", async () => {
