@@ -109,11 +109,38 @@ describe("DestructiveActionDialog", () => {
 
     resolveAction?.(true);
     await waitFor(() => {
-      expect(action).not.toHaveAttribute("aria-busy", "true");
-      expect(action).not.toHaveAttribute("aria-disabled", "true");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
     });
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    // The owner has received the close request but still renders the dialog.
+    await user.click(action);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores the result of a previous opening after the owner closes and reopens", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<boolean>();
+    const onOpenChange = vi.fn<(open: boolean) => void>();
+    const props = {
+      actionLabel: "Delete bottle",
+      description: "This cannot be undone.",
+      failureMessage: "Bottle was not deleted.",
+      title: "Delete this bottle?",
+      onAction: async () => first.promise,
+      onOpenChange,
+    };
+    const view = render(<DestructiveActionDialog {...props} isOpen />);
+    await user.click(screen.getByRole("button", { name: "Delete bottle" }));
+    view.rerender(<DestructiveActionDialog {...props} isOpen={false} />);
+    view.rerender(<DestructiveActionDialog {...props} isOpen />);
+    await act(async () => {
+      first.resolve(true);
+      await first.promise;
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
   it("keeps keyboard focus cycling inside the active dialog", async () => {
