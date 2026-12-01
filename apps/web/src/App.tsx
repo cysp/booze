@@ -211,6 +211,10 @@ function CatalogueWorkspace({
   const bottleDialog = bottleController.dialog;
   const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";
   const captureBottleDialogTrigger = useReturnFocus(isBottleDialogOpen, "#add-bottle-trigger");
+  function openBottle(item: { readonly id: string }): void {
+    captureBottleDialogTrigger();
+    void bottleController.openBottleDetails(item);
+  }
 
   const varietalOptions = inventory.page?.facets.grapeVarieties ?? [];
   const locationOptions = useMemo(
@@ -365,10 +369,7 @@ function CatalogueWorkspace({
                   captureBottleDialogTrigger();
                   bottleController.openAddBottle();
                 }}
-                onOpenBottle={(item) => {
-                  captureBottleDialogTrigger();
-                  void bottleController.openBottleDetails(item);
-                }}
+                onOpenBottle={openBottle}
               />
             ) : area === "captures" ? (
               <CaptureArea
@@ -390,6 +391,7 @@ function CatalogueWorkspace({
                 writableSiteIds={writableSiteIds}
                 setForm={captureController.setCaptureForm}
                 onDelete={captureController.deleteCapture}
+                onOpenBottle={openBottle}
                 onImport={captureController.importCapture}
                 onSaveReview={captureController.saveCaptureReview}
                 onRetry={captureController.retryCapture}

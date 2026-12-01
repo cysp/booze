@@ -340,6 +340,8 @@ test("reviews a photo capture before committing the corrected bottles through th
     page.getByRole("button", { exact: true, name: "Add bottles as new wine" }).click(),
   ]);
   expect(confirmation.status(), await confirmation.text()).toBe(200);
+  const { bottleIds } = additionSchema.parse(await confirmation.json()).data;
+  expect(new Set(bottleIds).size).toBe(2);
   expect(
     nativeRows(
       `SELECT w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code, b.notes, v.designation
@@ -359,4 +361,21 @@ test("reviews a photo capture before committing the corrected bottles through th
       storage_location_id: firstLocationId,
     })),
   );
+
+  async function openAddedBottle(index: number): Promise<void> {
+    await page.getByText("View added bottles", { exact: true }).click();
+    const trigger = page.getByRole("button", { name: `View details for bottle ${index + 1}` });
+    await trigger.click();
+    const detail = page.getByRole("dialog", { name: "Bottle details" });
+    await expect(
+      detail.getByText(z.string().parse(bottleIds[index]), { exact: true }),
+    ).toBeVisible();
+    await detail.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(trigger).toBeFocused();
+  }
+  await openAddedBottle(1);
+  await page.getByRole("link", { name: "All captures" }).click();
+  await page.getByRole("button", { name: "Show all 1" }).click();
+  await page.getByRole("button", { name: "View capture details" }).click();
+  await openAddedBottle(0);
 });
