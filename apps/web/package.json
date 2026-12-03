@@ -20,7 +20,7 @@
     "@astryxdesign/core": "0.7.17",
     "@astryxdesign/theme-neutral": "0.7.17",
     "@chikachow/booze-db": "workspace:*",
-    "@clerk/backend": "3.33.1",
+    "@clerk/backend": "3.34.0",
     "@clerk/react": "6.19.7",
     "@fontsource-variable/figtree": "5.3.0",
     "@modelcontextprotocol/sdk": "1.32.2",
