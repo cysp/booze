@@ -76,6 +76,7 @@ type CatalogueController = {
   readonly beginOperation: () => CatalogueOperation;
   readonly isLoading: boolean;
   readonly refreshIssues: readonly RefreshIssue[];
+  readonly refreshSites: () => Promise<void>;
   readonly retryRefresh: (collection?: CollectionName) => Promise<void>;
   readonly status: string;
   readonly trackPendingCapture: (id: string) => void;
@@ -190,6 +191,21 @@ export function useCatalogue(
     },
     [getAuthHeaders, setIssue],
   );
+  const refreshSites = useCallback(async () => {
+    if (!mounted.current || auth.current !== getAuthHeaders) return;
+    try {
+      await loadLight("sites");
+    } catch {
+      // The directory keeps its last good data and owns its retry warning.
+    }
+  }, [getAuthHeaders, loadLight]);
+  const previousArea = useRef(options.area);
+  useEffect(() => {
+    // Initial sign-in already reads sites. A returning viewer can still read
+    // captures even after losing permission to edit them.
+    if (options.area === "captures" && previousArea.current !== "captures") void refreshSites();
+    previousArea.current = options.area;
+  }, [options.area, refreshSites]);
   // A write owns feedback from the moment it starts. Even a superseded
   // operation must refresh the committed query if its write succeeds.
   const beginOperation = useCallback((): CatalogueOperation => {
@@ -426,6 +442,7 @@ export function useCatalogue(
     sites,
     summary,
     refreshIssues,
+    refreshSites,
     retryRefresh,
     status,
     trackPendingCapture,
