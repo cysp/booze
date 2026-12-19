@@ -81,6 +81,38 @@ await describe("complete bottle operations", async () => {
     expectedAffectedBottleCount: 1,
   };
 
+  await it("distinguishes losing the last producer to a competing edit from an invalid correction", async () => {
+    const { context, sqlite } = setup();
+    await editBottle(context, "bottle", {
+      ...shared,
+      wine: { wineryName: "Estate", brandName: "House", designation: "Reserve" },
+    });
+    const original = await getBottle({ ...context, bottleId: "bottle" });
+    const removeWinery = { ...shared, wine: { wineryName: "" } };
+    const removeBrand = { ...shared, wine: { brandName: "" } };
+    await editBottle(context, "bottle", {
+      ...removeWinery,
+      expected: expectedBottleFacts(original, removeWinery),
+    });
+    const current = await getBottle({ ...context, bottleId: "bottle" });
+    assert.equal(current.wineryName, "");
+    assert.equal(current.brandName, "House");
+    await assert.rejects(
+      editBottle(context, "bottle", {
+        ...removeBrand,
+        expected: expectedBottleFacts(original, removeBrand),
+      }),
+      statusError(409),
+    );
+    await assert.rejects(
+      editBottle(context, "bottle", {
+        ...removeBrand,
+        expected: expectedBottleFacts(current, removeBrand),
+      }),
+      statusError(400),
+    );
+    assert.equal(audits(sqlite).length, 2);
+  });
   const clone = {
     wineEditScope: "bottle" as const,
     expectedWineVintageId: "wine",

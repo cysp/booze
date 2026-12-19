@@ -451,7 +451,7 @@ async function commitBottleEdit(
   });
 }
 
-function bottleChanged(cause: unknown): HTTPException {
+function bottleChanged(cause?: unknown): HTTPException {
   return new HTTPException(409, {
     message:
       "The bottle or wine changed. Refresh and review the current details before trying again.",
@@ -1009,8 +1009,13 @@ function changesWineIdentity(wine: BottlePatch["wine"]): boolean {
 function requireIdentifiedWine(
   wine: Parameters<typeof hasWineIdentity>[0],
   allowUnidentified: boolean | undefined,
+  edit?: BottlePatch,
 ) {
   if (!hasWineIdentity(wine) && allowUnidentified !== true) {
+    // Two individually valid edits can remove the last producer or descriptor
+    // together. A valid draft against the displayed identity needs comparison.
+    if (edit?.expected !== undefined && hasWineIdentity({ ...edit.expected, ...edit.wine }))
+      throw bottleChanged();
     throw new HTTPException(400, {
       message: "Confirm saving as unidentified wine, or enter a producer and wine details",
     });
@@ -1085,7 +1090,7 @@ async function prepareEditedWine({
     return { wineVintageId: existing.wineVintageId, statements: guard };
   const wine = correctedWineInput(previous, payload.wine);
   if (payload.wineEditScope === "bottle" || changesWineIdentity(payload.wine))
-    requireIdentifiedWine(wine, payload.allowUnidentified);
+    requireIdentifiedWine(wine, payload.allowUnidentified, payload);
   const vintage = await prepareWineVintage({
     database,
     siteId: existing.siteId,
