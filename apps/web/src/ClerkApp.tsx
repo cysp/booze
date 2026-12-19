@@ -1,4 +1,4 @@
-import { ClerkProvider, RedirectToSignIn, Show, UserButton, useAuth } from "@clerk/react";
+import { ClerkProvider, RedirectToSignIn, Show, UserButton, useAuth, useClerk } from "@clerk/react";
 import { lazy, useCallback, type ReactElement } from "react";
 
 import { CatalogueLoadBoundary } from "./LazyLoadErrorBoundary.tsx";
@@ -22,14 +22,19 @@ export function ClerkApp({ publishableKey }: { readonly publishableKey: string }
 }
 
 function ClerkCatalogue(): ReactElement {
-  const { getToken, userId } = useAuth();
+  const { sessionId, userId } = useAuth();
+  const clerk = useClerk();
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const token = await getToken();
-    if (token === null) {
+    // File preparation can outlive the initiating session. Ask only that
+    // session for a token and check again after the asynchronous read.
+    const session = clerk.session;
+    if (!session || session.id !== sessionId) throw new Error("Clerk session changed");
+    const token = await session.getToken();
+    if (token === null || clerk.session?.id !== sessionId) {
       throw new Error("No Clerk session token available");
     }
     return { authorization: `Bearer ${token}` };
-  }, [getToken]);
+  }, [clerk, sessionId]);
 
   if (userId === null || userId === undefined) return <></>;
   return (

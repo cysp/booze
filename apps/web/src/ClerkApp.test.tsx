@@ -11,7 +11,8 @@ vi.mock("@clerk/react", () => ({
     when === "signed-in" ? children : null,
   RedirectToSignIn: () => null,
   UserButton: () => null,
-  useAuth: () => ({ getToken: vi.fn(), userId: "signed-in-user" }),
+  useAuth: () => ({ sessionId: "signed-in", userId: "signed-in-user" }),
+  useClerk: () => ({ session: { id: "signed-in", getToken: vi.fn() } }),
 }));
 
 it("keeps a signed-in catalogue load and its recovery inside the catalogue", async () => {
