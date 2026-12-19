@@ -466,6 +466,7 @@ test("resumes a lost manual addition then repeats the wine in three taps, preser
   await page.getByRole("button", { name: "View details", exact: true }).click();
   await page.getByRole("button", { name: "Add more of this wine" }).click();
   await expect(save).toBeVisible();
+  await expect(save).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: testInfo.outputPath("phone-repeat.png") });
   await save.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
