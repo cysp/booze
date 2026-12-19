@@ -11,7 +11,7 @@ env["BOOZE_BROWSER_TEST_STATE"] ??= path.join(tmpdir(), `booze-playwright-${rand
 export default defineConfig({
   expect: { timeout: 5_000 },
   fullyParallel: false,
-  outputDir: "/tmp/booze-playwright-results",
+  outputDir: path.join(import.meta.dirname, "test-results"),
   projects: [
     { name: "chrome-light", use: { colorScheme: "light" } },
     { name: "chrome-dark", use: { colorScheme: "dark" } },
