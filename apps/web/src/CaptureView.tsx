@@ -386,6 +386,9 @@ function useCaptureDetail(
     setVersion((current) => current + 1);
   };
   const currentLoad = useEffectEvent(() => load);
+  // The page only tracks processing it has seen. A detail can be newer.
+  const tracked =
+    listed === true && summary !== undefined && isProcessingCaptureStatus(summary.status);
   useLayoutEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -407,8 +410,7 @@ function useCaptureDetail(
         const data = await loadCapture(id, getAuthHeaders);
         if (!active) return;
         setLoad({ status: "ready", data });
-        if (listed !== true && isProcessingCaptureStatus(data.status))
-          timer = setTimeout(refresh, 5000);
+        if (!tracked && isProcessingCaptureStatus(data.status)) timer = setTimeout(refresh, 5000);
       } catch (error) {
         if (!active) return;
         if (error instanceof UnavailableCaptureError) {
@@ -429,6 +431,7 @@ function useCaptureDetail(
     summary?.updatedAt,
     summary?.errorMessage,
     listed,
+    tracked,
     opened,
     pending,
     version,

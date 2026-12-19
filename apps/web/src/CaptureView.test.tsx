@@ -907,6 +907,24 @@ it("resumes an off-page correction against fresh authorised details after anothe
   expect(screen.queryByRole("button", { name: "Close details" })).toBeNull();
 });
 
+it("follows extraction first seen in a detail when the listed summary is older", async () => {
+  const capture = captureFixture();
+  renderCapture({ captures: [capture] });
+  detailFixtures.set(capture.id, { ...capture, status: "extracting" });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      screen.getByRole("button", { name: "Review capture" }).click();
+    });
+    expect(screen.getByText("Extracting")).toBeVisible();
+    detailFixtures.set(capture.id, { ...capture, status: "needs_review" });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByRole("textbox", { name: "Bottle notes" })).not.toHaveAttribute("readonly");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("refreshes a retried off-page capture until extraction settles", async () => {
   const user = userEvent.setup();
   const capture = captureFixture();
