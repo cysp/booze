@@ -3,11 +3,12 @@ import { captureSummarySchema } from "../shared/capture-read-resources.ts";
 import type { WineOption } from "../shared/wine-options.ts";
 import { useState, type ReactElement } from "react";
 import axe from "axe-core";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CaptureImportAction, CaptureReviewSaveAction } from "../shared/capture-import.ts";
+import { CaptureDraftHarness } from "./test/CaptureDraftHarness.tsx";
 import { CaptureArea, type CaptureSubmitResult } from "./CaptureView.tsx";
 import {
   captureFixture,
@@ -52,6 +53,9 @@ async function openReview(user: ReturnType<typeof userEvent.setup>): Promise<voi
 }
 
 function captureElement({
+  writableSiteIds = new Set(["site-owner", "site-editor"]),
+  actor = "alice",
+  hidden = false,
   linkedCapture,
   captures = capturesFixture,
   isLoading = false,
@@ -63,6 +67,9 @@ function captureElement({
   onSubmit = resolvedCapture,
   onCancelAddition,
 }: {
+  readonly writableSiteIds?: ReadonlySet<string>;
+  readonly actor?: string;
+  readonly hidden?: boolean;
   readonly linkedCapture?: { id: string; revision: number };
   readonly captures?: readonly CaptureResource[];
   readonly isLoading?: boolean;
@@ -93,7 +100,7 @@ function captureElement({
       });
     }),
   );
-  return (
+  const area = (
     <CaptureArea
       {...(linkedCapture ? { linkedCapture } : {})}
       isLoading={isLoading}
@@ -120,7 +127,7 @@ function captureElement({
       isSaving={false}
       locations={locationsFixture}
       sites={sitesFixture}
-      writableSiteIds={new Set(["site-owner", "site-editor"])}
+      writableSiteIds={writableSiteIds}
       onDelete={onDelete}
       onOpenBottle={vi.fn<() => void>()}
       onImport={onImport}
@@ -130,6 +137,11 @@ function captureElement({
       {...(onCancelAddition === undefined ? {} : { onCancelAddition })}
       setForm={vi.fn<(nextForm: CaptureFormState) => void>()}
     />
+  );
+  return (
+    <CaptureDraftHarness key={actor} writableSiteIds={writableSiteIds}>
+      {hidden ? <div /> : area}
+    </CaptureDraftHarness>
   );
 }
 
@@ -455,7 +467,11 @@ function QuantityCaptureHarness({
 it("preserves invalid capture quantity drafts and submits corrected full-width digits", async () => {
   const user = userEvent.setup();
   const onSubmit = vi.fn(resolvedCapture);
-  render(<QuantityCaptureHarness onSubmit={onSubmit} />);
+  render(
+    <CaptureDraftHarness>
+      <QuantityCaptureHarness onSubmit={onSubmit} />
+    </CaptureDraftHarness>,
+  );
   await user.upload(screen.getByLabelText(/Bottle photos/u), photo("label.jpg"));
   const input = screen.getByRole("textbox", { name: /quantity/iu });
   expect(input).toHaveAttribute("inputmode", "numeric");
@@ -862,4 +878,138 @@ it("restores the return link after discarding a linked capture's local correctio
     "href",
     "?area=captures",
   );
+});
+
+function warnsBeforeUnload(): boolean {
+  return !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+}
+
+it("resumes an off-page correction against fresh authorised details after another editor imports", async () => {
+  const user = userEvent.setup();
+  const capture = captureFixture();
+  const { rerender } = renderCapture({ captures: [capture] });
+  await openReview(user);
+  await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "off-page draft");
+  rerender(captureElement({ hidden: true }));
+  expect(warnsBeforeUnload()).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  detailFixtures.set(capture.id, { ...capture, status: "imported" });
+  rerender(captureElement({ captures: [] }));
+  const notes = await screen.findByRole("textbox", { name: "Bottle notes" });
+  expect(notes).toHaveValue("off-page draft");
+  expect(notes).toHaveAttribute("readonly");
+  await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
+  expect(warnsBeforeUnload()).toBe(false);
+  rerender(captureElement({ hidden: true }));
+  rerender(captureElement({ captures: [] }));
+  expect(screen.queryByRole("button", { name: "Close details" })).toBeNull();
+});
+
+it("holds the save lock across remounts and uses the acknowledged revision even before the read catches up", async () => {
+  const user = userEvent.setup();
+  const pending = Promise.withResolvers<boolean>();
+  const onSaveReview = vi.fn<CaptureReviewSaveAction>(async (...args) => {
+    await pending.promise;
+    return resolvedReview(...args);
+  });
+  const onImport = vi.fn(resolvedImport);
+  const props = {
+    onSaveReview,
+    onImport,
+    captures: [captureFixture({ latestRun: incompleteRun })],
+  };
+  const { rerender } = renderCapture(props);
+  await openReview(user);
+  await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "local");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  rerender(captureElement({ hidden: true }));
+  rerender(captureElement(props));
+  const save = await screen.findByRole("button", { name: "Save corrections" });
+  await user.click(save);
+  expect(onSaveReview).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    pending.resolve(true);
+    await pending.promise;
+  });
+  const notes = screen.getByRole("textbox", { name: "Bottle notes" });
+  expect(notes).toHaveValue("local");
+  expect(warnsBeforeUnload()).toBe(false);
+  await user.type(notes, " change");
+  await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
+  expect(notes).toHaveValue("local");
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 1,
+  });
+});
+
+it.each(["actor change", "revocation"] as const)(
+  "forgets photos and reviews on %s even if a late save fails",
+  async (reason) => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<boolean>();
+    const onSaveReview = vi.fn<CaptureReviewSaveAction>(async () => {
+      await pending.promise;
+      return { ok: false, message: "Save failed" };
+    });
+    const { rerender } = renderCapture({ onSaveReview, captures: [captureFixture()] });
+    await user.upload(screen.getByLabelText(/Bottle photos/u), photo("private.jpg"));
+    await openReview(user);
+    await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "private draft");
+    await user.click(screen.getByRole("button", { name: "Save corrections" }));
+    expect(onSaveReview).toHaveBeenCalledTimes(1);
+    rerender(
+      captureElement(
+        reason === "actor change"
+          ? { actor: "bob" }
+          : { writableSiteIds: new Set(["site-editor"]), hidden: true },
+      ),
+    );
+    rerender(captureElement({ captures: [captureFixture()] }));
+    await act(async () => {
+      pending.resolve(true);
+      await pending.promise;
+    });
+    expect(warnsBeforeUnload()).toBe(false);
+    expect(screen.getByText(/0 of 4 selected/u)).toBeVisible();
+    await openReview(user);
+    expect(screen.getByRole("textbox", { name: "Bottle notes" })).toHaveValue("");
+  },
+);
+
+it("keeps incomplete upload photos and retry controls when an acknowledgement arrives away from Capture", async () => {
+  const user = userEvent.setup();
+  const pending = Promise.withResolvers<CaptureSubmitResult>();
+  const onSubmit = vi.fn<
+    (form: CaptureFormState, files: readonly File[]) => Promise<CaptureSubmitResult>
+  >(async () => pending.promise);
+  const onCancelAddition = vi.fn<(siteId: string) => void>();
+  const { rerender } = renderCapture({ onSubmit, onCancelAddition });
+  const file = photo("still-here.jpg");
+  await user.upload(screen.getByLabelText(/Bottle photos/u), file);
+  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  rerender(captureElement({ hidden: true }));
+  await act(async () => {
+    pending.resolve({ kind: "pending", message: "Retry this capture." });
+    await pending.promise;
+  });
+  rerender(captureElement({ onSubmit, onCancelAddition }));
+  expect(screen.getByText("Retry this capture.")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+  expect(onSubmit.mock.calls[1]?.[1]?.[0]).toBe(file);
+  expect(onCancelAddition).not.toHaveBeenCalled();
+});
+
+it("keeps a rejected upload retryable", async () => {
+  const user = userEvent.setup();
+  const onSubmit = vi.fn(resolvedCapture).mockRejectedValueOnce(new Error("connection lost"));
+  renderCapture({ onSubmit });
+  await user.upload(screen.getByLabelText(/Bottle photos/u), photo("retry.jpg"));
+  const submit = screen.getByRole("button", { name: "Submit capture" });
+  await user.click(submit);
+  expect(screen.getByText(/1 of 4 selected/u)).toBeVisible();
+  await user.click(submit);
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/0 of 4 selected/u)).toBeVisible();
 });

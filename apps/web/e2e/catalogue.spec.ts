@@ -752,6 +752,48 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
   expect(scenario.mutationCount).toBe(1);
 });
 
+test("retains selected photos with their quantity across capture navigation", async ({ page }) => {
+  await page.getByRole("button", { name: "Capture" }).click();
+  await page.locator("input[name=quantity]").fill("3");
+  await page.locator("#capture-bottle-photos").setInputFiles({
+    buffer: Buffer.from("draft image"),
+    mimeType: "image/jpeg",
+    name: "draft.jpg",
+  });
+  const photos = page.getByRole("list", { name: "Selected bottle photos" });
+  await expect(photos).toContainText("draft.jpg");
+  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Browse bottles" })).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("input[name=quantity]")).toHaveValue("3");
+  await expect(photos).toContainText("draft.jpg");
+});
+
+test("shares unsaved corrections across linked reviews, tabs and history until discard", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Capture" }).click();
+  await page.getByRole("button", { name: "Review capture" }).click();
+  const producer = page.getByRole("textbox", { name: "Producer / winery", exact: true });
+  await producer.fill("Local correction");
+  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await page.getByRole("button", { name: "Capture" }).click();
+  await expect(producer).toHaveValue("Local correction");
+  await page.evaluate(() => {
+    window.location.hash = "capture?id=capture-1&revision=0";
+  });
+  await expect(page.getByRole("region", { name: "Linked photo capture" })).toBeVisible();
+  await expect(producer).toHaveValue("Local correction");
+  await producer.fill("Linked correction");
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Photograph bottles" })).toBeVisible();
+  await expect(producer).toHaveValue("Linked correction");
+  await page.getByRole("button", { name: "Discard unsaved corrections" }).click();
+  await page.goForward();
+  await expect(page.getByRole("region", { name: "Linked photo capture" })).toBeVisible();
+  await expect(producer).toHaveValue("");
+});
+
 test("clears submitted capture files without duplicating a committed capture", async ({ page }) => {
   await page.unroute("**/api/**");
   const scenario: StaleRefreshScenario = {

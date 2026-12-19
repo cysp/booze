@@ -3,9 +3,20 @@ import { userEvent } from "@testing-library/user-event";
 import type { CaptureReviewCandidate } from "../shared/capture-review.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CaptureReview } from "./CaptureReview.tsx";
+import { CaptureReview as Review } from "./CaptureReview.tsx";
 import { captureFixture } from "./test/catalogue-fixtures.ts";
 import type { CaptureRunResource } from "./inventory-model.ts";
+
+import type { ComponentProps } from "react";
+import { CaptureDraftHarness } from "./test/CaptureDraftHarness.tsx";
+
+function CaptureReview(props: ComponentProps<typeof Review>) {
+  return (
+    <CaptureDraftHarness>
+      <Review {...props} />
+    </CaptureDraftHarness>
+  );
+}
 
 const auth = async () => ({});
 beforeEach(() => {
@@ -52,8 +63,6 @@ describe("capture review", () => {
         capture={captureFixture({ latestRun: run })}
         canWrite={false}
         disabled={false}
-        onDirtyChange={vi.fn<(dirty: boolean) => void>()}
-        onBusyChange={vi.fn<(busy: boolean) => void>()}
         onImport={async () => ({ ok: true })}
         onSaveReview={async (_id, reviewRevision, reviewCandidate) => ({
           ok: true,
@@ -82,8 +91,6 @@ describe("capture review", () => {
         capture={captureFixture({ latestRun: null })}
         canWrite={false}
         disabled={false}
-        onDirtyChange={vi.fn<(dirty: boolean) => void>()}
-        onBusyChange={vi.fn<(busy: boolean) => void>()}
         onImport={async () => ({ ok: true })}
         onSaveReview={async (_id, reviewRevision, reviewCandidate) => ({
           ok: true,
@@ -107,8 +114,6 @@ it("preserves unsaved corrections when a newer extraction arrives", async () => 
   const common = {
     canWrite: true,
     disabled: false,
-    onDirtyChange: vi.fn<(dirty: boolean) => void>(),
-    onBusyChange: vi.fn<(busy: boolean) => void>(),
     onImport,
     onSaveReview: async (
       _id: string,
@@ -146,7 +151,7 @@ it("preserves unsaved corrections when a newer extraction arrives", async () => 
   expect(onImport).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
   expect(screen.getByRole("textbox", { name: "Producer / winery" })).toHaveValue("New extraction");
-  expect(common.onDirtyChange).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByText("Unsaved corrections.")).not.toBeInTheDocument();
 });
 
 it("offers explicit recovery from concurrent corrections without silently discarding edits", async () => {
@@ -154,8 +159,6 @@ it("offers explicit recovery from concurrent corrections without silently discar
   const common = {
     canWrite: true,
     disabled: false,
-    onDirtyChange: vi.fn<(dirty: boolean) => void>(),
-    onBusyChange: vi.fn<(busy: boolean) => void>(),
     onImport: async () => ({ ok: true as const }),
     onSaveReview: async (
       _id: string,
@@ -202,8 +205,6 @@ it("adopts newer extraction after local changes are undone instead of importing 
     getAuthHeaders: auth,
     canWrite: true,
     disabled: false,
-    onDirtyChange: vi.fn<(dirty: boolean) => void>(),
-    onBusyChange: vi.fn<(busy: boolean) => void>(),
     onImport: async () => ({ ok: true as const }),
     onSaveReview: async (
       _id: string,
@@ -243,8 +244,6 @@ it("adopts evidence arriving later for the same run when the draft is clean", ()
     getAuthHeaders: auth,
     canWrite: true,
     disabled: false,
-    onDirtyChange: vi.fn<(dirty: boolean) => void>(),
-    onBusyChange: vi.fn<(busy: boolean) => void>(),
     onImport: async () => ({ ok: true as const }),
     onSaveReview: async (
       _id: string,
@@ -284,8 +283,6 @@ it("preserves literal grape names while saving other capture corrections", async
       })}
       canWrite
       disabled={false}
-      onDirtyChange={vi.fn<(dirty: boolean) => void>()}
-      onBusyChange={vi.fn<(busy: boolean) => void>()}
       onImport={async () => ({ ok: true })}
       onSaveReview={onSaveReview}
     />,
@@ -315,8 +312,6 @@ function reviewActions() {
     getAuthHeaders: auth,
     canWrite: true,
     disabled: false,
-    onDirtyChange: vi.fn<(dirty: boolean) => void>(),
-    onBusyChange: vi.fn<(busy: boolean) => void>(),
     onImport: vi.fn(async () => ({ ok: true as const })),
     onSaveReview: vi.fn(
       async (_id: string, reviewRevision: number, reviewCandidate: CaptureReviewCandidate) => ({

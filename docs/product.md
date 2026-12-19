@@ -175,6 +175,8 @@ The drink queue count in the cellar summary opens the full inventory of accessib
 
 Photo capture accepts multiple images, stores originals in R2, and runs asynchronous extraction to prepare a draft. Every capture requires deliberate human confirmation before adding stock. Confidence is evidence for review and never authorizes a catalogue write. Manual entry remains available without extraction services.
 
+In the same signed-in tab, switching areas, following an in-app review link or using browser history preserves selected photos and unsaved corrections. Returning to Capture reopens edited reviews by capture ID and checks their current details. Corrections retain the revision they were based on until saved or discarded. Losing write access clears local drafts for that site. Reloading or closing the page loses unsaved work. For an uncertain submission, reselect the same photos and details in the same tab to retry the original operation when session storage is available.
+
 One configured extractor supplies label text, field evidence, warnings, and a normalized candidate. The original response and run configuration remain in the extraction artifact. The model's accuracy is not established by schema validation; unsupported or ambiguous measurements must remain reviewable rather than becoming guessed numbers.
 
 New originals belong to their capture and use immutable object keys. Duplicate bytes do not create shared ownership between new captures. Preview transformations happen on read; historical shared assets and stored thumbnails remain valid. Originals remain available for the capture's lifetime and are removed only through explicit capture or site deletion.

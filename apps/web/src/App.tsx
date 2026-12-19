@@ -8,6 +8,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
 
+import { CaptureDrafts } from "./CaptureDrafts.tsx";
 import { drinkStatuses } from "../shared/drink-status.ts";
 import { LazyLoadErrorBoundary } from "./LazyLoadErrorBoundary.tsx";
 import { useDebouncedQuery } from "./useDebouncedQuery.ts";
@@ -224,7 +225,7 @@ function CatalogueWorkspace({
     [inventory.page?.facets.drinkStatuses],
   );
 
-  return (
+  const shell = (
     <AppShell
       contentPadding={0}
       height="auto"
@@ -362,6 +363,9 @@ function CatalogueWorkspace({
               />
             ) : area === "captures" ? (
               <CaptureArea
+                onShowAll={() => {
+                  setArea("captures");
+                }}
                 linkedCapture={urlState.linkedCapture}
                 captures={captures}
                 counts={capturePage.page?.counts ?? summary.captures}
@@ -435,5 +439,10 @@ function CatalogueWorkspace({
         </LazyLoadErrorBoundary>
       </div>
     </AppShell>
+  );
+  return (
+    <CaptureDrafts siteId={captureController.captureForm.siteId} writableSiteIds={writableSiteIds}>
+      {shell}
+    </CaptureDrafts>
   );
 }
