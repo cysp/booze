@@ -16,15 +16,13 @@ Worker secrets include `CLERK_SECRET_KEY` and, for photo extraction, `CF_AIG_TOK
 
 Local Worker secrets belong in `apps/web/.dev.vars`; browser build variables belong in `apps/web/.env.local`. Both are ignored. See [Cloudflare's environment-variable guidance](https://developers.cloudflare.com/workers/local-development/environment-variables/).
 
-CI builds both without a browser key and with a public test fixture key, enforcing the same bundle budgets for each. Deployment builds again with the production environment's actual key; its exact output must also pass those budgets.
+### Client bundle checks
 
-### Bundle regression checks
+CI builds without a browser key and with a public test key. Deployment builds with the production key. Each build checks that the entry HTML references JavaScript and CSS and that the referenced scripts, module preloads and stylesheets exist. Missing assets fail the build. The [bundle check](../apps/web/scripts/check-client-bundle.mjs) reports sizes in the build log and GitHub Actions job summary for review.
 
-The bundle limits are review tripwires, not measured user-experience targets. Do not add code or bundler complexity solely to squeeze below a limit; investigate a change and rebaseline deliberate increases when appropriate.
+Use the entry and preload sizes to spot changes in startup code. Total JavaScript includes lazy chunks that a visitor may never request. Neither measure captures the entire sign-in or inventory path. Gzip sizes allow comparisons across builds but do not measure CDN transfers, cache hits or time to usable content.
 
-The Astryx Vite plugin compiles the component styles used by the application. Clerk loads the catalogue after sign-in. To measure a loading change, record first-party assets requested before the external Clerk client loads and on a cold visit to a populated inventory. State which assets and authentication flow each measurement covers. [Current bundle limits](../apps/web/scripts/check-client-bundle.mjs) · [Astryx upgrade measurements](https://github.com/cysp/booze/pull/226) · [Sign-in and inventory measurements](https://github.com/cysp/booze/pull/242)
-
-Initial JavaScript includes each local script and module-preload asset in the built HTML once. It excludes dynamic imports, including Clerk and on-demand catalogue views; total JavaScript includes all emitted chunks. These gzip sizes are comparable build measurements, not a claim about the CDN's compression, cached transfers, browser execution time, or time to usable authenticated content. Evaluate those separately before tuning chunk boundaries.
+When a change affects loading, compare the base and proposed production builds in fresh browser contexts. Record first-party assets requested before the external Clerk client loads and on a cold visit to a populated inventory. State which authentication flow and assets each measurement covers. Investigate unexpected changes before merging. [Sign-in and inventory measurements](https://github.com/cysp/booze/pull/242)
 
 ## Release sequence
 
