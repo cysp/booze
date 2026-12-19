@@ -311,17 +311,22 @@ function WineChoice({
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly onChange: (wine?: WineOption) => void;
 }): ReactElement {
-  if (wine !== undefined)
+  if (wine !== undefined) {
+    const repeating = action.kind === "add" && action.wine === wine;
     return (
       <section className="selected-wine" aria-label="Selected wine details">
-        <h3>{wineOptionLabel(wine)}</h3>
-        <p className="field-hint">
-          Record ID <bdi>{wine.wineVintageId}</bdi>
-        </p>
-        <p>
-          Shared wine facts stay unchanged. Any wine details, reviews or awards entered here will be
-          left out. Choose Change wine to return to them.
-        </p>
+        <h3 title={wine.wineVintageId}>{wineOptionLabel(wine)}</h3>
+        {repeating ? null : (
+          <>
+            <p className="field-hint">
+              Record ID <bdi>{wine.wineVintageId}</bdi>
+            </p>
+            <p>
+              Only bottle details will be saved. Choose Change wine to return to any draft wine
+              facts, reviews or awards.
+            </p>
+          </>
+        )}
         <Button
           label="Change wine"
           onClick={() => {
@@ -330,6 +335,7 @@ function WineChoice({
         />
       </section>
     );
+  }
   return (
     <WineRecordPicker
       siteId={siteId}
