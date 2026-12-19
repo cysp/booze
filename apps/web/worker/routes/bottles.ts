@@ -6,7 +6,7 @@ import { getBottle, getCatalogueSummary, queryInventory } from "../api/inventory
 import { inventoryQuerySchema } from "../api/read-query-inputs.ts";
 import {
   readDetailId,
-  readMutationId,
+  readMutation,
   readEntityPatch,
   readRequestJson,
 } from "../api/request-body.ts";
@@ -73,10 +73,14 @@ async function deleteBottleRoute(context: Context<{ Bindings: Bindings }>) {
     headers: context.req.raw.headers,
     secretKey: context.env.CLERK_SECRET_KEY,
   });
-  await deleteBottle(
-    { database, userId, source: "http" },
-    await readMutationId(context.req.raw, context.req.param("bottleId")),
-  );
+  const request = context.req.raw;
+  const pathId = context.req.param("bottleId");
+  const { id, patch } =
+    pathId === undefined
+      ? await readMutation(request)
+      : { id: pathId, patch: await readRequestJson(request, { allowEmpty: true }) };
+  const { expected } = patchBottleSchema.pick({ expected: true }).parse(patch);
+  await deleteBottle({ database, userId, source: "http" }, id, expected);
   return noContent();
 }
 

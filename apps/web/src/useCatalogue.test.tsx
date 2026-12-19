@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bottles, captures, locations, sites } from "../e2e/catalogue-fixtures.ts";
-import { sitesFixture } from "./test/catalogue-fixtures.ts";
+import { inventoryItemFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
 import { useCatalogue } from "./useCatalogue.ts";
 import {
   useBottleController,
@@ -825,7 +825,9 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       else if (action === "edit") {
         await result.current.bottle.openBottleDetails(bottle);
       } else if (action === "delete")
-        expect(await result.current.bottle.deleteBottle(bottle.id)).toBe(true);
+        expect(
+          await result.current.bottle.deleteBottle(inventoryItemFixture({ id: bottle.id })),
+        ).toBe(true);
       else
         expect(
           (

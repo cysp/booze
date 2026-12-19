@@ -160,12 +160,10 @@ await it("preserves accepted OCR text through later separate-wine and shared cor
     const form = formStateForItem(item);
     form.vintageStatus = "year";
     form.vintageYear = "2024";
-    const submission = bottleFormSubmission(
-      { kind: "reassign", item },
-      form,
-      { awards: [], criticReviews: [] },
-      "",
-    );
+    const submission = bottleFormSubmission({ kind: "reassign", item }, form, {
+      awards: [],
+      criticReviews: [],
+    });
     assert.ok(submission.kind !== "add");
     const clone = await request("PATCH", "/bottles/one", bottleEditPayload(submission, item));
     assert.equal(clone.status, 200, await clone.text());

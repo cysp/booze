@@ -1,0 +1,267 @@
+import { Button } from "@astryxdesign/core/Button";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
+import type { WineInput } from "../shared/catalogue-inputs.ts";
+import { hasWineIdentity, vintageLabel } from "../shared/wine-identity.ts";
+import {
+  wineMatchFieldLabels,
+  wineMatchFields,
+  wineMatchesQuerySchema,
+  wineMatchesResponseSchema,
+  type WineMatch,
+} from "../shared/wine-matches.ts";
+import { wineOptionLabel, wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
+import { wineDetailResponseSchema, type WineResource } from "../shared/wine-resources.ts";
+import { fetchCatalogueDetail, type AuthHeadersProvider } from "./useReadPage.ts";
+// oxlint-disable-next-line import/no-unassigned-import -- Vite loads styles for both acquisition forms.
+import "./WineMatches.css";
+
+function matchBody(siteId: string, wine: WineInput): string | null {
+  if (!hasWineIdentity(wine)) return null;
+  // Only identity fields belong in this read. Notes, measurements and evidence
+  // must neither trigger a new comparison nor prevent reuse of a stored wine.
+  const parsed = wineMatchesQuerySchema.safeParse({
+    siteId,
+    wine: {
+      wineryName: wine.wineryName,
+      brandName: wine.brandName,
+      designation: wine.designation,
+      appellation: wine.appellation,
+      grapeVarieties: wine.grapeVarieties?.filter((part) => part.trim() !== ""),
+      vintageYear: wine.vintageYear,
+      vintageStatus: wine.vintageStatus,
+    },
+  });
+  return parsed.success ? JSON.stringify(parsed.data) : null;
+}
+
+function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, retry: number) {
+  // Each committed query owns its result, even across an A → B → A edit.
+  const request = useMemo(() => ({ body, getAuthHeaders, retry }), [body, getAuthHeaders, retry]);
+  const [result, setResult] = useState<{
+    readonly request: typeof request;
+    readonly data: readonly WineMatch[] | null;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function read(): Promise<void> {
+      try {
+        const headers = await request.getAuthHeaders();
+        if (signal.aborted) return;
+        const response = await fetch("/api/wines/matches", {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: request.body,
+          signal,
+        });
+        if (!response.ok) throw new Error("Match lookup failed");
+        const { data } = wineMatchesResponseSchema.parse(await response.json());
+        if (!signal.aborted) setResult({ request, data });
+      } catch {
+        if (!signal.aborted) setResult({ request, data: null });
+      }
+    }
+    const timer =
+      request.body === null
+        ? undefined
+        : setTimeout(() => {
+            void read();
+          }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request]);
+  return result?.request === request ? result.data : undefined;
+}
+
+export function WineMatches({
+  siteId,
+  wine,
+  getAuthHeaders,
+  disabled,
+  excludedId,
+  onSelect,
+}: {
+  readonly siteId: string;
+  readonly wine: WineInput;
+  readonly getAuthHeaders: AuthHeadersProvider;
+  readonly disabled: boolean;
+  readonly excludedId?: string | undefined;
+  readonly onSelect: (wine: WineOption) => void;
+}): ReactElement | null {
+  const [retry, setRetry] = useState(0);
+  const body = matchBody(siteId, wine);
+  const data = useMatches(body, getAuthHeaders, retry);
+  if (body === null) return null;
+  if (data === undefined)
+    return (
+      <p className="field-hint" role="status">
+        Checking for similar wines…
+      </p>
+    );
+  if (data === null)
+    return (
+      <div className="form-stack">
+        <p role="status">
+          Couldn’t check for similar wines. You can still search or create a separate record.
+        </p>
+        <Button
+          label="Retry wine matches"
+          variant="secondary"
+          isDisabled={disabled}
+          onClick={() => {
+            setRetry((value) => value + 1);
+          }}
+        />
+      </div>
+    );
+  const matches = data.filter(
+    (match) => match.siteId === siteId && match.wineVintageId !== excludedId,
+  );
+  if (matches.length === 0)
+    return (
+      <p className="field-hint" role="status">
+        No similar wines found.
+      </p>
+    );
+  return (
+    <section className="form-stack wine-matches" aria-label="Possible matches">
+      <div>
+        <p role="status">
+          <strong>Possible matches ({matches.length})</strong>
+        </p>
+        <p className="field-hint">
+          Choose a wine to keep its shared details, or continue with a separate record.
+        </p>
+      </div>
+      <ul>
+        {matches.map((match) => (
+          <li key={match.wineVintageId}>
+            <div>
+              <strong>{wineOptionLabel(match)}</strong>
+              <p className="field-hint">
+                {match.region !== null && match.region !== "" ? `${match.region} · ` : ""}Record ID{" "}
+                <bdi>{match.wineVintageId}</bdi>
+              </p>
+              <p>
+                Matches on{" "}
+                {match.matchedFields
+                  .map((field) => wineMatchFieldLabels[field].toLowerCase())
+                  .join(", ")}
+              </p>
+              {wineMatchFields.map((field) => {
+                if (match.matchedFields.includes(field)) return null;
+                const draft = fieldValue(wine, field);
+                const stored = fieldValue(match, field);
+                if (draft === stored) return null;
+                return (
+                  <p key={field}>
+                    {wineMatchFieldLabels[field]} — entered {draft || "unknown"}, stored{" "}
+                    {stored || "unknown"}
+                  </p>
+                );
+              })}
+              <MatchDetails match={match} getAuthHeaders={getAuthHeaders} />
+            </div>
+            <Button
+              label="Use this wine"
+              aria-label={`Use this wine: ${wineOptionLabel(match)}, ${match.wineVintageId}`}
+              isDisabled={disabled}
+              variant="secondary"
+              type="button"
+              onClick={() => {
+                onSelect(wineOptionSchema.parse(match));
+              }}
+            />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function fieldValue(wine: WineInput, field: (typeof wineMatchFields)[number]): string {
+  if (field === "vintage") return vintageLabel(wine);
+  if (field === "grapeVarieties")
+    return (
+      wine.grapeVarieties
+        ?.map((part) => part.trim())
+        .filter(Boolean)
+        .join(" / ") ?? ""
+    );
+  return wine[field]?.trim() ?? "";
+}
+
+function MatchDetails({
+  match,
+  getAuthHeaders,
+}: {
+  readonly match: WineMatch;
+  readonly getAuthHeaders: AuthHeadersProvider;
+}): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<WineResource | null>();
+  useEffect(() => {
+    let active = true;
+    async function read(): Promise<void> {
+      try {
+        const response = await fetchCatalogueDetail(
+          "/api/wines",
+          match.wineVintageId,
+          await getAuthHeaders(),
+        );
+        if (!response.ok) throw new Error("Wine unavailable");
+        const { data } = wineDetailResponseSchema.parse(await response.json());
+        if (active)
+          setDetail(data.id === match.wineVintageId && data.siteId === match.siteId ? data : null);
+      } catch {
+        if (active) setDetail(null);
+      }
+    }
+    if (open) void read();
+    return () => {
+      active = false;
+    };
+  }, [open, match, getAuthHeaders]);
+  return (
+    <details
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+        setDetail(undefined);
+      }}
+    >
+      <summary>Compare stock and evidence</summary>
+      {detail === undefined ? (
+        <p role="status">Loading wine details…</p>
+      ) : detail === null ? (
+        <p role="status">Details unavailable. Reopen to retry.</p>
+      ) : (
+        <>
+          <p>
+            {detail.inStockBottleCount} in stock · {detail.bottleCount} linked
+          </p>
+          {detail.wineNotes !== null && detail.wineNotes !== "" ? (
+            <p>Wine notes · {detail.wineNotes}</p>
+          ) : null}
+          {detail.labelText !== null && detail.labelText !== "" ? (
+            <p>Label · {detail.labelText}</p>
+          ) : null}
+          {detail.sourceUrl !== null && detail.sourceUrl !== "" ? (
+            <p>Source · {detail.sourceUrl}</p>
+          ) : null}
+          {detail.criticReviews.map((review) => (
+            <p key={review.id}>
+              {review.reviewSourceName} · {review.ratingText}
+            </p>
+          ))}
+          {detail.awards.map((award) => (
+            <p key={award.id}>
+              {award.awardName} · {award.awardLevel}
+            </p>
+          ))}
+        </>
+      )}
+    </details>
+  );
+}

@@ -212,6 +212,33 @@ describe("focused bottle action drafts", () => {
 });
 
 describe("explicit wine operations", () => {
+  it("compares a shared correction with intervening edits without resubmitting stale data", async () => {
+    const user = userEvent.setup();
+    const load = vi.fn<() => void>();
+    const latest = inventoryItemFixture({ designation: "Saved elsewhere", wineBottleCount: 2 });
+    const { onSubmit, onClose } = renderAction({ kind: "correct-wine", item });
+    onSubmit.mockResolvedValue({ ok: false, message: "Wine changed.", conflict: { latest, load } });
+    const designation = screen.getByRole("textbox", { name: "Designation (optional)" });
+    await user.clear(designation);
+    await user.type(designation, "My correction");
+    const preview = screen.getByRole("region", { name: "Your shared corrections" });
+    expect(preview).toHaveTextContent("Pinnacle Series → My correction");
+    const save = screen.getByRole("button", { name: "Save wine corrections" });
+    await user.click(save);
+    const changes = await screen.findByRole("region", {
+      name: "Changes since you opened this bottle",
+    });
+    expect(changes).toHaveTextContent("Pinnacle Series → Saved elsewhere");
+    expect(changes).toHaveTextContent("1 → 2");
+    expect(designation).toHaveValue("My correction");
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    await user.click(save);
+    expect(load).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Discard edits and view latest" }));
+    expect(load).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
   it("shows affected count and rejects contradictory drinking-window changes", async () => {
     const user = userEvent.setup();
     const { onSubmit } = renderAction({
@@ -331,6 +358,28 @@ describe("explicit wine operations", () => {
       expect(screen.getByRole("textbox", { name: /^Source.*Required/iu })).toHaveFocus();
     });
   });
+  it.each(["reassign", "correct-wine"] as const)(
+    "shows exactly which measured grapes will be affected by %s",
+    async (kind) => {
+      const user = userEvent.setup();
+      renderAction({
+        kind,
+        item: inventoryItemFixture({
+          grapeConstituents: [{ name: "Shiraz", percentage: 100, blendText: "Estate row" }],
+        }),
+      });
+      expect(screen.queryByText(/Estate row/u)).not.toBeInTheDocument();
+      if (kind === "reassign") {
+        await user.click(screen.getByRole("button", { name: "Add grape variety" }));
+        await user.type(screen.getByRole("textbox", { name: "Grape variety 1" }), "Shiraz");
+        expect(screen.getByText("Blend details copied to the new wine")).toBeVisible();
+      } else {
+        await user.click(screen.getByRole("button", { name: "Remove grape variety 1" }));
+        expect(screen.getByText("Blend details removed from the shared wine")).toBeVisible();
+      }
+      expect(screen.getByText("Shiraz · 100% · Estate row")).toBeVisible();
+    },
+  );
   it("starts a reassignment with blank wine facts and evidence", async () => {
     const user = userEvent.setup();
     const { onSubmit } = renderAction({ kind: "reassign", item });
@@ -409,7 +458,10 @@ describe("explicit wine operations", () => {
     expect(screen.queryByRole("textbox", { name: "Winery" })).not.toBeInTheDocument();
     expect(screen.queryByText("Wine reference and evidence")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Reassign bottle" }));
-    expect(onSubmit).toHaveBeenCalledWith({ kind: "reassign", wineVintageId: "target-wine" });
+    expect(onSubmit).toHaveBeenCalledWith({
+      kind: "reassign",
+      targetWine: target,
+    });
   });
   it("saves manual producer and grape facts without AI or an invented designation", async () => {
     const user = userEvent.setup();

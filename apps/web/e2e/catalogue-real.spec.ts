@@ -481,3 +481,164 @@ test("resumes a lost manual addition then repeats the wine in three taps, preser
     { notes: null },
   ]);
 });
+
+test("compares identical labels by record and protects a shared correction from a competing save", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, siteName } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  const seed = await request.post("/api/additions/bottles", {
+    headers,
+    data: {
+      operationId: crypto.randomUUID(),
+      siteId,
+      wine: {
+        wineryName: "Browser Winery",
+        designation: "Native integration Shiraz",
+        notes: "Stored tasting note",
+      },
+    },
+  });
+  expect(seed.status(), await seed.text()).toBe(201);
+  const original = additionSchema.parse(await seed.json()).data;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fillAddition(page, siteName, 1);
+  const possible = page.getByRole("region", { name: "Possible matches" });
+  await expect(possible).toContainText(original.wineVintageId);
+  await possible.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("phone-matches.png") });
+  const save = page.getByRole("button", { exact: true, name: "Save bottle" });
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const separate = bottleRows(siteId);
+  expect(new Set(separate.map((row) => row["wine_vintage_id"])).size).toBe(2);
+  await fillAddition(page, siteName, 1);
+  const options = possible.getByRole("button", { name: /^Use this wine/u });
+  await expect(options).toHaveCount(2);
+  for (const compare of await possible.getByText("Compare stock and evidence").all())
+    await compare.click();
+  const withEvidence = possible.getByRole("listitem").filter({ hasText: "Stored tasting note" });
+  await expect(withEvidence).toContainText("1 in stock");
+  await withEvidence.getByRole("button", { name: /Use this wine/u }).click();
+  await expect(page.getByRole("region", { name: "Selected wine details" })).toContainText(
+    original.wineVintageId,
+  );
+  expect(bottleRows(siteId)).toHaveLength(2);
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const related = bottleRows(siteId).filter(
+    (row) => row["wine_vintage_id"] === original.wineVintageId,
+  );
+  expect(related).toHaveLength(2);
+  await page.getByText("Choose a bottle to view details", { exact: true }).click();
+  const id = original.bottleIds[0] ?? "";
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "No storage location" })
+    .getByRole("button", { name: /^View details for bottle /u })
+    .click();
+  await expect(page.getByText("Stored tasting note", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Correct shared wine", exact: true }).click();
+  const designation = page.getByRole("textbox", { name: "Designation (optional)" });
+  await designation.fill("My new name");
+  await expect(page.getByRole("region", { name: "Your shared corrections" })).toContainText(
+    "2 linked bottles",
+  );
+  const edited = await request.patch("/api/bottles", {
+    headers,
+    data: {
+      id,
+      wineEditScope: "shared",
+      expectedWineVintageId: original.wineVintageId,
+      expectedAffectedBottleCount: 2,
+      wine: { designation: "Saved elsewhere" },
+    },
+  });
+  expect(edited.ok(), await edited.text()).toBe(true);
+  const correction = page.getByRole("button", { name: "Save wine corrections" });
+  const saving = page.waitForResponse((response) => response.request().method() === "PATCH");
+  await correction.click();
+  expect((await saving).status()).toBe(409);
+  const changes = page.getByRole("region", { name: "Changes since you opened this bottle" });
+  await expect(changes).toContainText("Native integration Shiraz → Saved elsewhere");
+  await expect(designation).toHaveValue("My new name");
+  await expect(correction).toBeDisabled();
+  await changes.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("phone-conflict.png") });
+  await page.getByRole("button", { name: "Discard edits and view latest" }).click();
+  await expect(
+    page.getByText("Saved elsewhere", { exact: true }).filter({ visible: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Correct shared wine", exact: true }).click();
+  await designation.fill("Reviewed name");
+  await correction.click();
+  await expect(
+    page.getByText("Reviewed name", { exact: true }).filter({ visible: true }),
+  ).toBeVisible();
+  expect(
+    nativeRows(
+      "SELECT designation, notes FROM wine_vintages WHERE site_id = ? ORDER BY designation",
+      siteId,
+    ),
+  ).toEqual([
+    { designation: "Native integration Shiraz", notes: null },
+    { designation: "Reviewed name", notes: "Stored tasting note" },
+  ]);
+});
+
+test("a changed selected wine unlocks the addition and preserves the physical draft", async ({
+  page,
+  request,
+  localCatalogue,
+}) => {
+  const { siteId, siteName } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  const seed = await request.post("/api/additions/bottles", {
+    headers,
+    data: {
+      operationId: crypto.randomUUID(),
+      siteId,
+      wine: {
+        wineryName: "Browser Winery",
+        designation: "Native integration Shiraz",
+        grapeVarieties: ["Shiraz"],
+        appellation: "Barossa",
+      },
+    },
+  });
+  expect(seed.status(), await seed.text()).toBe(201);
+  const { bottleIds, wineVintageId } = additionSchema.parse(await seed.json()).data;
+  await fillAddition(page, siteName, 1);
+  await page.getByRole("button", { name: /^Use this wine/u }).click();
+  const changed = await request.patch("/api/bottles", {
+    headers,
+    data: {
+      id: bottleIds[0],
+      wineEditScope: "shared",
+      expectedWineVintageId: wineVintageId,
+      expectedAffectedBottleCount: 1,
+      wine: { appellation: "McLaren Vale" },
+    },
+  });
+  expect(changed.ok(), await changed.text()).toBe(true);
+  const save = page.getByRole("button", { exact: true, name: "Save bottle" });
+  const result = page.waitForResponse((response) =>
+    response.url().endsWith("/api/additions/bottles"),
+  );
+  await save.click();
+  expect((await result).status()).toBe(422);
+  expect(bottleRows(siteId)).toHaveLength(1);
+  await page.getByRole("button", { name: "Change wine" }).click();
+  await expect(page.getByRole("textbox", { name: "Bottle notes" })).toHaveValue(
+    "Bought for the native flow",
+  );
+  await expect(page.getByRole("region", { name: "Possible matches" })).toContainText(
+    "McLaren Vale",
+  );
+  await page.getByRole("button", { name: /^Use this wine/u }).click();
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(bottleRows(siteId)).toHaveLength(2);
+});

@@ -10,6 +10,7 @@ import {
 } from "../../shared/capture-review.ts";
 import { candidateValidationIssueSchema } from "../../shared/catalogue-inputs.ts";
 import { additionOperationIdSchema } from "../../shared/addition-operation.ts";
+import { wineOptionSchema } from "../../shared/wine-options.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
 import { captureListQuerySchema, captureStatusQuerySchema } from "../capture-query-inputs.ts";
 import { validateBottleQuantity } from "../../shared/quantity.ts";
@@ -43,6 +44,7 @@ import { ensureCaptureWorkflowStarted } from "../capture-start.ts";
 const manualImportSchema = z.object({
   captureId: entityIdSchema.optional(),
   wineVintageId: entityIdSchema.optional(),
+  expectedWine: wineOptionSchema.optional(),
   expectedReviewRevision: z.number().int().nonnegative().default(0),
   allowUnidentified: z.boolean().default(false),
 });
@@ -278,6 +280,7 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
         quantity: capture.quantity,
         siteId: capture.siteId,
         wineVintageId: payload.wineVintageId,
+        expectedWine: payload.expectedWine,
         userId: authenticatedUser.userId,
         expectedReviewRevision: payload.expectedReviewRevision,
       });

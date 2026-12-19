@@ -5,7 +5,8 @@ import {
   purgeInaccessibleBottleDrafts,
 } from "./bottle-draft.ts";
 import type { BottleAddAction } from "./bottle-payload.ts";
-import { wineOptionSchema } from "../shared/wine-options.ts";
+import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
+import { wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
@@ -65,7 +66,7 @@ export type BottleController = {
   readonly addAction: BottleAddAction;
   readonly openAddMore: (item: InventoryItem) => void;
   readonly cancelAddition: (siteId: string) => void;
-  readonly deleteBottle: (bottleId: string) => Promise<boolean>;
+  readonly deleteBottle: (item: InventoryItem) => Promise<boolean>;
   readonly dialog: BottleDialog;
   readonly closeBottleDialog: () => void;
   readonly isSaving: boolean;
@@ -74,7 +75,7 @@ export type BottleController = {
   readonly saveBottle: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
   readonly saveBottleEdit: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
   readonly updateBottle: (request: {
-    readonly bottleId: string;
+    readonly item: InventoryItem;
     readonly payload: BottlePatch;
   }) => Promise<boolean>;
 };
@@ -258,25 +259,60 @@ export function useBottleController({
 
   async function patchBottle(
     {
-      bottleId,
+      item: original,
+      targetWine,
       payload,
     }: {
-      readonly bottleId: string;
+      readonly item: InventoryItem;
+      readonly targetWine?: WineOption | undefined;
       readonly payload: BottlePatch;
     },
     { setStatus, completeMutation }: CatalogueOperation,
   ): Promise<BottleModalSubmitResult> {
     if (Object.keys(payload).length === 0) return { ok: true };
+    const bottleId = original.id;
     setStatus("Updating bottle...");
     const response = await writeCatalogueJson("/api/bottles", "PATCH", await getAuthHeaders(), {
       ...payload,
       id: bottleId,
+      expected: expectedBottleFacts(original, payload, targetWine),
     });
     if (!response.ok) {
       const message =
         (await responseErrorMessage(response)) ??
         "Bottle was not updated. Refresh inventory and try again.";
       setStatus(message);
+      if (
+        response.status === 409 &&
+        payload.status === undefined &&
+        detailView.current === dialog
+      ) {
+        try {
+          const latest = await readBottleDetails(bottleId);
+          if (
+            detailView.current === dialog &&
+            latest.id === bottleId &&
+            latest.siteId === original.siteId
+          ) {
+            return {
+              ok: false,
+              message,
+              conflict: {
+                latest,
+                load: () => {
+                  if (detailView.current === dialog) showDialog({ kind: "details", item: latest });
+                },
+              },
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            message:
+              "Could not load the latest details. Your edits are still here. Try again to compare.",
+          };
+        }
+      }
       return { ok: false, message };
     }
     await completeMutation({ refresh: "catalogue", successMessage: "Inventory updated." });
@@ -298,7 +334,7 @@ export function useBottleController({
   }
 
   async function updateBottle(input: {
-    readonly bottleId: string;
+    readonly item: InventoryItem;
     readonly payload: BottlePatch;
   }): Promise<boolean> {
     const operation = beginOperation();
@@ -312,14 +348,14 @@ export function useBottleController({
     }
   }
 
-  async function deleteBottle(bottleId: string): Promise<boolean> {
+  async function deleteBottle(item: InventoryItem): Promise<boolean> {
     const { setStatus, completeMutation } = beginOperation();
     setStatus("Deleting bottle...");
     const response = await writeCatalogueJson(
       "/api/bottles/delete",
       "POST",
       await getAuthHeaders(),
-      { id: bottleId },
+      { id: item.id, expected: expectedBottleFacts(item, "delete") },
     );
     if (!response.ok) {
       setStatus("Bottle was not deleted.");
@@ -339,7 +375,8 @@ export function useBottleController({
       const { bottleEditPayload } = await import("./bottle-payload.ts");
       return await patchBottle(
         {
-          bottleId: dialog.item.id,
+          item: dialog.item,
+          targetWine: "targetWine" in submission ? submission.targetWine : undefined,
           payload: bottleEditPayload(submission, dialog.item),
         },
         operation,

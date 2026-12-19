@@ -526,6 +526,7 @@
     overflow-wrap: anywhere;
   }
 
+  .selected-wine,
   .capture-disclosure {
     min-width: 0;
     overflow-wrap: anywhere;

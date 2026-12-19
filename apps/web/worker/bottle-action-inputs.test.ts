@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Hono } from "hono";
+import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { bottleEditPayload, bottleFormSubmission } from "../src/bottle-payload.ts";
 import {
@@ -56,12 +57,15 @@ function setup() {
     assert.ok(typeof value === "object" && value !== null && "data" in value);
     return inventoryItem(bottleResourceSchema.parse(value.data));
   }
-  async function patch(payload: unknown): Promise<void> {
-    const response = await app.request(
-      "http://localhost/api/bottles/bottle",
-      { method: "PATCH", headers, body: JSON.stringify(payload) },
+  async function mutate(path: string, method: string, payload: unknown) {
+    return app.request(
+      `http://localhost/api/bottles${path}`,
+      { method, headers, body: JSON.stringify(payload) },
       env,
     );
+  }
+  async function patch(payload: unknown): Promise<void> {
+    const response = await mutate("/bottle", "PATCH", payload);
     assert.equal(response.status, 200, await response.clone().text());
   }
   function evidence() {
@@ -69,10 +73,56 @@ function setup() {
       (table) => sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
     );
   }
-  return { sqlite, read, patch, evidence };
+  const remove = async (body: string) =>
+    app.request("http://localhost/api/bottles/other", { method: "DELETE", headers, body }, env);
+  return { sqlite, read, patch, evidence, mutate, remove };
 }
 
 await describe("focused browser actions across HTTP", async () => {
+  await it("accepts zero bytes but rejects malformed expectations on path DELETE", async () => {
+    const { sqlite, remove } = setup();
+    try {
+      assert.equal((await remove("{")).status, 400);
+      assert.equal((await remove("")).status, 204);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  await it("checks submitted expectations on both HTTP routes without exposing changed facts", async () => {
+    const { sqlite, read, mutate, evidence } = setup();
+    try {
+      const item = await read();
+      const edit = { id: item.id, bottle: { notes: "Mine" } };
+      const patch = { ...edit, expected: expectedBottleFacts(item, edit) };
+      const deletion = { id: item.id, expected: expectedBottleFacts(item, "delete") };
+      const before = evidence();
+      sqlite.exec("UPDATE bottles SET notes='Private newer note' WHERE id='bottle'");
+      for (const response of [
+        await mutate("", "PATCH", patch),
+        await mutate("/bottle", "PATCH", patch),
+        await mutate("/delete", "POST", deletion),
+        await mutate("/bottle", "DELETE", deletion),
+      ]) {
+        assert.equal(response.status, 409);
+        const body = await response.text();
+        assert.match(body, /Refresh/u);
+        assert.doesNotMatch(body, /Private newer note/u);
+      }
+      const incomplete = { ...patch, expected: { ...patch.expected, bottleNotes: undefined } };
+      assert.equal((await mutate("", "PATCH", incomplete)).status, 400);
+      assert.equal((await mutate("/delete", "POST", patch)).status, 400);
+      assert.equal((await read()).bottleNotes, "Private newer note");
+      assert.deepEqual(evidence(), before);
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM mcp_tool_audit_events").get()?.["n"], 0);
+      sqlite.exec("DELETE FROM site_memberships");
+      assert.equal((await mutate("", "PATCH", patch)).status, 404);
+      assert.equal((await mutate("/delete", "POST", deletion)).status, 404);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   await it("edits bottle notes without parsing or rewriting historical wine or size values", async () => {
     const { sqlite, read, patch, evidence } = setup();
     try {
@@ -83,11 +133,11 @@ await describe("focused browser actions across HTTP", async () => {
         { kind: "edit-bottle", item },
         { ...formStateForItem(item), bottleNotes: "New bottle note" },
         {},
-        "",
       );
       assert.equal(submission.kind, "edit-bottle");
       assert.notEqual(submission.kind, "add");
-      await patch(bottleEditPayload(submission, item));
+      const payload = bottleEditPayload(submission, item);
+      await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       const updated = await read();
       assert.equal(updated.bottleNotes, "New bottle note");
       assert.equal(updated.volumeMl, 75000);
@@ -110,11 +160,11 @@ await describe("focused browser actions across HTTP", async () => {
         { kind: "correct-wine", item },
         { ...formStateForItem(item), wineNotes: "Corrected shared note" },
         {},
-        "",
       );
       assert.equal(submission.kind, "correct-wine");
       assert.notEqual(submission.kind, "add");
-      await patch(bottleEditPayload(submission, item));
+      const payload = bottleEditPayload(submission, item);
+      await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       for (const id of ["bottle", "other"]) {
         const updated = await read(id);
         assert.equal(updated.wineNotes, "Corrected shared note");
@@ -144,11 +194,11 @@ await describe("focused browser actions across HTTP", async () => {
           bottleVolumeMl: "750",
         },
         {},
-        "",
       );
       assert.equal(submission.kind, "reassign");
       assert.notEqual(submission.kind, "add");
-      await patch(bottleEditPayload(submission, item));
+      const payload = bottleEditPayload(submission, item);
+      await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       const updated = await read();
       assert.notEqual(updated.wineVintageId, item.wineVintageId);
       assert.equal(updated.wineryName, "New producer");

@@ -28,6 +28,8 @@ import {
   type BottleDraft,
 } from "./bottle-draft.ts";
 import { missingBottleLocation } from "./bottle-location.ts";
+import { BlendImpact, BottleChanges } from "./BottleChanges.tsx";
+import { WineMatches } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import {
   awardInputsForItem,
@@ -115,23 +117,43 @@ function actionDefaults(action: BottleFormAction): FormState {
 }
 
 function fieldsForAction(
-  kind: BottleFormAction["kind"],
+  action: BottleFormAction,
   form: FormState,
   locations: readonly LocationItem[],
   wine: WineOption | undefined,
   retryUnchanged: boolean,
+  defaults: FormState,
 ) {
+  const { kind } = action;
   const storage = kind === "add" || kind === "move";
+  const picker = kind === "add" || kind === "reassign";
+  const wineEditable = wine === undefined && (picker || kind === "correct-wine");
+  const wineFacts = {
+    wineryName: form.wineryName,
+    brandName: form.brandName,
+    designation: form.designation,
+    grapeVarieties: form.grapeVarieties,
+    appellation: form.appellation,
+    vintageYear: parseOptionalYear(form.vintageYear),
+    vintageStatus: form.vintageStatus,
+  };
+  const unidentified = wineEditable && !hasWineIdentity(wineFacts);
+  const originalForm = ["correct-wine", "edit-bottle"].includes(kind) ? defaults : undefined;
+
   return {
-    wineEditable: wine === undefined && ["add", "correct-wine", "reassign"].includes(kind),
+    wineEditable,
+    wineFacts,
+    unidentified,
+    originalForm,
     storage,
     missingLocation:
       storage &&
       !retryUnchanged &&
       missingBottleLocation(form.siteId, form.storageLocationId, locations),
     bottle: ["add", "edit-bottle"].includes(kind),
-    picker: ["add", "reassign"].includes(kind),
-    editsStoredFacts: ["correct-wine", "edit-bottle"].includes(kind),
+    picker,
+    matches: !retryUnchanged && picker,
+    excludedId: kind === "reassign" ? action.item.wineVintageId : undefined,
   };
 }
 
@@ -291,9 +313,15 @@ function WineChoice({
 }): ReactElement {
   if (wine !== undefined)
     return (
-      <section aria-label="Selected wine details">
+      <section className="selected-wine" aria-label="Selected wine details">
         <h3>{wineOptionLabel(wine)}</h3>
-        <p>Shared wine facts stay unchanged.</p>
+        <p className="field-hint">
+          Record ID <bdi>{wine.wineVintageId}</bdi>
+        </p>
+        <p>
+          Shared wine facts stay unchanged. Any wine details, reviews or awards entered here will be
+          left out. Choose Change wine to return to them.
+        </p>
         <Button
           label="Change wine"
           onClick={() => {
@@ -338,7 +366,7 @@ function BottleForm({
   const [wine, setWine] = useState(initial.wine);
   const [reviewErrors, setReviewErrors] = useState<readonly ReviewErrors[]>([]);
   const [awardErrors, setAwardErrors] = useState<readonly AwardErrors[]>([]);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Extract<BottleModalSubmitResult, { ok: false }>>();
   const [isDiscardOpen, setIsDiscardOpen] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const pendingRef = useRef(false);
@@ -373,22 +401,11 @@ function BottleForm({
     isBusy,
     onDismiss,
   });
-  const fields = fieldsForAction(draftAction.kind, values, locations, wine, retryUnchanged);
+  const fields = fieldsForAction(draftAction, values, locations, wine, retryUnchanged, defaults);
   const controlsDisabled = isBusy || isDiscardOpen;
-  const saveDisabled = controlsDisabled || lostAccess || fields.missingLocation;
-  const { wineEditable } = fields;
-  const wineFacts = {
-    wineryName: values.wineryName,
-    brandName: values.brandName,
-    designation: values.designation,
-    grapeVarieties: values.grapeVarieties,
-    appellation: values.appellation,
-    vintageYear: parseOptionalYear(values.vintageYear),
-    vintageStatus: values.vintageStatus,
-  };
-  const unidentified = wineEditable && !hasWineIdentity(wineFacts);
-  const originalForm = fields.editsStoredFacts ? defaults : undefined;
-
+  const saveDisabled =
+    controlsDisabled || failure?.conflict !== undefined || fields.missingLocation;
+  const { wineEditable, wineFacts, unidentified, originalForm } = fields;
   function revealErrors(): void {
     if (advancedRef.current !== null) advancedRef.current.open = true;
     requestAnimationFrame(() => {
@@ -416,34 +433,36 @@ function BottleForm({
       ...(validateAwardRows ? { awards: awardsResult.values } : {}),
     };
     persistCurrent(current);
-    const submission = bottleFormSubmission(
-      draftAction,
-      current,
-      evidence,
-      wine?.wineVintageId ?? "",
-    );
+    const submission = bottleFormSubmission(draftAction, current, evidence, wine);
     const result = await onSubmit(
       submission.kind === "add" && retryOperationId !== undefined
         ? { ...submission, expectedOperationId: retryOperationId }
         : submission,
     );
     if (!result.ok) {
-      setSubmitError(result.message);
+      setFailure(result);
       setRetryOperationId(result.retryOperationId);
     } else if (draftAction.kind !== "add") onClose(current.siteId);
   }, revealErrors);
+
+  function discard(): void {
+    failure?.conflict?.load();
+    onClose(values.siteId);
+  }
 
   async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
     if (pendingRef.current || saveDisabled) return;
     pendingRef.current = true;
     setIsPending(true);
-    setSubmitError(null);
+    setFailure(undefined);
     try {
       await submit(event);
     } catch {
-      setSubmitError(
-        "The change could not be confirmed. Your details are still here; check your connection and try again.",
-      );
+      setFailure({
+        ok: false,
+        message:
+          "The change could not be confirmed. Your details are still here. Check your connection and try again.",
+      });
     } finally {
       pendingRef.current = false;
       setIsPending(false);
@@ -518,11 +537,28 @@ function BottleForm({
                   watch={watch}
                 />
                 <p>Catalogue title: {formatWineLabel(wineFacts)}</p>
+                {draftAction.kind === "add" ? null : (
+                  <BlendImpact
+                    original={draftAction.item}
+                    grapes={values.grapeVarieties}
+                    reassign={draftAction.kind === "reassign"}
+                  />
+                )}
                 {unidentified ? (
                   <p>
                     Wine details are incomplete. Choose “Save as unidentified wine” to save now and
                     complete them later.
                   </p>
+                ) : null}
+                {fields.matches ? (
+                  <WineMatches
+                    siteId={values.siteId}
+                    wine={wineFacts}
+                    getAuthHeaders={getAuthHeaders}
+                    excludedId={fields.excludedId}
+                    disabled={controlsDisabled}
+                    onSelect={setWine}
+                  />
                 ) : null}
                 <details ref={advancedRef} className="form-section">
                   <summary>Wine reference and evidence</summary>
@@ -558,6 +594,15 @@ function BottleForm({
               />
             ) : null}
           </fieldset>
+          <ReviewChanges
+            action={draftAction}
+            values={values}
+            reviewsChanged={reviewsChanged}
+            awardsChanged={awardsChanged}
+            failure={failure}
+            disabled={controlsDisabled}
+            onDiscard={discard}
+          />
           <div className="dialog-actions">
             <Button
               isDisabled={saveDisabled}
@@ -567,7 +612,6 @@ function BottleForm({
               variant="primary"
             />
           </div>
-          {submitError === null ? null : <Banner role="alert" status="error" title={submitError} />}
         </form>
       </Dialog>
       <DestructiveActionDialog
@@ -578,9 +622,7 @@ function BottleForm({
         title="Discard unsaved changes?"
         onAction={async () => true}
         onOpenChange={setIsDiscardOpen}
-        onSuccess={() => {
-          onClose(values.siteId);
-        }}
+        onSuccess={discard}
       />
     </>
   );
@@ -598,9 +640,55 @@ function ActionExplanation({ action }: { readonly action: BottleFormAction }): R
     return (
       <p>
         This changes only this bottle's wine assignment. The original wine, reviews, awards and
-        source evidence stay with their original record. A new wine starts with empty facts and
-        evidence.
+        source evidence stay with their original record. A new wine keeps measurements for grapes
+        you retain.
       </p>
     );
   return null;
+}
+
+function ReviewChanges({
+  action,
+  values,
+  reviewsChanged,
+  awardsChanged,
+  failure,
+  disabled,
+  onDiscard,
+}: {
+  readonly action: BottleFormAction;
+  readonly values: FormState;
+  readonly reviewsChanged: boolean;
+  readonly awardsChanged: boolean;
+  readonly failure: Extract<BottleModalSubmitResult, { ok: false }> | undefined;
+  readonly disabled: boolean;
+  readonly onDiscard: () => void;
+}): ReactElement {
+  const conflict = failure?.conflict;
+  return (
+    <>
+      {action.kind === "correct-wine" ? (
+        <BottleChanges
+          original={action.item}
+          draft={values}
+          reviewsChanged={reviewsChanged}
+          awardsChanged={awardsChanged}
+        />
+      ) : null}
+      {failure === undefined ? null : (
+        <Banner role="alert" status="error" title={failure.message} />
+      )}
+      {conflict === undefined || action.kind === "add" ? null : (
+        <>
+          <BottleChanges original={action.item} latest={conflict.latest} />
+          <Button
+            label="Discard edits and view latest"
+            variant="destructive"
+            isDisabled={disabled}
+            onClick={onDiscard}
+          />
+        </>
+      )}
+    </>
+  );
 }

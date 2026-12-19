@@ -7,6 +7,7 @@ Booze is a private mobile-first wine-cellar catalogue with a React/Vite browser 
 - Clerk browser sign-in and localhost-only development authentication.
 - Bounded inventory search by wine, vintage, location, notes, reviews, and awards; a drink queue derived from drinking windows. Full counts and facets accompany pages of summaries.
 - Repeat additions from bottle details, same-tab manual draft recovery and bottle entry with quantity, wine metadata, source details, critic reviews, awards, and optional storage position.
+- Same-site wine suggestions across entry, photo review and reassignment. Stock and supporting evidence load on demand. Shared corrections preview changes and warn about affected blend measurements.
 - Individual bottle selection within grouped wines, full read-only details, and focused actions for movement, bottle facts, shared wine corrections, reassignment, consumption, restoration, and deletion.
 - Searchable consumed history using the same bounded reads and stored bottle identities.
 - Site and nested-location creation, renaming, and deletion. Deleting a location preserves its bottles, captures, and child locations within the site.
@@ -27,7 +28,7 @@ D1 is the source of truth. Original images and extraction artifacts live in R2. 
 
 ## Remaining product work
 
-Member invitations, consumption dates, movement history, richer enrichment, and semantic search remain extensions. Concurrent edits to the same fact still use the documented last-commit behavior; revision preconditions beyond capture review and shared-edit scope require a separate product decision.
+Member invitations, consumption dates, movement history, richer enrichment, and semantic search remain extensions. Browser edits compare the original facts at commit. Older API clients and MCP operations without these expectations can still replace an intervening edit. See the [bottle management contract](product.md) for scope and retry behavior.
 
 Hosted Clerk/OAuth configuration, real model accuracy and latency, and production Workflow behavior require environment-specific validation. Local native D1/R2/Workflow checks establish the exercised binding behavior, not those hosted outcomes. Historical partial imports are left intact rather than guessed into a new state.
 

@@ -124,7 +124,16 @@ describe("direct bottle detail and explicit mutations", () => {
     });
     expect(requests.filter((request) => request.method === "PATCH")).toHaveLength(1);
     expect(requests.find((request) => request.method === "PATCH")?.body).toBe(
-      JSON.stringify({ bottle: { notes: "Saved note" }, id: original.id }),
+      JSON.stringify({
+        bottle: { notes: "Saved note" },
+        id: original.id,
+        expected: {
+          id: original.id,
+          siteId: original.siteId,
+          wineVintageId: original.wineVintageId,
+          bottleNotes: null,
+        },
+      }),
     );
     expect(shared.completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
@@ -154,7 +163,7 @@ describe("direct bottle detail and explicit mutations", () => {
     await act(async () => {
       expect(
         await result.current.updateBottle({
-          bottleId: "bottle-1",
+          item: inventoryItemFixture(),
           payload: { status: "consumed" },
         }),
       ).toBe(true);
@@ -166,7 +175,7 @@ describe("direct bottle detail and explicit mutations", () => {
     expect(patches).toBe(1);
   });
   it("refreshes the catalogue after confirmed deletion", async () => {
-    const fetchMock = vi.fn(async (url: string) =>
+    const fetchMock = vi.fn(async (url: string, _init: RequestInit) =>
       url === "/api/bottles/delete"
         ? new Response(null, { status: 204 })
         : Response.json({ data: inventoryItemFixture({ id: "." }) }),
@@ -178,7 +187,7 @@ describe("direct bottle detail and explicit mutations", () => {
       await result.current.openBottleDetails({ id: "." });
     });
     await act(async () => {
-      expect(await result.current.deleteBottle(".")).toBe(true);
+      expect(await result.current.deleteBottle(inventoryItemFixture({ id: "." }))).toBe(true);
     });
     act(() => {
       result.current.closeBottleDialog();
@@ -186,8 +195,20 @@ describe("direct bottle detail and explicit mutations", () => {
     expect(result.current.dialog).toEqual({ kind: "closed" });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/bottles/delete",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ id: "." }) }),
+      expect.objectContaining({ method: "POST" }),
     );
+    const body = fetchMock.mock.calls.find(([url]) => url === "/api/bottles/delete")?.[1].body;
+    if (typeof body !== "string") throw new TypeError("Expected delete request body");
+    expect(JSON.parse(body)).toMatchObject({
+      id: ".",
+      expected: {
+        id: ".",
+        wineVintageId: "vintage-1",
+        status: "in_stock",
+        storageLocationId: "location-left",
+        volumeMl: 750,
+      },
+    });
     expect(shared.completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
       successMessage: "Bottle deleted.",

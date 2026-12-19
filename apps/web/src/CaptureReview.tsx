@@ -27,6 +27,8 @@ import {
 import { captureSummarySchema } from "../shared/capture-read-resources.ts";
 import { useReviewDraft } from "./CaptureDrafts.tsx";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
+import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
+import { WineMatches } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 import { GrapeVarietiesInput } from "./GrapeVarietiesInput.tsx";
@@ -180,13 +182,14 @@ export function CaptureReview({
     }
   }
 
-  async function importWine(wineVintageId?: string, allowUnidentified = false): Promise<void> {
-    if (!canAdd || pendingRef.current || (wineVintageId === undefined && invalidWine)) return;
+  async function importWine(wine?: WineOption, allowUnidentified = false): Promise<void> {
+    if (!canAdd || pendingRef.current || (wine === undefined && invalidWine)) return;
     pendingRef.current = true;
     const request = review.begin();
     setMessage(null);
     try {
-      const result = await onImport(capture.id, wineVintageId, {
+      const result = await onImport(capture.id, wine?.wineVintageId, {
+        ...(wine === undefined ? {} : { expectedWine: wine }),
         expectedReviewRevision: revision,
         ...(allowUnidentified ? { allowUnidentified: true } : {}),
       });
@@ -295,11 +298,17 @@ export function CaptureReview({
               }}
             />
             <CaptureWineChoice
-              key={revision}
+              key={JSON.stringify([
+                capture.siteId,
+                capture.id,
+                capture.latestRun?.id,
+                revision,
+                dirty,
+              ])}
               disabled={!canAdd}
               identified={identified}
               invalidWine={invalidWine}
-              candidates={wineVintageCandidates(capture.latestRun?.matchResult, revision)}
+              wine={candidate.wine}
               getAuthHeaders={getAuthHeaders}
               siteId={capture.siteId}
               onImport={importWine}
@@ -556,11 +565,9 @@ function validationIssues(
       })
     : [];
 }
-function wineVintageCandidates(
+function historicalWineCandidates(
   value: unknown,
-  revision: number,
 ): readonly { readonly id: string; readonly label: string }[] {
-  if (revision > 0) return [];
   const candidates = objectField(value, "wineVintageCandidates");
   return Array.isArray(candidates)
     ? candidates.flatMap((candidate) => {
@@ -581,7 +588,7 @@ function CaptureWineChoice({
   disabled,
   identified,
   invalidWine,
-  candidates,
+  wine,
   getAuthHeaders,
   siteId,
   onImport,
@@ -589,35 +596,32 @@ function CaptureWineChoice({
   readonly disabled: boolean;
   readonly identified: boolean;
   readonly invalidWine: boolean;
-  readonly candidates: readonly { readonly id: string; readonly label: string }[];
+  readonly wine: CaptureReviewCandidate["wine"];
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly siteId: string;
-  readonly onImport: (wineVintageId?: string, allowUnidentified?: boolean) => Promise<void>;
+  readonly onImport: (wine?: WineOption, allowUnidentified?: boolean) => Promise<void>;
 }): ReactElement {
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<WineOption | "search" | null>(null);
   return (
     <>
       <Button
         label={selected === null ? "Choose an existing wine" : "Cancel wine selection"}
         variant="secondary"
-        isDisabled={selected === null && disabled}
+        isDisabled={disabled}
         aria-expanded={selected !== null}
         onClick={() => {
-          setSelected(selected === null ? "" : null);
+          setSelected(selected === null ? "search" : null);
         }}
       />
       {selected === null ? (
         <>
-          {candidates.map((candidate) => (
-            <Button
-              key={candidate.id}
-              label={`Add bottles to ${candidate.label}`}
-              isDisabled={disabled}
-              onClick={() => {
-                void onImport(candidate.id);
-              }}
-            />
-          ))}
+          <WineMatches
+            siteId={siteId}
+            wine={wine}
+            getAuthHeaders={getAuthHeaders}
+            disabled={disabled}
+            onSelect={setSelected}
+          />
           <Button
             label="Add bottles as new wine"
             isDisabled={disabled || !identified || invalidWine}
@@ -638,19 +642,38 @@ function CaptureWineChoice({
       ) : (
         <div className="form-stack">
           <p>Only the bottle details will be added. Shared wine details stay unchanged.</p>
-          <WineRecordPicker
-            label="Existing wine in this site"
-            siteId={siteId}
-            getAuthHeaders={getAuthHeaders}
-            selected={selected}
-            disabled={disabled}
-            onChange={setSelected}
-          />
+          {selected === "search" ? (
+            <WineRecordPicker
+              label="Existing wine in this site"
+              siteId={siteId}
+              getAuthHeaders={getAuthHeaders}
+              selected=""
+              disabled={disabled}
+              onChange={(_id, option) => {
+                if (option !== undefined) setSelected(option);
+              }}
+            />
+          ) : (
+            <>
+              <p role="status">
+                <strong>{wineOptionLabel(selected)}</strong> · Record ID{" "}
+                <bdi>{selected.wineVintageId}</bdi>
+              </p>
+              <Button
+                label="Change wine"
+                variant="ghost"
+                isDisabled={disabled}
+                onClick={() => {
+                  setSelected("search");
+                }}
+              />
+            </>
+          )}
           <Button
             label="Add bottles to selected wine"
-            isDisabled={disabled || selected === ""}
+            isDisabled={disabled || selected === "search"}
             onClick={() => {
-              void onImport(selected);
+              if (selected !== "search") void onImport(selected);
             }}
           />
         </div>
@@ -690,7 +713,7 @@ function CaptureEvidence({
         </ul>
       )}
       <ExtractionDifferences saved={saved} original={original} />
-      <OriginalCaptureFacts candidate={original} />
+      <OriginalCaptureFacts candidate={original} matchResult={capture.latestRun?.matchResult} />
     </>
   );
 }
@@ -744,7 +767,14 @@ function ExtractionDifferences({
   ) : null;
 }
 
-function OriginalCaptureFacts({ candidate }: { readonly candidate: unknown }): ReactElement {
+function OriginalCaptureFacts({
+  candidate,
+  matchResult,
+}: {
+  readonly candidate: unknown;
+  readonly matchResult: unknown;
+}): ReactElement {
+  const historical = historicalWineCandidates(matchResult);
   return (
     <details className="capture-disclosure">
       <summary>Original extracted facts</summary>
@@ -767,6 +797,18 @@ function OriginalCaptureFacts({ candidate }: { readonly candidate: unknown }): R
           </div>
         ))}
       </dl>
+      {historical.length === 0 ? null : (
+        <>
+          <p>Suggestions from the original extraction may be out of date.</p>
+          <ul aria-label="Original wine suggestions">
+            {historical.map(({ id, label }, index) => (
+              <li key={index}>
+                {label} · Record ID <bdi>{id}</bdi>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {validationIssues(candidate).length === 0 ? null : (
         <ul aria-label="Original extraction issues">
           {validationIssues(candidate).map((issue, index) => (

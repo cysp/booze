@@ -4,7 +4,7 @@ import type { CaptureReviewCandidate } from "../shared/capture-review.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CaptureReview as Review } from "./CaptureReview.tsx";
-import { captureFixture } from "./test/catalogue-fixtures.ts";
+import { captureFixture, inventoryItemFixture } from "./test/catalogue-fixtures.ts";
 import type { CaptureRunResource } from "./inventory-model.ts";
 
 import type { ComponentProps } from "react";
@@ -452,6 +452,16 @@ it.each([
   async ({ path, rawValue, blocked }) => {
     const user = userEvent.setup();
     const actions = reviewActions();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({
+        data: [
+          {
+            ...inventoryItemFixture({ wineVintageId: "existing", wineryName: "Rowlee" }),
+            matchedFields: ["wineryName", "grapeVarieties"],
+          },
+        ],
+      }),
+    );
     render(
       <CaptureReview
         {...actions}
@@ -463,7 +473,7 @@ it.each([
         })}
       />,
     );
-    const add = screen.getByRole("button", { name: "Add bottles to Existing Rowlee" });
+    const add = await screen.findByRole("button", { name: /Use this wine: .*existing/u });
     if (blocked) {
       expect(add).toHaveAttribute("aria-disabled", "true");
       expect(screen.getByRole("button", { name: "Choose an existing wine" })).toHaveAttribute(
@@ -476,12 +486,77 @@ it.each([
       expect(add).toBeEnabled();
       expect(actions.onImport).not.toHaveBeenCalled();
       await user.click(add);
+      expect(actions.onImport).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
       expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "existing", {
+        expectedWine: expect.objectContaining({
+          wineVintageId: "existing",
+          appellation: "Orange GI",
+        }) as unknown,
         expectedReviewRevision: 0,
       });
     }
   },
 );
+
+it("drops a selected match on edit and reconfirms the wine against the saved revision", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  vi.mocked(fetch).mockImplementation(async (_input, options) => {
+    const corrected =
+      typeof options?.body === "string" && options.body.includes('"wineryName":"Other"');
+    return Response.json({
+      data: [
+        {
+          ...inventoryItemFixture({
+            wineVintageId: corrected ? "corrected" : "original",
+            wineryName: corrected ? "Other" : "Rowlee",
+            grapeVarieties: run.importCandidate.wine.grapeVarieties,
+          }),
+          matchedFields: ["wineryName", "grapeVarieties", "vintage"],
+        },
+      ],
+    });
+  });
+  render(<CaptureReview {...actions} capture={captureFixture({ latestRun: run })} />);
+  await user.click(await screen.findByRole("button", { name: /Use this wine: .*original/u }));
+  const winery = screen.getByRole("textbox", { name: "Producer / winery" });
+  await user.clear(winery);
+  expect(
+    screen.queryByRole("button", { name: "Add bottles to selected wine" }),
+  ).not.toBeInTheDocument();
+  await user.type(winery, "Other");
+  expect(
+    await screen.findByRole("button", { name: /Use this wine: .*corrected/u }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  await user.click(await screen.findByRole("button", { name: /Use this wine: .*corrected/u }));
+  expect(actions.onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "corrected", {
+    expectedWine: expect.objectContaining({
+      wineVintageId: "corrected",
+      appellation: "Orange GI",
+    }) as unknown,
+    expectedReviewRevision: 1,
+  });
+});
+
+it("keeps search and separate creation available when a comparison fails", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  render(<CaptureReview {...actions} capture={captureFixture({ latestRun: run })} />);
+  expect(await screen.findByText(/Couldn’t check for similar wines/u)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Choose an existing wine" }));
+  expect(screen.getByRole("combobox", { name: "Existing wine in this site" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel wine selection" }));
+  expect(actions.onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 0,
+  });
+});
 
 it("requires deliberate clearing of invalid ABV and retains the unknown value after refresh", async () => {
   const user = userEvent.setup();
@@ -682,10 +757,18 @@ it("keeps the destination and identity in view and loads existing wine choices o
   expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toBeVisible();
   expect(screen.getByLabelText("Country")).not.toBeVisible();
   expect(screen.getByText(/Lot code · L42/u)).toBeVisible();
-  expect(fetch).not.toHaveBeenCalled();
+  expect(await screen.findByText("No similar wines found.")).toBeVisible();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    "/api/wines/matches",
+    expect.objectContaining({ method: "POST" }),
+  );
   await user.click(screen.getByText("Choose an existing wine"));
   expect(await screen.findByRole("combobox", { name: "Existing wine in this site" })).toBeVisible();
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith(
+    expect.stringMatching(/^\/api\/wines\?/u),
+    expect.anything(),
+  );
   expect(actions.onImport).not.toHaveBeenCalled();
 });
 

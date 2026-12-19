@@ -181,6 +181,10 @@ async function mockCatalogue(page: Page, fixtures: CatalogueFixtures = {}): Prom
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+    if (method === "POST" && path === "/api/wines/matches") {
+      await route.fulfill({ json: { data: [] } });
+      return;
+    }
     if (method === "PATCH" && fixtures.successfulRenames === true) {
       ({ locationData, siteData } = await fulfillSuccessfulRename(route, locationData, siteData));
       return;
@@ -280,6 +284,10 @@ async function mockCommittedMutationWithStaleRefresh(
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+    if (method === "POST" && path === "/api/wines/matches") {
+      await route.fulfill({ json: { data: [] } });
+      return;
+    }
     if (method === "POST" && path === scenario.mutationPath) {
       scenario.mutationCount += 1;
       failRefresh = true;

@@ -1,5 +1,5 @@
 import { additionReceipts, type BoozeDatabase } from "@chikachow/booze-db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { z } from "zod";
 
@@ -40,8 +40,13 @@ export function additionReceiptStatement(
   database: BoozeDatabase,
   operation: AdditionOperation,
   result: unknown,
+  condition?: SQL,
 ): Parameters<BoozeDatabase["batch"]>[0][number] {
-  return database
-    .insert(additionReceipts)
-    .values({ ...operation, resultJson: JSON.stringify(result) });
+  // A false condition must abort the whole batch. Skipping the INSERT would
+  // leave the following stock writes without a durable receipt.
+  const json = JSON.stringify(result);
+  return database.insert(additionReceipts).values({
+    ...operation,
+    resultJson: condition === undefined ? json : sql`case when ${condition} then ${json} end`,
+  });
 }
