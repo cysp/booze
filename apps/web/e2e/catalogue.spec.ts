@@ -785,11 +785,16 @@ test("shares unsaved corrections across linked reviews, tabs and history until d
   await expect(page.getByRole("region", { name: "Linked photo capture" })).toBeVisible();
   await expect(producer).toHaveValue("Local correction");
   await producer.fill("Linked correction");
+  await page.getByRole("link", { name: "All captures" }).click();
+  await expect(page.getByRole("heading", { name: "Photograph bottles" })).toBeVisible();
+  await expect(producer).toHaveValue("Linked correction");
   await page.goBack();
+  await expect(page.getByRole("region", { name: "Linked photo capture" })).toBeVisible();
+  await page.goForward();
   await expect(page.getByRole("heading", { name: "Photograph bottles" })).toBeVisible();
   await expect(producer).toHaveValue("Linked correction");
   await page.getByRole("button", { name: "Discard unsaved corrections" }).click();
-  await page.goForward();
+  await page.goBack();
   await expect(page.getByRole("region", { name: "Linked photo capture" })).toBeVisible();
   await expect(producer).toHaveValue("");
 });

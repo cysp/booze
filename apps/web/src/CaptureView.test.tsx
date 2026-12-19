@@ -102,6 +102,7 @@ function captureElement({
   );
   const area = (
     <CaptureArea
+      onShowAll={vi.fn<() => void>()}
       {...(linkedCapture ? { linkedCapture } : {})}
       isLoading={isLoading}
       getAuthHeaders={auth}
@@ -443,6 +444,7 @@ function QuantityCaptureHarness({
   const [form, setForm] = useState<CaptureFormState>(captureForm);
   return (
     <CaptureArea
+      onShowAll={vi.fn<() => void>()}
       getAuthHeaders={auth}
       captures={[]}
       counts={{ actionable: 0, processing: 0, imported: 0 }}
@@ -860,7 +862,7 @@ it("keeps an unavailable capture link separate from other actionable captures", 
   expect(screen.queryByRole("button", { name: "Add bottles as new wine" })).toBeNull();
 });
 
-it("restores the return link after discarding a linked capture's local corrections", async () => {
+it("keeps the return link available with unsaved corrections after an external import", async () => {
   const user = userEvent.setup();
   const target = captureFixture();
   renderCapture({ captures: [target], linkedCapture: { id: target.id, revision: 0 } });
@@ -872,7 +874,7 @@ it("restores the return link after discarding a linked capture's local correctio
     expect(notes).toHaveAttribute("readonly");
   });
   expect(notes).toHaveValue("Unsubmitted correction");
-  expect(screen.queryByRole("link", { name: "All captures" })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "All captures" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
   expect(screen.getByRole("link", { name: "All captures" })).toHaveAttribute(
     "href",
@@ -903,6 +905,53 @@ it("resumes an off-page correction against fresh authorised details after anothe
   rerender(captureElement({ hidden: true }));
   rerender(captureElement({ captures: [] }));
   expect(screen.queryByRole("button", { name: "Close details" })).toBeNull();
+});
+
+it("refreshes a retried off-page capture until extraction settles", async () => {
+  const user = userEvent.setup();
+  const capture = captureFixture();
+  const { rerender } = renderCapture({ captures: [capture] });
+  await openReview(user);
+  await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "correction");
+  rerender(captureElement({ hidden: true }));
+  rerender(
+    captureElement({
+      captures: [],
+      onRetry: async () => {
+        detailFixtures.set(capture.id, { ...capture, status: "extracting" });
+        return true;
+      },
+    }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Discard unsaved corrections" }));
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      screen.getByRole("button", { name: "Retry" }).click();
+    });
+    expect(screen.getByText("Extracting")).toBeVisible();
+    detailFixtures.set(capture.id, { ...capture, status: "needs_review" });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByRole("textbox", { name: "Bottle notes" })).not.toHaveAttribute("readonly");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retains the detail warning and retry until a current read succeeds", async () => {
+  const user = userEvent.setup();
+  renderCapture({ captures: [captureFixture()] });
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await user.click(screen.getByRole("button", { name: "Review capture" }));
+  const retry = await screen.findByRole("button", { name: "Retry capture details" });
+  const pending = Promise.withResolvers<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+  await user.click(retry);
+  expect(retry).toBeVisible();
+  expect(screen.getByText("Capture details could not be refreshed.")).toBeVisible();
+  pending.resolve(Response.json({ data: captureFixture() }));
+  await screen.findByRole("textbox", { name: "Bottle notes" });
+  expect(retry).not.toBeInTheDocument();
 });
 
 it.each(["link", "dashboard"])(

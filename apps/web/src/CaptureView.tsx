@@ -42,7 +42,7 @@ import { useCapturePhotos, useCaptureReviews } from "./CaptureDrafts.tsx";
 import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
-  readonly onShowAll?: () => void;
+  readonly onShowAll: () => void;
   readonly linkedCapture?: CaptureLink | undefined;
   readonly captures: readonly CaptureSummary[];
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -385,7 +385,7 @@ function useCaptureDetail(
   const refresh = () => {
     setVersion((current) => current + 1);
   };
-  const currentDetail = useEffectEvent(() => load?.data ?? null);
+  const currentLoad = useEffectEvent(() => load);
   useLayoutEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -398,14 +398,16 @@ function useCaptureDetail(
         return;
       }
       // A remounted view can show locked details. Otherwise wait for settlement.
-      const previous = currentDetail();
+      const last = currentLoad();
+      const previous = last?.data ?? null;
       if (pending && previous !== null) return;
-      setLoad({ status: "loading", data: previous });
+      if (last?.status !== "failed" && last?.status !== "unavailable")
+        setLoad({ status: "loading", data: previous });
       try {
         const data = await loadCapture(id, getAuthHeaders);
         if (!active) return;
         setLoad({ status: "ready", data });
-        if (linkRevision !== undefined && isProcessingCaptureStatus(data.status))
+        if (listed !== true && isProcessingCaptureStatus(data.status))
           timer = setTimeout(refresh, 5000);
       } catch (error) {
         if (!active) return;
@@ -454,7 +456,7 @@ function LinkedCaptureReview({
   "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
 > & {
   readonly link: CaptureLink;
-  readonly onShowAll: (() => void) | undefined;
+  readonly onShowAll: () => void;
 }): ReactElement {
   const {
     load,
@@ -467,6 +469,16 @@ function LinkedCaptureReview({
   const canReview = capture?.status === "needs_review" || capture?.status === "failed";
   return (
     <section className="workspace linked-capture" aria-label="Linked photo capture">
+      <a
+        href="?area=captures"
+        onClick={(event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          onShowAll();
+        }}
+      >
+        All captures
+      </a>
       <h2>{capture ? captureTitle(capture) : "Photo capture"}</h2>
       {!capture && !message ? <p role="status">Loading capture details…</p> : null}
       {message ? <p role="alert">{message}</p> : null}
@@ -506,19 +518,6 @@ function LinkedCaptureReview({
         </>
       ) : null}
       <Button label="Refresh capture details" isDisabled={busy} onClick={refresh} />
-      {busy || dirty ? null : (
-        <a
-          href="?area=captures"
-          onClick={(event) => {
-            if (!onShowAll || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-              return;
-            event.preventDefault();
-            onShowAll();
-          }}
-        >
-          All captures
-        </a>
-      )}
     </section>
   );
 }
@@ -775,7 +774,9 @@ function CaptureCard({
     retryPendingRef.current = true;
     setRetryState("pending");
     try {
-      setRetryState((await onRetry(capture.id)) ? "idle" : "failed");
+      const started = await onRetry(capture.id);
+      setRetryState(started ? "idle" : "failed");
+      if (started && opened && !listed) refresh();
     } catch {
       setRetryState("failed");
     } finally {
