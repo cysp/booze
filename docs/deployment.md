@@ -28,7 +28,7 @@ When a change affects loading, compare the base and proposed production builds i
 
 `deploy.yml` queues successful push builds of `main` for release one at a time. Each job checks out its tested commit, checks browser authentication configuration, and builds the Worker and browser assets. Immediately before applying D1 migrations, it reads the tip of `main`. A superseded commit skips migration, Worker deployment, and the `/healthz` probe. If the newest commit fails CI, production stays on its last release.
 
-Once a commit passes this check, a later push lets its migration, deployment, and probe finish before another release starts. A failed migration stops deployment, and a failed deployment stops the probe.
+Once a commit passes this check, a later push lets its migration, deployment, and probe finish before another release starts. A failed ledger check or migration stops deployment, and a failed deployment stops the probe.
 
 The health route confirms that the Worker responds; it does not verify Clerk sign-in, D1 schema, R2 access, or model extraction. Verify sign-in and a catalogue read after deployment. Use a dedicated test site for any write smoke test.
 
@@ -51,6 +51,10 @@ pnpm --filter @chikachow/booze-db exec drizzle-kit export
 Export describes the desired schema; it does not export stored data or apply a database change. Wrangler applies the checked-in SQL migrations and tracks their application. See the [Drizzle export documentation](https://orm.drizzle.team/docs/drizzle-kit-export).
 
 `pnpm --filter @chikachow/booze-db test` compares that export with a fresh SQLite database built from every checked-in SQL migration. It checks tables, columns, keys, indexes, and table options while allowing column order and foreign-key numbering to differ. The database tests also validate the snapshot graph and no-change generation. `pnpm check` additionally tests upgrade from the accepted target history on populated local D1. These checks do not read production. See [migration authoring, concurrent edits, and D1 rebuilds](drizzle-migrations.md).
+
+The [deployment gate](../apps/web/scripts/apply-d1-migrations.ts) reads the production ledger before any migration write. It requires the entire original history through the upload manifests, unchanged SQL in Git and a continuous sequence of retained ledger IDs ending at the SQLite sequence value. The first retained ID can be greater than one. Each subsequent batch must match the pending files of a revision on the first-parent path to the tested commit. This allows superseded pushes and independent additions whose filenames sort before an earlier release. CI checks that filename order agrees with Wrangler on fresh local D1.
+
+With no pending files the gate skips application. Otherwise it runs Wrangler once, then requires all original ledger rows to remain unchanged and all pending names to have been appended in order. The gate assumes a single deployment writer. If a release stops partway through a batch, inspect the ledger, schema and migration effects before resuming. A partial batch that matches no complete revision requires manual reconciliation. The ledger alone cannot distinguish a restored older database from one awaiting a release, prove the original SQL contents or establish that a backup is usable.
 
 Before a release that adds a migration, read the **applied ledger** and compare it with the accepted deployed history and the proposed release's checked-in filenames:
 
