@@ -31,6 +31,17 @@ export function bottleLocationOptions(
   });
 }
 
+export function missingBottleLocation(
+  siteId: string,
+  storageLocationId: string,
+  locations: readonly LocationItem[],
+): boolean {
+  return (
+    storageLocationId !== "" &&
+    !locations.some((location) => location.siteId === siteId && location.id === storageLocationId)
+  );
+}
+
 export function bottleLocationValue(
   selectedSiteId: string,
   selectedStorageLocationId: string,
@@ -41,11 +52,10 @@ export function bottleLocationValue(
   if (!siteExists) {
     return "";
   }
-  return locations.some(
-    (location) => location.id === selectedStorageLocationId && location.siteId === selectedSiteId,
-  )
-    ? `location:${selectedStorageLocationId}`
-    : `site:${selectedSiteId}`;
+  if (missingBottleLocation(selectedSiteId, selectedStorageLocationId, locations)) return "";
+  return selectedStorageLocationId === ""
+    ? `site:${selectedSiteId}`
+    : `location:${selectedStorageLocationId}`;
 }
 
 export function resolveBottleLocation(

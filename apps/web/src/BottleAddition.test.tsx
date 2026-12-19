@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BottleDetails } from "./BottleDetails.tsx";
@@ -18,11 +18,13 @@ const auth = async () => ({});
 const posts: string[] = [];
 let loseResponse = false;
 let invalid = false;
+let pending: Promise<Response> | undefined;
 beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/bottles/")) return Response.json({ data: original });
     if (url === "/api/additions/bottles" && typeof init?.body === "string") {
       posts.push(init.body);
+      if (pending !== undefined) return pending;
       if (invalid) return Response.json({ detail: "Check this bottle" }, { status: 422 });
       if (loseResponse) throw new Error("Lost response");
       return Response.json({ data: { bottleIds: ["new"] } });
@@ -37,9 +39,16 @@ afterEach(() => {
   posts.length = 0;
   loseResponse = false;
   invalid = false;
+  pending = undefined;
 });
 const writable = sitesFixture.slice(0, 2);
-function Workspace({ actor = "owner", sites = writable } = {}) {
+function Workspace({
+  actor = "owner",
+  sites = writable,
+  sitesLoaded = true,
+  locations = locationsFixture,
+  saving = false,
+} = {}) {
   const controller = useBottleController({
     additionScope: actor,
     beginOperation: () => ({
@@ -48,12 +57,13 @@ function Workspace({ actor = "owner", sites = writable } = {}) {
     }),
     getAuthHeaders: auth,
     writableSites: sites,
+    sitesLoaded,
   });
   const shared = {
     getAuthHeaders: auth,
-    isSaving: controller.isSaving,
+    isSaving: saving || controller.isSaving,
     sites,
-    locations: locationsFixture,
+    locations,
   };
   if (controller.dialog.kind === "details")
     return (
@@ -176,7 +186,7 @@ it("only offers a draft to the same actor with write access until deliberate dis
   await user.click(await button("New"));
   fireEvent.change(field("Winery"), { target: { value: "Private" } });
   owner.unmount();
-  for (const profile of [{ actor: "other" }, { sites: writable.slice(1) }]) {
+  for (const profile of [{ actor: "other" }, { sites: writable.slice(1), sitesLoaded: false }]) {
     const tab = render(<Workspace {...profile} />);
     await user.click(await button("New"));
     expect(field("Winery")).toHaveValue("");
@@ -230,4 +240,132 @@ it("keeps rejected input editable and drops the draft when access is revoked", a
   render(<Workspace />);
   await user.click(await button("New"));
   expect(field("Winery")).toHaveValue("");
+});
+
+it("keeps the resumed operation when an earlier workspace receives a late acknowledgement", async () => {
+  const user = userEvent.setup();
+  const first = render(<Workspace />);
+  const response = Promise.withResolvers<Response>();
+  pending = response.promise;
+  await user.click(await button("New"));
+  fireEvent.change(field("Winery"), { target: { value: "Estate" } });
+  await user.click(await button("Save as unidentified wine"));
+  await waitFor(() => {
+    expect(posts).toHaveLength(1);
+  });
+  first.unmount();
+  render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  pending = undefined;
+  await act(async () => {
+    response.resolve(Response.json({ data: { bottleIds: ["new"] } }));
+    await response.promise;
+  });
+  await user.click(await button("Save as unidentified wine"));
+  await button("New");
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toBe(posts[0]);
+});
+
+it.each(["closed", "prompt"])(
+  "purges an inaccessible draft with the dialog %s, preserving its receipt",
+  async (dialog) => {
+    const user = userEvent.setup();
+    const first = render(<Workspace />);
+    await user.click(await button("New"));
+    fireEvent.change(field("Winery"), { target: { value: "Private" } });
+    loseResponse = true;
+    await user.click(await button("Save as unidentified wine"));
+    await screen.findByRole("alert");
+    first.unmount();
+    const second = render(<Workspace />);
+    if (dialog === "prompt") {
+      await user.click(await button("New"));
+      await button("Resume draft");
+    }
+    second.rerender(<Workspace sites={writable.slice(1)} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    second.unmount();
+    render(<Workspace />);
+    await user.click(await button("New"));
+    expect(screen.queryByRole("button", { name: "Resume draft" })).not.toBeInTheDocument();
+    expect(field("Winery")).toHaveValue("");
+    await user.click(await button("Close"));
+    await user.click(await button("New"));
+    fireEvent.change(field("Winery"), { target: { value: "Private" } });
+    loseResponse = false;
+    await user.click(await button("Save as unidentified wine"));
+    await button("New");
+    expect(posts[1]).toBe(posts[0]);
+  },
+);
+
+it("blocks an unavailable location until refresh succeeds but still retries that receipt when unavailable", async () => {
+  const user = userEvent.setup();
+  const first = render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(screen.getByRole("combobox", { name: /Bottle location/u }));
+  await user.click(await screen.findByRole("option", { name: "Home cellar / Left rack" }));
+  fireEvent.change(field("Winery"), { target: { value: "Estate" } });
+  first.unmount();
+  const tab = render(<Workspace locations={[]} />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  const save = await button("Save as unidentified wine");
+  await user.click(save);
+  const form = save.closest("form");
+  if (form === null) throw new Error("No addition form");
+  fireEvent.submit(form);
+  expect(posts).toHaveLength(0);
+  tab.rerender(<Workspace />);
+  loseResponse = true;
+  await user.click(await button("Save as unidentified wine"));
+  await screen.findByRole("alert");
+  expect(posts).toHaveLength(1);
+  tab.unmount();
+  loseResponse = false;
+  render(<Workspace locations={[]} />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  await user.click(await button("Save as unidentified wine"));
+  await button("New");
+  expect(posts[1]).toBe(posts[0]);
+});
+
+it("prevents resume, discard and dismissal while a save is in flight", async () => {
+  const user = userEvent.setup();
+  const first = render(<Workspace />);
+  await user.click(await button("New"));
+  fireEvent.change(field("Winery"), { target: { value: "Private" } });
+  first.unmount();
+  const tab = render(<Workspace saving />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  await user.click(await button("Discard draft"));
+  await user.click(await button("Close"));
+  await user.keyboard("{Escape}");
+  expect(await button("Resume draft")).toBeVisible();
+  tab.rerender(<Workspace />);
+  await user.click(await button("Resume draft"));
+  expect(field("Winery")).toHaveValue("Private");
+});
+
+it("does not resend a resumed addition if its receipt identity disappears while the draft is visible", async () => {
+  const user = userEvent.setup();
+  const first = render(<Workspace />);
+  await user.click(await button("New"));
+  fireEvent.change(field("Winery"), { target: { value: "Estate" } });
+  loseResponse = true;
+  await user.click(await button("Save as unidentified wine"));
+  await screen.findByRole("alert");
+  first.unmount();
+  loseResponse = false;
+  render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  sessionStorage.clear();
+  await user.click(await button("Save as unidentified wine"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/unconfirmed/u);
+  expect(posts).toHaveLength(1);
 });

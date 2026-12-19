@@ -36,7 +36,6 @@ import {
   parseOptionalYear,
   storagePath,
   type CaptureResource,
-  type LocationItem,
 } from "./inventory-model.ts";
 // oxlint-disable-next-line import/no-unassigned-import -- Vite loads the review stylesheet with the capture workspace.
 import "./CaptureReview.css";
@@ -72,7 +71,7 @@ export type ReviewDraft = {
 
 export function CaptureReview({
   capture,
-  locations = [],
+  destination = storagePath(capture, []),
   getAuthHeaders,
   canWrite,
   disabled,
@@ -80,7 +79,7 @@ export function CaptureReview({
   onSaveReview,
 }: {
   readonly capture: CaptureResource;
-  readonly locations?: readonly LocationItem[];
+  readonly destination?: string;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly canWrite: boolean;
   readonly disabled: boolean;
@@ -247,7 +246,7 @@ export function CaptureReview({
               {capture.quantity === 1 ? "bottle" : "bottles"} to inventory.
             </p>
           ) : null}
-          <strong>{storagePath(capture, locations)}</strong>
+          <strong>{destination}</strong>
         </div>
         {draft.bottle["volumeMl"]?.trim() === "" && !volumeRequired ? (
           <p>No size recorded. These bottles will use 750 mL by default.</p>

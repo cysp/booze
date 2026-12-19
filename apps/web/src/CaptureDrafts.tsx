@@ -26,6 +26,8 @@ import {
 
 type PhotoSelection = {
   readonly message?: string | null;
+  readonly expectedOperationId?: string | undefined;
+  readonly reselect?: boolean;
   readonly files: readonly File[];
   readonly result: CaptureSubmitResult | null;
   readonly submittedSiteId?: string;
@@ -111,13 +113,16 @@ export function CaptureDrafts({
           setPhotos({
             files: selection.files,
             submittedSiteId: selection.form.siteId,
-            result: selection.pending
-              ? {
-                  kind: "pending",
-                  message:
-                    "The last upload was not confirmed. Retry with the same photos and details.",
-                }
-              : null,
+            expectedOperationId: selection.operationId,
+            reselect: selection.files.length === 0,
+            result:
+              selection.operationId === undefined
+                ? null
+                : {
+                    kind: "pending",
+                    message:
+                      "The last upload was not confirmed. Retry with the same photos and details.",
+                  },
             message:
               selection.files.length > 0
                 ? "Photos and details restored. Check the details before submitting."
@@ -165,7 +170,7 @@ export function CaptureDrafts({
     })();
   }, [form, photos.files, photos.pending, restoring, scope, sitesReady]);
 
-  const recoveryMessage = reviewWarning ?? photos.message ?? null;
+  const recoveryMessage = photos.message ?? null;
   const hasEdits = photos.files.length > 0 || [...reviews.values()].some((edit) => dirty(edit));
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -180,12 +185,16 @@ export function CaptureDrafts({
     <CaptureDraftContext
       value={{ photos, setPhotos, reviews, setReviews, restoring, recoveryMessage }}
     >
+      {reviewWarning === null ? null : <p role="alert">{reviewWarning}</p>}
       {children}
     </CaptureDraftContext>
   );
 }
 
 export function useCapturePhotos(siteId: string): {
+  readonly expectedOperationId: string | undefined;
+  readonly retryUnchanged: boolean;
+  readonly reselect: boolean;
   readonly files: readonly File[];
   readonly result: CaptureSubmitResult | null;
   readonly restoring: boolean;
@@ -198,9 +207,14 @@ export function useCapturePhotos(siteId: string): {
   ) => Promise<void>;
 } {
   const { photos, setPhotos, restoring, recoveryMessage } = useDraftState();
-  const { files, result, pending } = photos;
+  const { files, result, pending, expectedOperationId } = photos;
+  const retryUnchanged =
+    result?.kind === "pending" || (result?.kind === "failed" && result.retryUnchanged === true);
   return {
     files,
+    retryUnchanged,
+    expectedOperationId,
+    reselect: photos.reselect === true,
     restoring,
     recoveryMessage,
     result: photos.submittedSiteId === siteId ? result : null,
@@ -218,6 +232,8 @@ export function useCapturePhotos(siteId: string): {
       setPhotos((current) => ({
         ...current,
         result: null,
+        expectedOperationId: undefined,
+        reselect: false,
         files: [...current.files],
         message: null,
       }));
@@ -239,6 +255,12 @@ export function useCapturePhotos(siteId: string): {
         const saved = submitted.kind === "submitted" || submitted.kind === "saved_with_error";
         return {
           files: saved ? current.files.filter((file) => !files.includes(file)) : current.files,
+          expectedOperationId: saved ? undefined : expectedOperationId,
+          reselect:
+            !saved &&
+            photos.reselect === true &&
+            submitted.kind === "failed" &&
+            submitted.retryUnchanged !== true,
           result: submitted,
           submittedSiteId: siteId,
         };

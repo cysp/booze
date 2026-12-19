@@ -27,6 +27,7 @@ import {
   storeBottleDraft,
   type BottleDraft,
 } from "./bottle-draft.ts";
+import { missingBottleLocation } from "./bottle-location.ts";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import {
   awardInputsForItem,
@@ -113,10 +114,21 @@ function actionDefaults(action: BottleFormAction): FormState {
   return formStateForItem(action.item);
 }
 
-function fieldsForAction(kind: BottleFormAction["kind"]) {
+function fieldsForAction(
+  kind: BottleFormAction["kind"],
+  form: FormState,
+  locations: readonly LocationItem[],
+  wine: WineOption | undefined,
+  retryUnchanged: boolean,
+) {
+  const storage = kind === "add" || kind === "move";
   return {
-    wine: ["add", "correct-wine", "reassign"].includes(kind),
-    storage: ["add", "move"].includes(kind),
+    wineEditable: wine === undefined && ["add", "correct-wine", "reassign"].includes(kind),
+    storage,
+    missingLocation:
+      storage &&
+      !retryUnchanged &&
+      missingBottleLocation(form.siteId, form.storageLocationId, locations),
     bottle: ["add", "edit-bottle"].includes(kind),
     picker: ["add", "reassign"].includes(kind),
     editsStoredFacts: ["correct-wine", "edit-bottle"].includes(kind),
@@ -124,17 +136,22 @@ function fieldsForAction(kind: BottleFormAction["kind"]) {
 }
 
 export function BottleModal(props: BottleModalProps): ReactElement {
-  const { action, sites, onClose, onDismiss } = props;
+  const { action, sites, onClose, onDismiss, isSaving } = props;
   const [recovery] = useState(() =>
     action.kind === "add" && action.scope !== undefined
       ? recoverBottleDraft(action.scope, sites)
       : undefined,
   );
   const [resumed, setResumed] = useState(false);
-  const site = sites.find(({ id }) => id === recovery?.form.siteId);
+  const site = sites.find(({ id, role }) => id === recovery?.form.siteId && role !== "viewer");
+  const promptLostAccess = recovery !== undefined && !resumed && site === undefined;
+  useLayoutEffect(() => {
+    if (promptLostAccess) onDismiss?.();
+  }, [promptLostAccess, onDismiss]);
+  if (promptLostAccess) return <></>;
   if (recovery !== undefined && site !== undefined && !resumed) {
     const dismiss = (open: boolean) => {
-      if (!open) onDismiss?.();
+      if (!open && !isSaving) onDismiss?.();
     };
     return (
       <Dialog
@@ -154,6 +171,7 @@ export function BottleModal(props: BottleModalProps): ReactElement {
         <div className="dialog-actions">
           <Button
             label="Resume draft"
+            isDisabled={isSaving}
             variant="primary"
             onClick={() => {
               setResumed(true);
@@ -161,6 +179,7 @@ export function BottleModal(props: BottleModalProps): ReactElement {
           />
           <Button
             label="Discard draft"
+            isDisabled={isSaving}
             variant="destructive"
             onClick={() => {
               onClose(site.id);
@@ -238,7 +257,6 @@ function useBottleDraft({
       previousSite.current = siteId;
     }
     if (lostAccess) {
-      clearBottleDraft(scope, siteId);
       onDismiss?.();
     } else if (!isBusy) {
       if (hasUnsavedChanges) persistCurrent(draft.form);
@@ -352,8 +370,10 @@ function BottleForm({
     isBusy,
     onDismiss,
   });
-  const fields = fieldsForAction(draftAction.kind);
-  const wineEditable = fields.wine && wine === undefined;
+  const fields = fieldsForAction(draftAction.kind, values, locations, wine, retryUnchanged);
+  const controlsDisabled = isBusy || isDiscardOpen;
+  const saveDisabled = controlsDisabled || lostAccess || fields.missingLocation;
+  const { wineEditable } = fields;
   const wineFacts = {
     wineryName: values.wineryName,
     brandName: values.brandName,
@@ -393,8 +413,16 @@ function BottleForm({
       ...(validateAwardRows ? { awards: awardsResult.values } : {}),
     };
     persistCurrent(current);
+    const submission = bottleFormSubmission(
+      draftAction,
+      current,
+      evidence,
+      wine?.wineVintageId ?? "",
+    );
     const result = await onSubmit(
-      bottleFormSubmission(draftAction, current, evidence, wine?.wineVintageId ?? ""),
+      retryUnchanged && submission.kind === "add" && recovery?.operationId !== undefined
+        ? { ...submission, expectedOperationId: recovery.operationId }
+        : submission,
     );
     if (!result.ok) {
       setSubmitError(result.message);
@@ -403,7 +431,7 @@ function BottleForm({
   }, revealErrors);
 
   async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
-    if (pendingRef.current || isSaving || isDiscardOpen || lostAccess) return;
+    if (pendingRef.current || saveDisabled) return;
     pendingRef.current = true;
     setIsPending(true);
     setSubmitError(null);
@@ -420,9 +448,10 @@ function BottleForm({
   }
 
   function changeOpen(open: boolean): void {
-    if (open || pendingRef.current || isSaving || isDiscardOpen) return;
+    if (open || pendingRef.current || controlsDisabled) return;
     if (hasUnsavedChanges) setIsDiscardOpen(true);
-    else onClose(values.siteId);
+    else if (onDismiss === undefined) onClose(values.siteId);
+    else onDismiss();
   }
 
   if (lostAccess) return <></>;
@@ -452,7 +481,7 @@ function BottleForm({
           ) : null}
           <fieldset
             className="form-stack bottle-form-fields"
-            disabled={isBusy || isDiscardOpen || retryUnchanged}
+            disabled={controlsDisabled || retryUnchanged}
           >
             <ActionExplanation action={draftAction} />
             {fields.storage ? (
@@ -528,7 +557,7 @@ function BottleForm({
           </fieldset>
           <div className="dialog-actions">
             <Button
-              isDisabled={isBusy || isDiscardOpen}
+              isDisabled={saveDisabled}
               isLoading={isBusy}
               label={saveLabel(draftAction.kind, unidentified)}
               type="submit"

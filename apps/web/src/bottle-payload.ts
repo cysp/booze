@@ -30,6 +30,7 @@ type WineEvidence = {
 };
 
 export type BottleAddSubmit = WineEvidence & {
+  readonly expectedOperationId?: string;
   readonly kind: "add";
   readonly form: FormState;
   readonly wineVintageId?: string | undefined;

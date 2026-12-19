@@ -34,6 +34,7 @@ import type {
   SiteItem,
 } from "./inventory-model.ts";
 import { storagePath } from "./inventory-model.ts";
+import { missingBottleLocation } from "./bottle-location.ts";
 import { BottleLocationPicker } from "./BottleLocationPicker.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import { MAX_CAPTURE_FILES, mergeCaptureFiles } from "./capture-files.ts";
@@ -70,6 +71,7 @@ type CaptureAreaProps = {
   readonly onSubmit: (
     form: CaptureFormState,
     files: readonly File[],
+    expectedOperationId?: string,
   ) => Promise<CaptureSubmitResult>;
 };
 
@@ -85,6 +87,7 @@ export type CaptureSubmitResult =
     }
   | {
       readonly kind: "failed";
+      readonly retryUnchanged?: boolean;
       readonly message: string;
     };
 
@@ -119,26 +122,15 @@ export function CaptureArea({
   onSubmit,
 }: CaptureAreaProps): ReactElement {
   const photos = useCapturePhotos(form.siteId);
-  const { files, result: submitResult } = photos;
-  const [isQuantityTouched, setIsQuantityTouched] = useState(false);
-  const quantityValidation = validateBottleQuantity(form.quantity);
-
-  async function submitCapture(): Promise<void> {
-    if (isSaving) return;
-    if (!quantityValidation.ok) {
-      setIsQuantityTouched(true);
-      return;
-    }
-    await photos.submit(async (selected) => onSubmit(form, selected));
-  }
-
+  const destination = (capture: CaptureSummary | CaptureResource) =>
+    storagePath(capture, locations, sites);
   if (photos.restoring) return <p role="status">Checking for unfinished captures…</p>;
   if (linkedCapture)
     return (
       <LinkedCaptureReview
         key={linkedCapture.id}
         link={linkedCapture}
-        locations={locations}
+        destination={destination}
         onShowAll={onShowAll}
         getAuthHeaders={getAuthHeaders}
         writableSiteIds={writableSiteIds}
@@ -173,94 +165,16 @@ export function CaptureArea({
       {writableSiteIds.size === 0 ? (
         <p className="field-hint">You have read-only access to these captures.</p>
       ) : (
-        <form
-          className="capture-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submitCapture();
-          }}
-        >
-          <fieldset className="capture-inputs" disabled={isSaving} inert={isSaving}>
-            <PhotoPicker photos={photos} />
-            <BottleLocationPicker
-              idPrefix="capture-storage"
-              locations={locations}
-              selectedSiteId={form.siteId}
-              selectedStorageLocationId={form.storageLocationId}
-              sites={sites}
-              onChange={(selection) => {
-                setForm({
-                  ...form,
-                  siteId: selection.siteId,
-                  site: selection.site,
-                  storageLocationId: selection.storageLocationId,
-                  location: selection.location,
-                  position: selection.storageLocationId === "" ? "" : form.position,
-                });
-              }}
-            />
-            <div className="field-row capture-facts">
-              <TextInput
-                autoComplete="off"
-                htmlName="capturePosition"
-                isDisabled={form.storageLocationId === ""}
-                label="Position note"
-                placeholder="Row 3, slot 2"
-                value={form.position}
-                onChange={(value: string) => {
-                  setForm({ ...form, position: value });
-                }}
-              />
-              <QuantityInput
-                status={
-                  isQuantityTouched && !quantityValidation.ok
-                    ? { message: quantityValidation.message, type: "error" }
-                    : undefined
-                }
-                value={form.quantity}
-                onBlur={() => {
-                  setIsQuantityTouched(true);
-                }}
-                onChange={(quantity) => {
-                  setForm({ ...form, quantity });
-                }}
-              />
-            </div>
-          </fieldset>
-          <Button
-            isDisabled={files.length === 0}
-            isLoading={isSaving}
-            label="Submit capture"
-            type="submit"
-            variant="primary"
-          />
-          {submitResult === null ||
-          (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
-          onCancelAddition === undefined ? null : (
-            <Button
-              label="Start another capture"
-              isDisabled={isSaving}
-              type="button"
-              onClick={() => {
-                onCancelAddition(form.siteId);
-                photos.clearResult();
-              }}
-            />
-          )}
-          {/* Submission outcomes are already announced by the app's persistent status region. */}
-          {submitResult === null ? null : (
-            <Banner
-              status={
-                submitResult.kind === "submitted"
-                  ? "success"
-                  : submitResult.kind === "failed"
-                    ? "error"
-                    : "warning"
-              }
-              title={submitResult.message}
-            />
-          )}
-        </form>
+        <CaptureForm
+          form={form}
+          photos={photos}
+          sites={sites}
+          locations={locations}
+          setForm={setForm}
+          isSaving={isSaving}
+          onSubmit={onSubmit}
+          onCancelAddition={onCancelAddition}
+        />
       )}
 
       <CaptureDashboard
@@ -274,7 +188,7 @@ export function CaptureArea({
         view={view}
         onViewChange={onViewChange}
         getAuthHeaders={getAuthHeaders}
-        locations={locations}
+        destination={destination}
         writableSiteIds={writableSiteIds}
         onDelete={onDelete}
         onOpenBottle={onOpenBottle}
@@ -283,6 +197,143 @@ export function CaptureArea({
         onRetry={onRetry}
       />
     </section>
+  );
+}
+
+type CaptureDestination = (capture: CaptureSummary | CaptureResource) => string;
+
+function CaptureForm({
+  form,
+  photos,
+  sites,
+  locations,
+  setForm,
+  isSaving,
+  onSubmit,
+  onCancelAddition,
+}: Pick<CaptureAreaProps, "form" | "sites" | "locations" | "setForm" | "isSaving" | "onSubmit"> & {
+  readonly photos: ReturnType<typeof useCapturePhotos>;
+  readonly onCancelAddition: CaptureAreaProps["onCancelAddition"];
+}): ReactElement {
+  const { files, result: submitResult } = photos;
+  const [isQuantityTouched, setIsQuantityTouched] = useState(false);
+  const quantityValidation = validateBottleQuantity(form.quantity);
+  const missingLocation =
+    !photos.retryUnchanged && missingBottleLocation(form.siteId, form.storageLocationId, locations);
+  const locked = isSaving || photos.retryUnchanged;
+
+  async function submitCapture(): Promise<void> {
+    if (isSaving || missingLocation || files.length === 0) return;
+    if (!quantityValidation.ok) {
+      setIsQuantityTouched(true);
+      return;
+    }
+    await photos.submit(async (selected) =>
+      photos.expectedOperationId === undefined
+        ? onSubmit(form, selected)
+        : onSubmit(form, selected, photos.expectedOperationId),
+    );
+  }
+
+  return (
+    <form
+      className="capture-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submitCapture();
+      }}
+    >
+      <fieldset
+        className="capture-inputs"
+        disabled={isSaving || (photos.retryUnchanged && !photos.reselect)}
+      >
+        <PhotoPicker photos={photos} />
+      </fieldset>
+      <fieldset className="capture-inputs" disabled={locked}>
+        <BottleLocationPicker
+          idPrefix="capture-storage"
+          locations={locations}
+          selectedSiteId={form.siteId}
+          selectedStorageLocationId={form.storageLocationId}
+          sites={sites}
+          onChange={(selection) => {
+            setForm({
+              ...form,
+              siteId: selection.siteId,
+              site: selection.site,
+              storageLocationId: selection.storageLocationId,
+              location: selection.location,
+              position: selection.storageLocationId === "" ? "" : form.position,
+            });
+          }}
+        />
+        <div className="field-row capture-facts">
+          <TextInput
+            autoComplete="off"
+            htmlName="capturePosition"
+            isDisabled={form.storageLocationId === ""}
+            label="Position note"
+            placeholder="Row 3, slot 2"
+            value={form.position}
+            onChange={(value: string) => {
+              setForm({ ...form, position: value });
+            }}
+          />
+          <QuantityInput
+            status={
+              isQuantityTouched && !quantityValidation.ok
+                ? { message: quantityValidation.message, type: "error" }
+                : undefined
+            }
+            value={form.quantity}
+            onBlur={() => {
+              setIsQuantityTouched(true);
+            }}
+            onChange={(quantity) => {
+              setForm({ ...form, quantity });
+            }}
+          />
+        </div>
+      </fieldset>
+      {missingLocation ? (
+        <p role="alert">
+          The saved location is unavailable. Refresh locations or choose a destination.
+        </p>
+      ) : null}
+      <Button
+        isDisabled={files.length === 0 || missingLocation}
+        isLoading={isSaving}
+        label="Submit capture"
+        type="submit"
+        variant="primary"
+      />
+      {submitResult === null ||
+      (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
+      onCancelAddition === undefined ? null : (
+        <Button
+          label="Start another capture"
+          isDisabled={isSaving}
+          type="button"
+          onClick={() => {
+            onCancelAddition(form.siteId);
+            photos.clearResult();
+          }}
+        />
+      )}
+      {/* Submission outcomes are already announced by the app's persistent status region. */}
+      {submitResult === null ? null : (
+        <Banner
+          status={
+            submitResult.kind === "submitted"
+              ? "success"
+              : submitResult.kind === "failed"
+                ? "error"
+                : "warning"
+          }
+          title={submitResult.message}
+        />
+      )}
+    </form>
   );
 }
 
@@ -395,7 +446,7 @@ function useCaptureDetail(
 }
 
 function LinkedCaptureReview({
-  locations,
+  destination,
   link,
   onShowAll,
   getAuthHeaders,
@@ -405,8 +456,9 @@ function LinkedCaptureReview({
   onSaveReview,
 }: Pick<
   CaptureAreaProps,
-  "locations" | "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
+  "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
 > & {
+  readonly destination: CaptureDestination;
   readonly link: CaptureLink;
   readonly onShowAll: () => void;
 }): ReactElement {
@@ -459,7 +511,7 @@ function LinkedCaptureReview({
           <AddedBottles capture={capture} onOpenBottle={onOpenBottle} />
           {canReview || dirty ? (
             <CaptureReview
-              locations={locations}
+              destination={destination(capture)}
               capture={capture}
               getAuthHeaders={getAuthHeaders}
               canWrite={writableSiteIds.has(capture.siteId)}
@@ -624,7 +676,7 @@ function CaptureDashboard({
   view,
   onViewChange,
   getAuthHeaders,
-  locations,
+  destination,
   writableSiteIds,
   onDelete,
   onOpenBottle,
@@ -642,7 +694,7 @@ function CaptureDashboard({
   readonly view: "action" | "all";
   readonly onViewChange: ((view: "action" | "all") => void) | undefined;
   readonly getAuthHeaders: AuthHeadersProvider;
-  readonly locations: readonly LocationItem[];
+  readonly destination: CaptureDestination;
   readonly writableSiteIds: ReadonlySet<string>;
   readonly onDelete: (captureId: string) => Promise<boolean>;
   readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
@@ -714,7 +766,7 @@ function CaptureDashboard({
               listed={listed.has(capture.id)}
               opened={opened.has(capture.id)}
               canWrite={writableSiteIds.has(capture.siteId)}
-              locations={locations}
+              destination={destination}
               onOpenBottle={onOpenBottle}
               onImport={onImport}
               onSaveReview={onSaveReview}
@@ -783,7 +835,7 @@ function CaptureDashboard({
 function CaptureCard({
   canWrite,
   capture,
-  locations,
+  destination,
   onOpenBottle,
   onImport,
   onSaveReview,
@@ -796,7 +848,7 @@ function CaptureCard({
 }: {
   readonly canWrite: boolean;
   readonly capture: CaptureSummary;
-  readonly locations: readonly LocationItem[];
+  readonly destination: CaptureDestination;
   readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
@@ -852,7 +904,7 @@ function CaptureCard({
       <div className="card-title">
         <div>
           <h3>{detail === null ? `Capture ${capture.id.slice(0, 8)}` : captureTitle(detail)}</h3>
-          <p>{storagePath(capture, locations)}</p>
+          <p>{destination(capture)}</p>
         </div>
         <Badge label={captureStatus(status).label} variant={captureStatus(status).badge} />
       </div>
@@ -922,7 +974,7 @@ function CaptureCard({
       ) : null}
       {detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
         <CaptureReview
-          locations={locations}
+          destination={destination(detail)}
           capture={detail}
           getAuthHeaders={getAuthHeaders}
           canWrite={canWrite}
