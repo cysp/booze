@@ -1634,8 +1634,8 @@ packages:
     resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
     engines: {node: '>=4'}
 
-  baseline-browser-mapping@2.11.44:
-    resolution: {integrity: sha512-PLpJYAY52EQ4M5wQLvf3P4xUN5YkMKgvSj4blxNwUphH7AqgHzXSscLg1xGVHJp0Q7bWAONvTQ8NjUo3R5ERIw==}
+  baseline-browser-mapping@2.11.45:
+    resolution: {integrity: sha512-jGxu1T0sEMbUclTZUWjvzFS07g157xXDJsNtift5Tj/j1anqGYRDV9YriaNBWImKyzOMvKS4VLP7azfl4D4gWQ==}
     engines: {node: '>=6.0.0'}
     hasBin: true
 
@@ -2007,8 +2007,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  electron-to-chromium@1.5.511:
-    resolution: {integrity: sha512-QNtMvwPwR+V6o22/rK59BeKI7BQSElZysdRb1jZUEYBMZ1B+5dGm2fVU2u0t0tyteFsu9oVTI41/M37GQpAWcA==}
+  electron-to-chromium@1.5.513:
+    resolution: {integrity: sha512-JVZ/CPo464h3W7kSoNzxEa4ddkBcHN+7g7Fb0TggXL/pWBDrAVqs01AH3eYrvUIsRxARl05Y2C42QYVVqFgYvA==}
 
   encodeurl@2.0.3:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
@@ -2141,12 +2141,12 @@ packages:
     resolution: {integrity: sha512-1yD6RmLI1XBfxugvORwlck6f75tYL+iR0jqwsOrOxMZyGYqUuDhJ0l4AXdO1iX/FTs9cBAMEk1gWSEx1kSbylg==}
     engines: {node: '>=6'}
 
-  flow-estree@0.347.0:
-    resolution: {integrity: sha512-SmFkUDQlu6hCpmlsbPMOGQbHjMIuomHA76sAGR4kuLUemmfwRyNX5G3z4TBnFPbUMETuA9lykXzCSYxh5K9kvw==}
+  flow-estree@0.348.0:
+    resolution: {integrity: sha512-LKUP6beqGQheiSjnpbEwjr/OygqeXq050y1uNRFjhNrts0dR/t3LfBRBjkRm7RanDUwJemZkWCphaW+7t0c2EA==}
     engines: {node: '>=18'}
 
-  flow-parser@0.347.0:
-    resolution: {integrity: sha512-ZXWyrUH+6ystlfk8W3huFc7rpkQnXBPAdq2naODqjZ1N3JhS7oPdtG0382QysxI+/++7iRfFGJi0IhZgVLUbGg==}
+  flow-parser@0.348.0:
+    resolution: {integrity: sha512-vJzytWSq6fszUHa5Jsj5c8lgvYFiep5z27jq84WxA9kMyaVYtesivci3IrYV/HAKHgcpp1a3tow0wLNMtHfxQw==}
     engines: {node: '>=0.4.0'}
 
   form-data-encoder@1.7.2:
@@ -2584,8 +2584,8 @@ packages:
       encoding:
         optional: true
 
-  node-releases@2.0.69:
-    resolution: {integrity: sha512-d5F42lBs2joQkGNrIMVwWvM9wfSqvU/a3Lg+1GJMbNhflgOE6riYjwjkfCyNzNpvblWPeLIUn5Z78Rx6mAGXBg==}
+  node-releases@2.0.70:
+    resolution: {integrity: sha512-y/7KPRPlbPTIQqq+nXYiP3FPcnKP/9jGrMDENgjy72T2S6XhtnSjry0wbQhi7h/CR5BuR5Q4gN7zURnq9BEWIA==}
     engines: {node: '>=18'}
 
   nth-check@3.0.1:
@@ -4401,7 +4401,7 @@ snapshots:
 
   axe-core@4.14.1: {}
 
-  baseline-browser-mapping@2.11.44: {}
+  baseline-browser-mapping@2.11.45: {}
 
   bcp-47-match@2.0.3: {}
 
@@ -4433,10 +4433,10 @@ snapshots:
 
   browserslist@4.29.6:
     dependencies:
-      baseline-browser-mapping: 2.11.44
+      baseline-browser-mapping: 2.11.45
       caniuse-lite: 1.0.30001835
-      electron-to-chromium: 1.5.511
-      node-releases: 2.0.69
+      electron-to-chromium: 1.5.513
+      node-releases: 2.0.70
       update-browserslist-db: 1.4.0(browserslist@4.29.6)
 
   buffer-from@1.1.2: {}
@@ -4615,7 +4615,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  electron-to-chromium@1.5.511: {}
+  electron-to-chromium@1.5.513: {}
 
   encodeurl@2.0.3: {}
 
@@ -4783,11 +4783,11 @@ snapshots:
     dependencies:
       locate-path: 3.0.0
 
-  flow-estree@0.347.0: {}
+  flow-estree@0.348.0: {}
 
-  flow-parser@0.347.0:
+  flow-parser@0.348.0:
     dependencies:
-      flow-estree: 0.347.0
+      flow-estree: 0.348.0
 
   form-data-encoder@1.7.2: {}
 
@@ -4960,7 +4960,7 @@ snapshots:
       '@babel/preset-flow': 7.29.17(@babel/core@7.29.7(supports-color@10.2.2))
       '@babel/preset-typescript': 7.29.17(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
       '@babel/register': 7.29.17(@babel/core@7.29.7(supports-color@10.2.2))
-      flow-parser: 0.347.0
+      flow-parser: 0.348.0
       graceful-fs: 4.2.12
       neo-async: 2.6.2
       picocolors: 1.1.1
@@ -5167,7 +5167,7 @@ snapshots:
     dependencies:
       whatwg-url: 5.0.0
 
-  node-releases@2.0.69: {}
+  node-releases@2.0.70: {}
 
   nth-check@3.0.1:
     dependencies:
