@@ -6,13 +6,14 @@ import { createD1Client } from "@chikachow/booze-db";
 import { z } from "zod";
 
 import { asD1, migratedDatabase } from "./d1-support.ts";
-import { listBottleSummaries } from "./mcp/bottles.ts";
+import { listBottleSummaries, listDrinkQueueBottleSummaries } from "./mcp/bottles.ts";
 import { decodePageCursor, pageFromRows, type Page } from "./read-pagination.ts";
 import { listSites } from "./mcp/sites.ts";
 import { listStorageLocations } from "./mcp/storage-locations.ts";
 import { listWineries } from "./mcp/wineries.ts";
 import { listWineVintages } from "./mcp/wines.ts";
 import {
+  listDrinkQueueInputSchema,
   listSitesInputSchema,
   listStorageLocationsInputSchema,
   listWineriesInputSchema,
@@ -115,4 +116,92 @@ await describe("MCP pagination over stored international names", async () => {
       sqlite.close();
     });
   }
+});
+
+await it("pages the drink queue by urgency across ties and keeps legacy storage cursors", async (context) => {
+  const sqlite = migratedDatabase();
+  context.after(() => {
+    sqlite.close();
+  });
+  sqlite.exec(`
+    INSERT INTO users (id, clerk_user_id) VALUES ('reader', 'reader');
+    INSERT INTO sites (id, name) VALUES ('home', 'Home'), ('private', 'Private');
+    INSERT INTO site_memberships (site_id, user_id, role) VALUES ('home', 'reader', 'viewer');
+    INSERT INTO wine_vintages (id, site_id, base_name, display_name, vintage_label, drink_from_year, drink_to_year)
+    VALUES
+      ('open', 'home', 'A', 'A', 'NV', 2029, NULL),
+      ('now', 'home', 'B', 'B', 'NV', 2029, 2032),
+      ('soon', 'home', 'C', 'C', 'NV', NULL, 2031),
+      ('b', 'home', 'D', 'D', 'NV', NULL, 2029),
+      ('a', 'home', 'E', 'E', 'NV', NULL, 2029),
+      ('past', 'home', 'F', 'F', 'NV', NULL, 2028),
+      ('older', 'home', 'G', 'G', 'NV', NULL, 2027),
+      ('waiting', 'home', 'H', 'H', 'NV', 2030, 2031),
+      ('unknown', 'home', 'I', 'I', 'NV', NULL, NULL),
+      ('hidden', 'private', 'J', 'J', 'NV', NULL, 2020);
+    INSERT INTO bottles (id, site_id, wine_vintage_id) SELECT id, site_id, id FROM wine_vintages;
+    INSERT INTO bottles (id, site_id, wine_vintage_id) VALUES ('a2', 'home', 'a');
+    INSERT INTO bottles (id, site_id, wine_vintage_id, status) VALUES ('consumed', 'home', 'older', 'consumed');
+  `);
+  const scope = {
+    database: createD1Client(asD1(sqlite)),
+    userId: "reader",
+    now: new Date("2029-12-31T23:59:59Z"),
+  };
+  const read = async (options: Record<string, unknown>, overrides: Partial<typeof scope> = {}) =>
+    listDrinkQueueBottleSummaries({
+      ...scope,
+      ...overrides,
+      input: listDrinkQueueInputSchema.parse({ limit: 1, ...options }),
+    });
+
+  const first = await read({ order: "urgency" });
+  assert.equal(first.items[0]?.bottleId, "older");
+  const token = first.metadata.nextPageToken;
+  assert.notEqual(token, null);
+  let page = first;
+  const seen: string[] = [];
+  for (let index = 0; index < 10; index += 1) {
+    seen.push(...page.items.map((item) => item.bottleId));
+    if (!page.metadata.hasMore) break;
+    page = await read({ order: "urgency", pageToken: page.metadata.nextPageToken });
+  }
+  assert.deepEqual(seen, ["older", "past", "a", "a2", "b", "soon", "now", "open"]);
+  const nextYear = { now: new Date("2030-01-01T00:00:00Z") };
+  const next = { order: "urgency", pageToken: token };
+  await assert.rejects(read(next, nextYear), /Invalid pageToken/u);
+  await assert.rejects(read(next, { userId: "other" }), /Invalid pageToken/u);
+  await assert.rejects(read({ ...next, drinkStatuses: ["past-window"] }), /Invalid pageToken/u);
+  await assert.rejects(read({ pageToken: token }), /Invalid pageToken/u);
+  const rollover = await read(
+    { order: "urgency", drinkStatuses: ["drink-soon"], limit: 25 },
+    nextYear,
+  );
+  assert.deepEqual(
+    rollover.items.map((item) => [item.bottleId, item.drinkStatus]),
+    [
+      ["soon", "drink-soon"],
+      ["waiting", "drink-soon"],
+      ["now", "drink-soon"],
+    ],
+  );
+
+  const storage = await read({});
+  assert.equal(storage.items[0]?.bottleId, "open");
+  const legacyToken = pageFromRows({
+    items: ["open", "now"],
+    input: { limit: 1, drinkStatuses: ["drink-now", "drink-soon", "past-window"] },
+    cursorForItem: (bottleId) => ({
+      bottleId,
+      site: "home",
+      storageLocationId: "",
+      vintageSort: -1,
+      wine: "a",
+      winery: "",
+    }),
+    toolName: "cellar.list_drink_queue",
+  }).metadata.nextPageToken;
+  assert.equal(storage.metadata.nextPageToken, legacyToken);
+  assert.equal((await read({ pageToken: legacyToken })).items[0]?.bottleId, "now");
+  await assert.rejects(read({ order: "urgency", pageToken: legacyToken }), /Invalid pageToken/u);
 });

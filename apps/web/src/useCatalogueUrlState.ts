@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { captureLinkFromHash, type CaptureLink } from "../shared/capture-link.ts";
 import { drinkStatuses, type DrinkStatus } from "../shared/drink-status.ts";
+import { inventoryPageSchema, wineInventoryPageSchema } from "../shared/inventory-queries.ts";
 import type { Area, InventoryGrouping } from "./inventory-model.ts";
 
 type DrinkStatusFilter = "" | "queue" | DrinkStatus;
@@ -18,7 +19,7 @@ export type CatalogueUrlState = {
   readonly varietalFilter: string;
 };
 
-type CatalogueUrlController = CatalogueUrlState & {
+export type CatalogueUrlController = CatalogueUrlState & {
   readonly openDrinkQueue: () => void;
   readonly setArea: (value: Area) => void;
   readonly setDrinkStatusFilter: (value: string) => void;
@@ -107,7 +108,12 @@ export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
   return next;
 }
 
-export function inventoryQueryPath(state: CatalogueUrlState, query = state.filter): string {
+export type InventoryRead = {
+  readonly path: string;
+  readonly schema: typeof inventoryPageSchema | typeof wineInventoryPageSchema;
+};
+
+export function inventoryRead(state: CatalogueUrlState, query = state.filter): InventoryRead {
   const parameters = new URLSearchParams({ limit: "50", status: state.inventoryStatus });
   if (state.filter !== "" && query !== "") parameters.set("query", query);
   if (state.siteIdFilter !== "") parameters.set("siteId", state.siteIdFilter);
@@ -118,7 +124,9 @@ export function inventoryQueryPath(state: CatalogueUrlState, query = state.filte
     if (state.drinkStatusFilter === "queue") parameters.set("drinkQueue", "true");
     else parameters.set("drinkStatus", state.drinkStatusFilter);
   }
-  return `/api/bottles?${parameters.toString()}`;
+  return state.grouping === "storage" && state.drinkStatusFilter !== "queue"
+    ? { path: `/api/bottles?${parameters}`, schema: inventoryPageSchema }
+    : { path: `/api/wine-inventory?${parameters}`, schema: wineInventoryPageSchema };
 }
 
 export function useCatalogueUrlState(): CatalogueUrlController {
@@ -167,7 +175,10 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       update({ area: value }, "push");
     },
     setDrinkStatusFilter: (value: string): void => {
-      update({ drinkStatusFilter: parseDrinkStatus(value) }, "replace");
+      update(
+        { drinkStatusFilter: parseDrinkStatus(value) },
+        stateRef.current.drinkStatusFilter === "queue" ? "push" : "replace",
+      );
     },
     setFilter: (value: string): void => {
       update({ filter: value }, "replace");

@@ -310,3 +310,51 @@ describe("bounded page reads", () => {
     expect(await outstanding).toBe("superseded");
   });
 });
+
+it.each([
+  { name: "consumed wine", totalCount: 1, id: "other" },
+  { name: "reordered wine", totalCount: 2, id: "first" },
+  { name: "skipped wine", totalCount: 3, id: "other" },
+])(
+  "discards incompatible inventory pages after a $name and retries from the beginning",
+  async ({ totalCount, id }) => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [{ id: "first", value: 1 }],
+          totalCount: id === "other" && totalCount === 3 ? 3 : 2,
+          nextPageToken: "next",
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id, value: 2 }], totalCount, nextPageToken: null }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: "updated", value: 3 }], totalCount: 1, nextPageToken: null }),
+      );
+    vi.stubGlobal("fetch", read);
+    const { result } = renderHook(() =>
+      useReadPage({
+        active: true,
+        getAuthHeaders: auth,
+        path: "/api/wine-inventory",
+        schema,
+        requireStablePages: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(result.current.page?.data[0]?.id).toBe("first");
+    });
+    await act(async () => {
+      await result.current.loadMore();
+    });
+    expect(result.current.page).toBeNull();
+    expect(result.current.error).toContain("changed");
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.page?.data[0]?.id).toBe("updated");
+    expect(read).toHaveBeenLastCalledWith("/api/wine-inventory", { headers: {} });
+  },
+);

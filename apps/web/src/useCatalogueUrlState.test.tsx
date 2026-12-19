@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   catalogueStateFromUrl,
   catalogueUrlWithState,
-  inventoryQueryPath,
+  inventoryRead,
   useCatalogueUrlState,
 } from "./useCatalogueUrlState.ts";
 
@@ -121,9 +121,14 @@ describe("catalogue URL state", () => {
 
   it("builds bounded inventory queries with explicit status and opaque filter values", () => {
     const state = catalogueStateFromUrl(new URL("https://example.test/"));
-    expect(inventoryQueryPath(state)).toBe("/api/bottles?limit=50&status=in_stock");
+    expect(inventoryRead(state).path).toBe("/api/wine-inventory?limit=50&status=in_stock");
+    const racks = { ...state, grouping: "storage" } as const;
+    expect(inventoryRead(racks).path).toBe("/api/bottles?limit=50&status=in_stock");
+    expect(inventoryRead({ ...racks, drinkStatusFilter: "queue" }).path).toBe(
+      "/api/wine-inventory?limit=50&status=in_stock&drinkQueue=true",
+    );
     const query = new URL(
-      inventoryQueryPath(
+      inventoryRead(
         {
           ...state,
           inventoryStatus: "consumed",
@@ -134,7 +139,7 @@ describe("catalogue URL state", () => {
           varietalFilter: "Pinot Noir",
         },
         "settled search",
-      ),
+      ).path,
       "https://example.test",
     );
     expect(Object.fromEntries(query.searchParams)).toEqual({
@@ -145,7 +150,7 @@ describe("catalogue URL state", () => {
       storageLocationId: "rack / leaf (旧名)",
       grapeVariety: "Pinot Noir",
     });
-    expect(inventoryQueryPath({ ...state, drinkStatusFilter: "hold" })).toContain(
+    expect(inventoryRead({ ...state, drinkStatusFilter: "hold" }).path).toContain(
       "drinkStatus=hold",
     );
   });

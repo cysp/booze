@@ -51,3 +51,50 @@ export const inventoryPageSchema = readPageSchema
   })
   .readonly();
 export type InventoryPage = z.infer<typeof inventoryPageSchema>;
+
+export const stockPreviewLimit = 8;
+export const stockPreviewSchema = z
+  .array(
+    bottleSummarySchema
+      .unwrap()
+      .pick({
+        storageLocationId: true,
+        storageLocationName: true,
+        volumeMl: true,
+      })
+      .extend({ bottleCount: z.number().int().positive() })
+      .readonly(),
+  )
+  .max(stockPreviewLimit)
+  .readonly();
+
+export const wineSummarySchema = bottleSummarySchema
+  .unwrap()
+  .omit({
+    id: true,
+    storageLocationId: true,
+    storageLocationName: true,
+    volumeMl: true,
+    bottleNumber: true,
+    createdAt: true,
+    wineBottleCount: true,
+  })
+  .extend({
+    designation: z.string().nullable(),
+    status: z.enum(["in_stock", "consumed"]),
+    drinkStatus: drinkStatusSchema,
+    bottleCount: z.number().int().positive(),
+    singleBottleId: z.string().nullable(),
+    stock: stockPreviewSchema,
+  })
+  .readonly();
+export type WineSummary = z.infer<typeof wineSummarySchema>;
+
+export const wineInventoryPageSchema = inventoryPageSchema
+  .unwrap()
+  .extend({
+    data: z.array(wineSummarySchema).readonly(),
+    bottleCount: z.number().int().nonnegative(),
+  })
+  .readonly();
+export type WineInventoryPage = z.infer<typeof wineInventoryPageSchema>;

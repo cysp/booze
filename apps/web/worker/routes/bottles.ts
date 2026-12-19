@@ -3,7 +3,8 @@ import { Hono, type Context } from "hono";
 import { requireAuthenticatedUser } from "../api/auth.ts";
 import { created, locationHeader, noContent } from "../api/http.ts";
 import { getBottle, getCatalogueSummary, queryInventory } from "../api/inventory.ts";
-import { inventoryQuerySchema } from "../api/read-query-inputs.ts";
+import { queryWineInventory } from "../api/wine-inventory.ts";
+import { inventoryQuerySchema, wineInventoryQuerySchema } from "../api/read-query-inputs.ts";
 import {
   readDetailId,
   readMutation,
@@ -20,8 +21,10 @@ import {
 } from "../catalogue-operations.ts";
 
 export const bottleRoutes = new Hono<{ Bindings: Bindings }>()
-  .on("GET", "/bottles", readInventory)
-  .on("POST", "/bottles/query", readInventory)
+  .on("GET", "/wine-inventory", readInventory("wine"))
+  .on("POST", "/wine-inventory/query", readInventory("wine"))
+  .on("GET", "/bottles", readInventory("bottle"))
+  .on("POST", "/bottles/query", readInventory("bottle"))
   .on("GET", "/bottles/:bottleId", readBottle)
   .on("POST", "/bottles/detail", readBottle)
   .get("/catalogue-summary", async (context) => {
@@ -84,18 +87,29 @@ async function deleteBottleRoute(context: Context<{ Bindings: Bindings }>) {
   return noContent();
 }
 
-async function readInventory(context: Context<{ Bindings: Bindings }>) {
-  const database = createD1Client(context.env.DB);
-  const { userId } = await requireAuthenticatedUser({
-    database,
-    request: context.req.raw,
-    headers: context.req.raw.headers,
-    secretKey: context.env.CLERK_SECRET_KEY,
-  });
-  const input = inventoryQuerySchema.parse(
-    context.req.method === "POST" ? await readRequestJson(context.req.raw) : context.req.query(),
-  );
-  return context.json(await queryInventory({ database, userId, input }));
+function readInventory(kind: "bottle" | "wine") {
+  return async (context: Context<{ Bindings: Bindings }>) => {
+    const database = createD1Client(context.env.DB);
+    const { userId } = await requireAuthenticatedUser({
+      database,
+      request: context.req.raw,
+      headers: context.req.raw.headers,
+      secretKey: context.env.CLERK_SECRET_KEY,
+    });
+    const values =
+      context.req.method === "POST" ? await readRequestJson(context.req.raw) : context.req.query();
+    if (kind === "wine")
+      return context.json(
+        await queryWineInventory({
+          database,
+          userId,
+          input: wineInventoryQuerySchema.parse(values),
+        }),
+      );
+    return context.json(
+      await queryInventory({ database, userId, input: inventoryQuerySchema.parse(values) }),
+    );
+  };
 }
 
 async function readBottle(context: Context<{ Bindings: Bindings }>) {

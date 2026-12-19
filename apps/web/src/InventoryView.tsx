@@ -1,108 +1,60 @@
+// oxlint-disable-next-line import/no-unassigned-import -- Vite loads inventory styles with the workspace.
+import "./InventoryView.css";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { Selector } from "@astryxdesign/core/Selector";
-import { TextInput } from "@astryxdesign/core/TextInput";
 import type { ReactElement } from "react";
-
+import { InventoryFilters, type InventoryControls } from "./InventoryFilters.tsx";
 import {
   bottleTitle,
+  countLabel,
   bottleFacts,
   drinkLabel,
-  drinkWindow,
-  grapeSummary,
+  inventorySummaryItem,
   storageLocationLabel,
-  storagePath,
   siteLabel,
-  wineOrigin,
-  type InventoryGrouping,
   type InventorySummaryItem,
   type LocationItem,
 } from "./inventory-model.ts";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 
-type InventoryAreaProps = {
-  readonly drinkStatusFilter: string;
-  readonly drinkStatusOptions: readonly SelectOption[];
-  readonly filter: string;
-  readonly grouping: InventoryGrouping;
-  readonly inventoryStatus: "in_stock" | "consumed";
-  readonly items: readonly InventorySummaryItem[];
+import type { InventoryPage, WineInventoryPage } from "../shared/inventory-queries.ts";
+import { WineInventory, type WineContext } from "./WineInventory.tsx";
+
+type InventoryAreaProps = Omit<WineContext, "queue"> & {
+  readonly page: InventoryPage | WineInventoryPage | null;
+  readonly controls: InventoryControls;
   readonly isLoading?: boolean;
-  readonly totalCount?: number;
-  readonly hasMore?: boolean;
   readonly isLoadingMore?: boolean;
-  readonly onLoadMore?: () => Promise<unknown>;
+  readonly onLoadMore: () => Promise<unknown>;
   readonly onCreateSite?: (() => void) | undefined;
-  readonly editableSiteIds: ReadonlySet<string>;
-  readonly storageLocationIdFilter: string;
-  readonly siteIdFilter: string;
-  readonly siteOptions: readonly SelectOption[];
-  readonly setSiteIdFilter: (value: string) => void;
-  readonly locationOptions: readonly SelectOption[];
-  readonly locations: readonly LocationItem[];
-  readonly varietalFilter: string;
-  readonly varietalOptions: readonly string[];
-  readonly setDrinkStatusFilter: (value: string) => void;
-  readonly setFilter: (value: string) => void;
-  readonly setGrouping: (value: InventoryGrouping) => void;
-  readonly setInventoryStatus: (value: "in_stock" | "consumed") => void;
-  readonly setStorageLocationIdFilter: (value: string) => void;
-  readonly setVarietalFilter: (value: string) => void;
   readonly onAddBottle: () => void;
-  readonly onOpenBottle: (item: InventorySummaryItem) => void;
-};
-
-type SelectOption = {
-  readonly label: string;
-  readonly value: string;
-};
-
-type WineRow = {
-  readonly bottleCount: number;
-  readonly bottles: readonly InventorySummaryItem[];
-  readonly item: InventorySummaryItem;
 };
 
 export function InventoryArea({
-  drinkStatusFilter,
-  drinkStatusOptions,
-  filter,
-  grouping,
-  inventoryStatus,
-  items,
-  isLoading = false,
-  totalCount = items.length,
-  hasMore = false,
+  controls,
+  page,
+  getAuthHeaders,
+  inventoryPath,
+  sites,
+  onRepeat,
+  isLoading,
   isLoadingMore = false,
-  onLoadMore = async () => {
-    /* No further pages for standalone inventory renderers. */
-  },
+  onLoadMore,
   onCreateSite,
   editableSiteIds,
-  storageLocationIdFilter,
-  siteIdFilter,
-  siteOptions,
-  setSiteIdFilter,
-  locationOptions,
   locations,
-  varietalFilter,
-  varietalOptions,
-  setDrinkStatusFilter,
-  setFilter,
-  setGrouping,
-  setInventoryStatus,
-  setStorageLocationIdFilter,
-  setVarietalFilter,
   onAddBottle,
   onOpenBottle,
 }: InventoryAreaProps): ReactElement {
+  const { drinkStatusFilter, inventoryStatus } = controls;
+  const queue = drinkStatusFilter === "queue";
+  const winePage = page && "bottleCount" in page ? page : null;
+  const visible = page?.data.length ?? 0;
   return (
-    <section className="workspace" aria-labelledby="inventory-title">
+    <section className="workspace inventory-workspace" aria-labelledby="inventory-title">
       <div className="workspace-header">
         <div>
-          <p>Inventory</p>
           <h2 id="inventory-title">
             {drinkStatusFilter === "queue" ? "Drink queue" : "Browse bottles"}
           </h2>
@@ -117,175 +69,99 @@ export function InventoryArea({
         )}
       </div>
 
-      <div className="inventory-controls">
-        <SegmentedControl
-          label="Inventory status"
-          value={inventoryStatus}
-          onChange={(value: string) => {
-            if (value === "in_stock" || value === "consumed") {
-              setInventoryStatus(value);
-            }
-          }}
-        >
-          <SegmentedControlItem label="In stock" value="in_stock" />
-          <SegmentedControlItem label="Consumed" value="consumed" />
-        </SegmentedControl>
-        <SegmentedControl
-          label="Inventory grouping"
-          value={grouping}
-          onChange={(value: string) => {
-            if (value === "winery" || value === "storage") {
-              setGrouping(value);
-            }
-          }}
-        >
-          <SegmentedControlItem label="Winery" value="winery" />
-          <SegmentedControlItem label="Storage" value="storage" />
-        </SegmentedControl>
-      </div>
-
-      <TextInput
-        autoComplete="off"
-        hasClear
-        htmlName="inventorySearch"
-        label="Search bottles"
-        placeholder="Site, location, wine, or grape"
-        startIcon="search"
-        value={filter}
-        onChange={setFilter}
+      <InventoryFilters
+        controls={controls}
+        sites={sites}
+        locations={locations}
+        facets={page?.facets}
       />
-
-      <div className="filter-row" aria-label="Inventory filters">
-        <Selector
-          hasClear
-          htmlName="varietalFilter"
-          label="Varietal"
-          options={varietalOptions.map((varietal) => ({ label: varietal, value: varietal }))}
-          placeholder="All varietals"
-          value={varietalFilter}
-          onChange={(value: string | null) => {
-            setVarietalFilter(value ?? "");
-          }}
-        />
-        <Selector
-          hasClear
-          htmlName="siteIdFilter"
-          label="Site"
-          options={[...siteOptions]}
-          placeholder="All sites"
-          value={siteIdFilter}
-          onChange={(value: string | null) => {
-            setSiteIdFilter(value ?? "");
-          }}
-        />
-        <Selector
-          hasClear
-          htmlName="storageLocationIdFilter"
-          label="Location"
-          options={[...locationOptions]}
-          placeholder="All locations"
-          value={storageLocationIdFilter}
-          onChange={(value: string | null) => {
-            setStorageLocationIdFilter(value ?? "");
-          }}
-        />
-        {inventoryStatus === "in_stock" ? (
-          <Selector
-            hasClear
-            htmlName="drinkStatusFilter"
-            label="Drink status"
-            options={[{ label: "Drink queue", value: "queue" }, ...drinkStatusOptions]}
-            placeholder="All statuses"
-            value={drinkStatusFilter}
-            onChange={(value: string | null) => {
-              setDrinkStatusFilter(value ?? "");
-            }}
-          />
-        ) : null}
-      </div>
-
-      {isLoading ? (
+      {winePage && winePage.totalCount > 1 ? (
+        <p className="result-count">
+          {countLabel(winePage.bottleCount, "bottle")} across{" "}
+          {countLabel(winePage.totalCount, "wine")}
+        </p>
+      ) : null}
+      {isLoading === true ? (
         <p role="status">Loading bottles…</p>
-      ) : items.length === 0 ? (
-        <EmptyState
-          actions={
-            onCreateSite === undefined ? undefined : (
-              <Button label="Create your first site" variant="primary" onClick={onCreateSite} />
-            )
-          }
-          description={
-            onCreateSite === undefined
-              ? inventoryStatus === "consumed"
-                ? "Bottles marked consumed appear here. Clear the active filters to see more."
-                : "Catalogue bottles with drink windows and locations, or clear the active filters."
-              : "Create a site such as Home to start cataloguing your bottles. Storage locations are optional."
-          }
-          title={
-            onCreateSite === undefined
-              ? inventoryStatus === "consumed"
-                ? "No matching consumed bottles"
-                : "No matching bottles"
-              : "Start your cellar"
-          }
+      ) : page === null ? null : page.data.length === 0 ? (
+        <EmptyInventory inventoryStatus={inventoryStatus} onCreateSite={onCreateSite} />
+      ) : "bottleCount" in page ? (
+        <WineInventory
+          wines={page.data}
+          context={{
+            editableSiteIds,
+            getAuthHeaders,
+            inventoryPath,
+            locations,
+            sites,
+            onOpenBottle,
+            onRepeat,
+            queue,
+          }}
         />
-      ) : grouping === "winery" ? (
-        <WineryInventory items={items} locations={locations} onOpenBottle={onOpenBottle} />
       ) : (
-        <StorageInventory items={items} locations={locations} onOpenBottle={onOpenBottle} />
+        <StorageInventory
+          items={page.data.map(inventorySummaryItem)}
+          locations={locations}
+          onOpenBottle={onOpenBottle}
+        />
       )}
-      <ReadPageStatus
-        getRevealFocusTarget={(firstRevealedIndex) => {
-          const item = items[firstRevealedIndex];
-          return item === undefined ? null : inventoryCardForBottle(item.id);
-        }}
-        itemLabel="bottles"
-        totalCount={totalCount}
-        visibleCount={items.length}
-        hasMore={hasMore}
-        isLoading={isLoadingMore}
-        onLoadMore={onLoadMore}
-      />
+      {page && (page.nextPageToken !== null || visible > 1) ? (
+        <ReadPageStatus
+          key={inventoryPath}
+          getRevealFocusTarget={(index) => {
+            const item = page?.data[index];
+            if (item === undefined) return null;
+            return (
+              [...document.querySelectorAll<HTMLElement>(".inventory-workspace article")].find(
+                (element) =>
+                  "id" in item
+                    ? element.dataset["inventoryBottleIds"] === item.id
+                    : element.dataset["wineId"] === item.wineVintageId,
+              ) ?? null
+            );
+          }}
+          itemLabel={winePage === null ? "bottles" : "wines"}
+          totalCount={page.totalCount}
+          visibleCount={visible}
+          hasMore={page.nextPageToken !== null}
+          isLoading={isLoadingMore}
+          onLoadMore={onLoadMore}
+        />
+      ) : null}
     </section>
   );
 }
 
-function WineryInventory({
-  items,
-  locations,
-  onOpenBottle,
+function EmptyInventory({
+  onCreateSite,
+  inventoryStatus,
 }: {
-  readonly items: readonly InventorySummaryItem[];
-  readonly locations: readonly LocationItem[];
-  readonly onOpenBottle: (item: InventorySummaryItem) => void;
+  readonly onCreateSite: InventoryAreaProps["onCreateSite"];
+  readonly inventoryStatus: InventoryControls["inventoryStatus"];
 }): ReactElement {
-  const groups = groupBy(
-    items,
-    (item) =>
-      JSON.stringify(["winery", item.wineryId, item.wineryId === null ? item.siteId : null]),
-    (item) => item.wineryName || "Unknown winery",
-    (item) => item.wineryId ?? item.siteId,
-  );
   return (
-    <div className="inventory-groups">
-      {groups.map((group) => (
-        <section className="inventory-group" key={group.key}>
-          <div className="group-heading">
-            <h3>{group.label}</h3>
-            <span>{wineGroupSummary(group.items)}</span>
-          </div>
-          <div className="inventory-list">
-            {wineRows(group.items).map((row) => (
-              <WineCard
-                key={row.item.wineVintageId}
-                locations={locations}
-                row={row}
-                onOpenBottle={onOpenBottle}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
-    </div>
+    <EmptyState
+      actions={
+        onCreateSite === undefined ? undefined : (
+          <Button label="Create your first site" variant="primary" onClick={onCreateSite} />
+        )
+      }
+      description={
+        onCreateSite === undefined
+          ? inventoryStatus === "consumed"
+            ? "Bottles marked consumed appear here. Clear the active filters to see more."
+            : "Catalogue bottles with drink windows and locations, or clear the active filters."
+          : "Create a site such as Home to start cataloguing your bottles. Storage locations are optional."
+      }
+      title={
+        onCreateSite === undefined
+          ? inventoryStatus === "consumed"
+            ? "No matching consumed bottles"
+            : "No matching bottles"
+          : "Start your cellar"
+      }
+    />
   );
 }
 
@@ -328,13 +204,37 @@ function StorageInventory({
                 <span>{wineGroupSummary(locationGroup.items)}</span>
               </div>
               <div className="inventory-list">
-                {wineRows(locationGroup.items).map((row) => (
-                  <WineCard
-                    key={row.item.wineVintageId}
-                    locations={locations}
-                    row={row}
-                    onOpenBottle={onOpenBottle}
-                  />
+                {locationGroup.items.map((item) => (
+                  <article
+                    className="bottle-card"
+                    key={item.id}
+                    data-inventory-bottle-ids={item.id}
+                    tabIndex={-1}
+                  >
+                    <div className="wine-heading">
+                      <h5>{bottleTitle(item)}</h5>
+                      <Badge
+                        label={
+                          item.status === "consumed" ? "Consumed" : drinkLabel(item.drinkStatus)
+                        }
+                        variant="neutral"
+                      />
+                    </div>
+                    <p className="bottle-row-meta">
+                      {[item.wineryName, item.positionHint, item.bottleNumber, bottleFacts(item)]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    <div className="card-actions">
+                      <Button
+                        label="View details"
+                        variant="secondary"
+                        onClick={() => {
+                          onOpenBottle(item);
+                        }}
+                      />
+                    </div>
+                  </article>
                 ))}
               </div>
             </section>
@@ -380,184 +280,6 @@ function groupBy(
     .toSorted((left, right) => left.label.localeCompare(right.label));
 }
 
-function wineRows(items: readonly InventorySummaryItem[]): readonly WineRow[] {
-  const groups = new Map<string, InventorySummaryItem[]>();
-  for (const item of items) {
-    const group = groups.get(item.wineVintageId);
-    if (group === undefined) {
-      groups.set(item.wineVintageId, [item]);
-    } else {
-      group.push(item);
-    }
-  }
-  const rows: WineRow[] = [];
-  for (const bottles of groups.values()) {
-    const item = bottles[0];
-    if (item === undefined) {
-      continue;
-    }
-    rows.push({
-      bottleCount: bottles.length,
-      bottles,
-      item,
-    });
-  }
-  return rows.toSorted((left, right) =>
-    bottleTitle(left.item).localeCompare(bottleTitle(right.item)),
-  );
-}
-
 function wineGroupSummary(items: readonly InventorySummaryItem[]): string {
   return `${countLabel(items.length, "bottle")} shown`;
-}
-
-function countLabel(count: number, singular: string): string {
-  return count === 1 ? `${count} ${singular}` : `${count} ${singular}s`;
-}
-
-function WineCard({
-  locations,
-  row,
-  onOpenBottle,
-}: {
-  readonly locations: readonly LocationItem[];
-  readonly row: WineRow;
-  readonly onOpenBottle: (item: InventorySummaryItem) => void;
-}): ReactElement {
-  const item = row.item;
-  const descriptionCounts = new Map<string, number>();
-  const choices = row.bottles.map((bottle) => {
-    const path = storagePath(bottle, locations);
-    const facts = bottleFacts(bottle);
-    const description = JSON.stringify([path, facts, bottle.bottleNumber]);
-    descriptionCounts.set(description, (descriptionCounts.get(description) ?? 0) + 1);
-    return { bottle, path, facts, description };
-  });
-  const subtitle = wineSubtitle(
-    item,
-    choices.map((choice) => choice.path),
-  );
-  return (
-    <article
-      className={
-        item.status === "consumed" ? "bottle-card" : `bottle-card drink-${item.drinkStatus}`
-      }
-      data-inventory-bottle-ids={row.bottles.map((bottle) => bottle.id).join("\n")}
-      tabIndex={-1}
-    >
-      <div className="bottle-row-main">
-        <div className="bottle-row-title">
-          <h3>{bottleTitle(item)}</h3>
-          <p>{subtitle}</p>
-        </div>
-        {item.status === "consumed" ? (
-          <Badge label="Consumed" variant="neutral" />
-        ) : (
-          <Badge
-            label={drinkLabel(item.drinkStatus)}
-            variant={drinkStatusBadge(item.drinkStatus)}
-          />
-        )}
-        {row.bottleCount === 1 ? null : (
-          <span className="bottle-count">{row.bottleCount} bottles shown</span>
-        )}
-      </div>
-      <p className="bottle-row-meta">
-        {[
-          grapeSummary(item),
-          wineOrigin(item),
-          bottleFacts(item),
-          item.status === "consumed" ? "" : `Drink ${drinkWindow(item)}`,
-        ]
-          .filter((value) => value !== "")
-          .join(" - ")}
-      </p>
-      {row.bottleCount > 1 ? (
-        <details className="bottle-options">
-          <summary>Choose a bottle to view details</summary>
-          <ul>
-            {choices.map(({ bottle, path, facts, description }, index) => (
-              <li key={bottle.id}>
-                <div>
-                  <p>{`Bottle ${index + 1} · ${path}`}</p>
-                  <p className="field-hint">
-                    {[
-                      facts,
-                      bottle.bottleNumber,
-                      descriptionCounts.get(description) === 1 ? null : `Bottle ID: ${bottle.id}`,
-                    ]
-                      .filter((value) => value !== null && value !== "")
-                      .join(" · ")}
-                  </p>
-                </div>
-                <Button
-                  label={`View details for bottle ${index + 1}`}
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    onOpenBottle(bottle);
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-      <div className="card-actions">
-        {row.bottleCount === 1 ? (
-          <Button
-            label="View details"
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              onOpenBottle(item);
-            }}
-          />
-        ) : null}
-      </div>
-    </article>
-  );
-}
-
-function inventoryCardForBottle(bottleId: string): HTMLElement | null {
-  return (
-    [...document.querySelectorAll<HTMLElement>("[data-inventory-bottle-ids]")].find(
-      (element) => element.dataset["inventoryBottleIds"]?.split("\n").includes(bottleId) === true,
-    ) ?? null
-  );
-}
-
-function drinkStatusBadge(
-  status: InventorySummaryItem["drinkStatus"],
-): "neutral" | "info" | "warning" | "error" {
-  if (status === "past-window") {
-    return "error";
-  }
-  if (status === "drink-now" || status === "drink-soon") {
-    return "warning";
-  }
-  return status === "unknown" ? "neutral" : "info";
-}
-
-function wineSubtitle(item: InventorySummaryItem, paths: readonly string[]): string {
-  const storagePaths = uniqueSorted(paths);
-  const storageSummary = storagePaths.slice(0, 3).join(" / ");
-  const storageLabel =
-    storagePaths.length > 3
-      ? `${storageSummary} / +${storagePaths.length - 3} more`
-      : storageSummary;
-  return [wineBrandLabel(item), storageLabel].filter((value) => value !== "").join(" - ");
-}
-
-function wineBrandLabel(item: InventorySummaryItem): string {
-  const brandName = item.brandName?.trim();
-  return brandName === undefined || brandName === "" || brandName === item.wineryName
-    ? item.wineryName
-    : `${item.wineryName} / ${brandName}`;
-}
-
-function uniqueSorted(values: readonly string[]): readonly string[] {
-  return [...new Set(values.filter((value) => value !== ""))].toSorted((left, right) =>
-    left.localeCompare(right),
-  );
 }

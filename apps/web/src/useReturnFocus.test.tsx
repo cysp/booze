@@ -47,3 +47,17 @@ describe("useReturnFocus", () => {
     fallback.remove();
   });
 });
+
+it("falls back to the wine card when refreshing stock removes a later-page choice", () => {
+  const wine = document.createElement("article");
+  wine.tabIndex = -1;
+  wine.dataset["returnFocus"] = "";
+  const trigger = document.createElement("button");
+  wine.insertAdjacentElement("beforeend", trigger);
+  document.body.insertAdjacentElement("beforeend", wine);
+  const { rerender } = render(<Harness isOpen trigger={trigger} />);
+  trigger.remove();
+  rerender(<Harness isOpen={false} trigger={trigger} />);
+  expect(wine).toHaveFocus();
+  wine.remove();
+});

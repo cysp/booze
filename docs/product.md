@@ -131,9 +131,15 @@ Resource representations keep stored IDs, numeric values, and array elements int
 
 ## Catalogue Reads
 
-Inventory, wine choices, and captures use server pages with a default limit of 50 and a maximum of 100. Cursors use immutable creation time and stored ID, remain tied to the caller and filters, and are opaque to clients. Inventory pages return summaries, full matching counts, and facets; bottle and wine details load by authorized ID. Wine choices include records with no bottles. Sites and storage locations remain shared lightweight directories.
+Inventory, wine choices, and captures use server pages with a default limit of 50 and a maximum of 100. Bottle, wine-choice and capture cursors use immutable creation time and stored ID. HTTP cursors remain tied to the caller and filters and are opaque to clients. Inventory pages return summaries, full matching counts, and facets; bottle and wine details load by authorized ID. Wine choices include records with no bottles. Sites and storage locations remain shared lightweight directories.
 
-The browser requests the active area's pages and loads more only on demand. Group counts describe bottles shown, not an assumed complete group. Free-text search runs over stored wine, bottle, location, review, and award facts, including fields omitted from summaries. Search treats `%`, `_`, and quotes literally; SQLite folds ASCII case, while other Unicode text requires matching case.
+The browser requests the active area's pages and loads more only on demand. On phones, the stock state and grouping remain visible when the filter controls are closed. Active filters can be removed individually. Storage groups count the physical bottles shown so far.
+
+`GET /api/wine-inventory` pages distinct wine vintages with matching stock by producer, title and stored identity, or by urgency in the drink queue. Each page reports matching wine and bottle totals. Each wine reports its complete matching count and up to eight location and size combinations, largest counts first. Additional bottles remain available in the separately paged chooser via `GET /api/bottles` with the same filters and `wineVintageId`. A single match opens directly. Add more uses the selected wine, size and location, with explicit choice for mixed stock. Position notes and individual bottle identifiers stay with the originals.
+
+Counts and summaries reflect the same database read within a page. Later pages reflect live stock. Another person's edits can change sort order or membership between reads. The browser requests a refresh on changed totals, repeated identities or an incomplete final page. A change that leaves counts and ordering consistent can remain unseen until refresh. Wine inventory cursors also bind the UTC year. The two inventory endpoints accept equivalent JSON queries at their `/query` paths for long IDs and tokens.
+
+Free-text search runs over stored wine, bottle, location, review, and award facts, including fields omitted from summaries. Search treats `%`, `_`, and quotes literally; SQLite folds ASCII case, while other Unicode text requires matching case.
 
 The inventory has In stock and Consumed views. The URL retains the chosen view and its search, site, location, grape, and grouping choices across navigation. Drinking-window filters apply to in-stock bottles. Consumed history records current consumed status; the data model does not supply a consumption date. Restoring a bottle returns that same stored ID to inventory, retaining its location if it still exists.
 
@@ -177,7 +183,7 @@ The app must calculate:
 4. `drink-soon` when within two years of `drink_to_year`;
 5. `drink-now` otherwise, when inside or past the start of the window.
 
-The drink queue count in the cellar summary opens the full inventory of accessible, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue.
+The drink queue count in the cellar summary opens the full inventory of accessible, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue. The browser shows past-window wines first, then drink-soon and drink-now. Each group sorts by earliest end year, open-ended last, then wine ID. Missing windows have a separate review path. The MCP tool `cellar.list_drink_queue` preserves storage order by default. Pass `order: "urgency"` for the same priority order with bottle ID breaking ties within each wine.
 
 ## Image and Enrichment Requirements
 
@@ -255,7 +261,7 @@ The system should:
 4. make future CSV export/import possible;
 5. treat AI indexes and OCR output as rebuildable derived data.
 
-Current capabilities and remaining work are maintained in [implementation status](status.md). Detailed capture boundaries are documented in the [workflow rationale](bottle-capture-workflow-rationale.md).
+See [implementation status](status.md) for current capabilities and the [delivery backlog](backlog.md) for proposed priorities. Detailed capture boundaries are documented in the [workflow rationale](bottle-capture-workflow-rationale.md).
 
 ## Success Criteria
 

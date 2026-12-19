@@ -27,8 +27,7 @@
   .dialog-actions,
   .inventory-pagination,
   .group-heading,
-  .nested-heading,
-  .bottle-row-main {
+  .nested-heading {
     display: flex;
     align-items: center;
     gap: var(--spacing-3);
@@ -74,6 +73,10 @@
     margin: 0;
   }
 
+  .hero-band button {
+    min-height: 44px;
+    min-width: 44px;
+  }
   .hero-band dl > div {
     display: grid;
     gap: var(--spacing-1);
@@ -83,6 +86,7 @@
   }
 
   .hero-band dt {
+    align-self: end;
     color: var(--color-text-secondary);
     font-family: var(--font-family-body);
     font-size: var(--text-supporting-size);
@@ -91,6 +95,9 @@
   }
 
   .hero-band dd {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
     margin: 0;
     font-family: var(--font-family-heading);
     font-size: var(--text-heading-2-size);
@@ -133,15 +140,10 @@
     justify-content: flex-end;
   }
 
-  .filter-row,
   .field-row {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--spacing-4);
-  }
-
-  .filter-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .inventory-group {
@@ -158,7 +160,6 @@
   .nested-heading span,
   .field-hint,
   .bottle-row-meta,
-  .bottle-row-title p,
   .capture-list-header p {
     margin: 0;
     color: var(--color-text-secondary);
@@ -201,32 +202,6 @@
   .bottle-card:last-child,
   .location-card:last-child {
     border-bottom: 0;
-  }
-
-  .bottle-row-main {
-    align-items: flex-start;
-  }
-
-  .bottle-row-title {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .bottle-row-title h3 {
-    margin: 0 0 var(--spacing-1);
-    font-family: var(--font-family-heading);
-    font-size: var(--text-heading-4-size);
-    font-weight: var(--text-heading-4-weight);
-    line-height: var(--text-heading-4-leading);
-  }
-
-  .bottle-count {
-    color: var(--color-text-secondary);
-    font-family: var(--font-family-body);
-    font-size: var(--text-supporting-size);
-    font-weight: var(--text-supporting-weight);
-    line-height: var(--text-supporting-leading);
-    white-space: nowrap;
   }
 
   .card-actions {
@@ -459,7 +434,6 @@
       padding: var(--spacing-3);
     }
 
-    .filter-row,
     .field-row,
     .capture-card dl,
     .location-card dl {
@@ -470,7 +444,6 @@
     .section-heading,
     .capture-list-header,
     .inventory-pagination,
-    .bottle-row-main,
     .capture-file-control {
       align-items: stretch;
       flex-direction: column;
@@ -595,5 +568,28 @@
   .bottle-details-facts > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.125rem;
+  }
+}
+
+@layer product {
+  @media (min-width: 350px) and (max-width: 760px) {
+    .bottle-form-fields:has(.selected-wine) .field-row.bottle-quantity {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 760px) {
+    .form-stack:has(.selected-wine),
+    .bottle-form-fields:has(.selected-wine) .form-section {
+      gap: var(--spacing-2);
+    }
+
+    .bottle-form-fields:has(.selected-wine) .form-section {
+      padding-block-start: var(--spacing-2);
+    }
+
+    .selected-wine h3 {
+      margin: 0;
+    }
   }
 }

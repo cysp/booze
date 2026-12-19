@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bottles, captures, locations, sites } from "../e2e/catalogue-fixtures.ts";
 import { inventoryItemFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
+import { inventoryPageSchema } from "../shared/inventory-queries.ts";
 import { useCatalogue } from "./useCatalogue.ts";
 import {
   useBottleController,
@@ -10,12 +11,12 @@ import {
   useLocationController,
 } from "./useCatalogueControllers.ts";
 import { initialCaptureFormState, initialFormState } from "./inventory-model.ts";
-import { catalogueStateFromUrl, inventoryQueryPath } from "./useCatalogueUrlState.ts";
+import { catalogueStateFromUrl, inventoryRead } from "./useCatalogueUrlState.ts";
 
 const auth = async (): Promise<Record<string, string>> => ({});
 const inventoryOptions = {
   area: "inventory",
-  inventoryPath: "/api/bottles?limit=50",
+  inventoryRead: { path: "/api/bottles?limit=50", schema: inventoryPageSchema },
   captureView: "action",
 } as const;
 const captureOptions = { ...inventoryOptions, area: "captures" } as const;
@@ -67,7 +68,7 @@ describe("page-scoped catalogue ownership", () => {
     const requests: URL[] = [];
     const historyState = catalogueStateFromUrl(
       new URL(
-        "https://example.test/?status=consumed&q=Shiraz&siteId=site%2Fone&storageLocationId=rack%3Ftwo&varietal=Shiraz",
+        "https://example.test/?grouping=storage&status=consumed&q=Shiraz&siteId=site%2Fone&storageLocationId=rack%3Ftwo&varietal=Shiraz",
       ),
     );
     vi.stubGlobal(
@@ -87,7 +88,7 @@ describe("page-scoped catalogue ownership", () => {
                 status: "consumed",
               },
             ],
-            totalCount: 81,
+            totalCount: 2,
             nextPageToken: url.searchParams.has("pageToken") ? null : "history-next",
             facets: { grapeVarieties: ["Shiraz"], drinkStatuses: ["drink-now"] },
           });
@@ -95,24 +96,33 @@ describe("page-scoped catalogue ownership", () => {
       }),
     );
     const { result, rerender } = renderHook(
-      ({ path }) => useCatalogue(auth, { ...inventoryOptions, inventoryPath: path }),
+      ({ path }) =>
+        useCatalogue(auth, {
+          ...inventoryOptions,
+          inventoryRead: { path: path, schema: inventoryPageSchema },
+        }),
       { initialProps: { path: "/api/bottles?limit=50&status=in_stock" } },
     );
     await waitFor(() => {
-      expect(result.current.items).toHaveLength(1);
+      expect(result.current.inventory.page?.data).toHaveLength(1);
     });
     requests.length = 0;
-    rerender({ path: inventoryQueryPath(historyState) });
+    rerender({ path: inventoryRead(historyState).path });
     await waitFor(() => {
-      expect(result.current.items.map((item) => item.id)).toEqual(["history-first"]);
+      expect(
+        result.current.inventory.page?.data.map((item) =>
+          "id" in item ? item.id : item.wineVintageId,
+        ),
+      ).toEqual(["history-first"]);
     });
-    expect(result.current.inventory.page?.totalCount).toBe(81);
+    expect(result.current.inventory.page?.totalCount).toBe(2);
     expect(result.current.summary.inStockBottleCount).toBe(101);
     await act(async () => result.current.inventory.loadMore());
-    expect(result.current.items.map((item) => item.id)).toEqual([
-      "history-first",
-      "history-second",
-    ]);
+    expect(
+      result.current.inventory.page?.data.map((item) =>
+        "id" in item ? item.id : item.wineVintageId,
+      ),
+    ).toEqual(["history-first", "history-second"]);
     expect(requests).toHaveLength(2);
     expect(Object.fromEntries(requests[1]?.searchParams ?? [])).toEqual({
       limit: "50",
@@ -155,11 +165,14 @@ describe("page-scoped catalogue ownership", () => {
     const { result } = renderHook(() =>
       useCatalogue(auth, {
         ...inventoryOptions,
-        inventoryPath: "/api/bottles?limit=50&status=consumed&siteId=site-owner",
+        inventoryRead: {
+          path: "/api/bottles?limit=50&status=consumed&siteId=site-owner",
+          schema: inventoryPageSchema,
+        },
       }),
     );
     await waitFor(() => {
-      expect(result.current.items).toHaveLength(2);
+      expect(result.current.inventory.page?.data).toHaveLength(2);
     });
     requests.length = 0;
     restored = true;
@@ -168,7 +181,11 @@ describe("page-scoped catalogue ownership", () => {
         .beginOperation()
         .completeMutation({ refresh: "catalogue", successMessage: "Bottle restored." }),
     );
-    expect(result.current.items.map((item) => item.id)).toEqual(["still-consumed"]);
+    expect(
+      result.current.inventory.page?.data.map((item) =>
+        "id" in item ? item.id : item.wineVintageId,
+      ),
+    ).toEqual(["still-consumed"]);
     expect(result.current.inventory.page?.totalCount).toBe(1);
     expect(result.current.summary.inStockBottleCount).toBe(102);
     expect(result.current.status).toBe("Bottle restored.");
@@ -189,8 +206,8 @@ describe("page-scoped catalogue ownership", () => {
     expect(fetch.mock.calls.map(([input]) => pathOf(input)).toSorted()).toEqual(
       ["/api/bottles", "/api/catalogue-summary", "/api/sites", "/api/storage-locations"].toSorted(),
     );
-    expect(result.current.items).toHaveLength(1);
-    expect(result.current.items[0]).not.toHaveProperty("bottleNotes");
+    expect(result.current.inventory.page?.data).toHaveLength(1);
+    expect(result.current.inventory.page?.data[0]).not.toHaveProperty("bottleNotes");
     expect(result.current.summary.inStockBottleCount).toBe(101);
     expect(result.current.inventory.page?.facets.grapeVarieties).toEqual(["Shiraz", "Riesling"]);
     expect(result.current.captures).toEqual([]);
@@ -238,7 +255,7 @@ describe("page-scoped catalogue ownership", () => {
           useCatalogue(auth, {
             ...captureOptions,
             area: view,
-            inventoryPath: "/api/bottles?query=now",
+            inventoryRead: { path: "/api/bottles?query=now", schema: inventoryPageSchema },
           }),
         { initialProps: { view: "captures" } },
       );
@@ -251,7 +268,7 @@ describe("page-scoped catalogue ownership", () => {
       });
       rerender({ view: "inventory" });
       await waitFor(() => {
-        expect(result.current.items).toHaveLength(1);
+        expect(result.current.inventory.page?.data).toHaveLength(1);
       });
       act(() => {
         result.current.beginOperation().setStatus("A newer operation");
@@ -300,7 +317,7 @@ describe("page-scoped catalogue ownership", () => {
         return { controller, status: catalogue.status };
       });
       await waitFor(() => {
-        expect(result.current.status).toBe("Cellar data loaded.");
+        expect(result.current.status).toBe("");
       });
       let retry = Promise.resolve(false);
       await act(async () => {
@@ -693,7 +710,11 @@ describe("page-scoped catalogue ownership", () => {
       }),
     );
     const { result, rerender } = renderHook(
-      ({ path }) => useCatalogue(auth, { ...inventoryOptions, inventoryPath: path }),
+      ({ path }) =>
+        useCatalogue(auth, {
+          ...inventoryOptions,
+          inventoryRead: { path: path, schema: inventoryPageSchema },
+        }),
       { initialProps: { path: "/api/bottles?limit=50" } },
     );
     await act(async () => {
@@ -731,7 +752,11 @@ describe("page-scoped catalogue ownership", () => {
       }),
     );
     const { result, rerender } = renderHook(
-      ({ path }) => useCatalogue(auth, { ...inventoryOptions, inventoryPath: path }),
+      ({ path }) =>
+        useCatalogue(auth, {
+          ...inventoryOptions,
+          inventoryRead: { path: path, schema: inventoryPageSchema },
+        }),
       { initialProps: { path: "/api/bottles?query=old" } },
     );
     await act(async () => {
@@ -860,3 +885,61 @@ it.each(["add", "edit", "delete", "capture"] as const)(
     });
   },
 );
+
+it("rejects stock split across reads after reassignment and refreshes the cellar summary on retry", async () => {
+  const seed = bottles[0];
+  const stock = (wineVintageId: string, bottleCount: number) => ({
+    ...seed,
+    wineVintageId,
+    bottleCount,
+    singleBottleId: null,
+    drinkStatus: "drink-now",
+    stock: [{ ...seed, bottleCount }],
+  });
+  const path = "/api/wine-inventory?";
+  let changed = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.startsWith(path)) {
+        const more = url.includes("pageToken");
+        return response({
+          data: [stock(more ? "second" : "first", changed ? 3 : 2)],
+          totalCount: 2,
+          bottleCount: changed ? 5 : 3,
+          facets: { grapeVarieties: [], drinkStatuses: ["drink-now"] },
+          nextPageToken: more ? null : "second",
+        });
+      }
+      if (url === "/api/catalogue-summary")
+        return response({ data: { ...summary, inStockBottleCount: changed ? 5 : 3 } });
+      return fixture(url);
+    }),
+  );
+  const { result } = renderHook(() =>
+    useCatalogue(auth, {
+      ...inventoryOptions,
+      inventoryRead: inventoryRead(catalogueStateFromUrl(new URL("https://example.org/"))),
+    }),
+  );
+  await waitFor(() => {
+    expect(result.current.inventory.page?.totalCount).toBe(2);
+  });
+  expect(result.current.summary.inStockBottleCount).toBe(3);
+  await act(async () => {
+    await result.current.inventory.loadMore();
+  });
+  expect(result.current.inventory.page).toBeNull();
+  expect(result.current.refreshIssues[0]?.collection).toBe("inventory");
+  expect(result.current.refreshIssues[0]?.message).toContain("changed");
+  changed = true;
+  await act(async () => {
+    await result.current.retryRefresh("inventory");
+  });
+  expect(result.current.summary.inStockBottleCount).toBe(5);
+  expect(result.current.inventory.page).toMatchObject({
+    bottleCount: 5,
+    data: [{ wineVintageId: "first" }],
+  });
+  expect(result.current.refreshIssues).toEqual([]);
+});

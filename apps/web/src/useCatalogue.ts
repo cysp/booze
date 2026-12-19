@@ -4,21 +4,15 @@ import {
   siteResourceSchema,
   storageLocationResourceSchema,
 } from "../shared/catalogue-resources.ts";
-import type { InventoryPage } from "../shared/inventory-queries.ts";
+import type { InventoryPage, WineInventoryPage } from "../shared/inventory-queries.ts";
 import type { CatalogueSummary } from "../shared/catalogue-summary.ts";
 import type { CapturePage, CaptureSummary } from "../shared/capture-read-resources.ts";
+import type { InventoryRead } from "./useCatalogueUrlState.ts";
 import { inventoryPageSchema } from "../shared/inventory-queries.ts";
 import { catalogueSummarySchema } from "../shared/catalogue-summary.ts";
 
 import { isProcessingCaptureStatus } from "../shared/capture-status.ts";
-import {
-  inventorySummaryItem,
-  locationItems,
-  type Area,
-  type InventorySummaryItem,
-  type LocationItem,
-  type SiteItem,
-} from "./inventory-model.ts";
+import { locationItems, type Area, type LocationItem, type SiteItem } from "./inventory-model.ts";
 import {
   fetchCatalogueQuery,
   useReadPage,
@@ -45,12 +39,12 @@ export type MutationCompletion = {
 export type RefreshIssue = { readonly collection: CollectionName; readonly message: string };
 type Options = {
   readonly area: Area;
-  readonly inventoryPath: string;
+  readonly inventoryRead: InventoryRead;
   readonly captureView: "action" | "all";
 };
 const defaultOptions: Options = {
   area: "inventory",
-  inventoryPath: "/api/bottles?limit=50",
+  inventoryRead: { path: "/api/bottles?limit=50", schema: inventoryPageSchema },
   captureView: "action",
 };
 const emptySites: readonly SiteItem[] = [];
@@ -68,10 +62,9 @@ export type CatalogueOperation = {
 };
 
 type CatalogueController = {
-  readonly inventory: ReadPageController<InventoryPage>;
+  readonly inventory: ReadPageController<InventoryPage | WineInventoryPage>;
   readonly capturePage: ReadPageController<CapturePage>;
   readonly captures: readonly CaptureSummary[];
-  readonly items: readonly InventorySummaryItem[];
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
   readonly sitesLoaded: boolean;
@@ -101,11 +94,11 @@ export function useCatalogue(
   const displayedOperation = useRef(0);
   const auth = useRef(getAuthHeaders);
   auth.current = getAuthHeaders;
-  const inventory = useReadPage({
+  const inventory = useReadPage<InventoryPage | WineInventoryPage>({
     active: options.area === "inventory",
     getAuthHeaders,
-    path: options.inventoryPath,
-    schema: inventoryPageSchema,
+    ...options.inventoryRead,
+    requireStablePages: true,
   });
   const latestInventoryRefresh = useRef(inventory.refresh);
   const capturePage = useReadPage({
@@ -374,7 +367,7 @@ export function useCatalogue(
       setStatus(
         results.some((result) => result.status === "rejected")
           ? "Could not load cellar data. Try refreshing."
-          : "Cellar data loaded.",
+          : "",
       );
     })();
     return () => {
@@ -386,13 +379,16 @@ export function useCatalogue(
     async (collection?: CollectionName): Promise<void> => {
       const { setStatus } = beginOperation();
       setStatus("Refreshing latest data...");
+      const retryInventory =
+        inventory.error !== null && (collection === undefined || collection === "inventory");
       const requests: Promise<unknown>[] = lightNames
         .filter(
-          (name) => issues[name] !== undefined && (collection === undefined || collection === name),
+          (name) =>
+            (name === "summary" && retryInventory) ||
+            (issues[name] !== undefined && (collection === undefined || collection === name)),
         )
         .map(async (name) => loadLight(name));
-      if (inventory.error !== null && (collection === undefined || collection === "inventory"))
-        requests.push(inventory.refresh());
+      if (retryInventory) requests.push(inventory.refresh());
       if (capturePage.error !== null && (collection === undefined || collection === "captures"))
         requests.push(capturePage.refresh());
       if (
@@ -433,7 +429,7 @@ export function useCatalogue(
   if (inventory.error !== null && options.area === "inventory")
     refreshIssues.push({
       collection: "inventory",
-      message: "Inventory could not be refreshed. Try again.",
+      message: inventory.error,
     });
   if (capturePage.error !== null && options.area === "captures")
     refreshIssues.push({
@@ -444,7 +440,6 @@ export function useCatalogue(
     inventory,
     capturePage,
     captures: capturePage.page?.data ?? [],
-    items: inventory.page?.data.map(inventorySummaryItem) ?? [],
     beginOperation,
     isLoading: isLoadingShared || inventory.isLoading,
     locations,

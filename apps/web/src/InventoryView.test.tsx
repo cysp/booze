@@ -2,9 +2,9 @@ import type { ComponentProps } from "react";
 import axe from "axe-core";
 import { render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { InventorySummaryItem } from "./inventory-model.ts";
+import { wineSummarySchema } from "../shared/inventory-queries.ts";
 import { InventoryArea } from "./InventoryView.tsx";
 import {
   inventoryFixtures,
@@ -12,47 +12,80 @@ import {
   locationsFixture,
 } from "./test/catalogue-fixtures.ts";
 
+type OpenBottle = (item: { readonly id: string }) => void;
 const noop = (): void => {
   // Intentionally records no state; each test asserts the rendered permission surface.
 };
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 function renderInventory(
   editableSiteIds: ReadonlySet<string>,
   items = inventoryFixtures.many as readonly ReturnType<typeof inventoryItemFixture>[],
-  onOpenBottle = noop as (item: InventorySummaryItem) => void,
+  onOpenBottle = noop as OpenBottle,
   onCreateSite?: () => void,
   grouping: "winery" | "storage" = "winery",
-  overrides: Partial<ComponentProps<typeof InventoryArea>> = {},
+  overrides: Partial<ComponentProps<typeof InventoryArea>> &
+    Partial<ComponentProps<typeof InventoryArea>["controls"]> = {},
 ) {
+  const bottlePage = {
+    data: items,
+    totalCount: items.length,
+    nextPageToken: null,
+    facets: { drinkStatuses: [], grapeVarieties: [] },
+  };
+  const data = [...Map.groupBy(items, (item) => item.wineVintageId).values()].map((group) =>
+    wineSummarySchema.parse({
+      ...group[0],
+      bottleCount: group.length,
+      singleBottleId: group.length === 1 ? group[0]?.id : null,
+      stock: [
+        ...Map.groupBy(group, (item) =>
+          JSON.stringify([item.storageLocationId, item.volumeMl]),
+        ).values(),
+      ].map((rows) => ({ ...rows[0], bottleCount: rows.length })),
+    }),
+  );
+  const page =
+    grouping === "storage"
+      ? bottlePage
+      : { ...bottlePage, data, bottleCount: items.length, totalCount: data.length };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(bottlePage)),
+  );
   return render(
     <InventoryArea
-      drinkStatusFilter=""
-      drinkStatusOptions={[
-        { label: "Drink now", value: "drink-now" },
-        { label: "Hold", value: "hold" },
-      ]}
+      controls={{
+        drinkStatusFilter: "",
+        filter: "",
+        grouping,
+        inventoryStatus: "in_stock",
+        siteIdFilter: "",
+        storageLocationIdFilter: "",
+        varietalFilter: "",
+        setSiteIdFilter: noop,
+        setDrinkStatusFilter: noop,
+        setFilter: noop,
+        setGrouping: noop,
+        setInventoryStatus: noop,
+        setStorageLocationIdFilter: noop,
+        setVarietalFilter: noop,
+        ...overrides,
+      }}
       editableSiteIds={editableSiteIds}
-      filter=""
-      grouping={grouping}
-      inventoryStatus="in_stock"
-      items={items}
-      siteIdFilter=""
-      siteOptions={[]}
-      setSiteIdFilter={noop}
-      storageLocationIdFilter=""
-      locationOptions={[{ label: "Home cellar / Left rack", value: "location-left" }]}
+      page={page}
+      sites={[]}
+      getAuthHeaders={async () => ({})}
+      inventoryPath="/api/wine-inventory?status=in_stock&limit=50"
+      onRepeat={noop}
+      onLoadMore={async () => "refreshed"}
       locations={locationsFixture}
-      varietalFilter=""
-      varietalOptions={["Shiraz"]}
       onCreateSite={onCreateSite}
       onAddBottle={noop}
       onOpenBottle={onOpenBottle}
-      setDrinkStatusFilter={noop}
-      setFilter={noop}
-      setGrouping={noop}
-      setInventoryStatus={noop}
-      setStorageLocationIdFilter={noop}
-      setVarietalFilter={noop}
       {...overrides}
     />,
   );
@@ -80,12 +113,14 @@ describe("InventoryArea", () => {
       lotCode: "L42",
       bottleNotes: "Damaged label",
     });
-    const onOpenBottle = vi.fn<(item: InventorySummaryItem) => void>();
+    const onOpenBottle = vi.fn<OpenBottle>();
     renderInventory(new Set(["site-owner"]), [first, second], onOpenBottle);
 
     expect(screen.queryByRole("button", { name: "View details" })).not.toBeInTheDocument();
-    await user.click(screen.getByText("Choose a bottle to view details"));
-    const bottleRow = screen.getByText("Bottle 2 · Home cellar / Left rack / Slot 2").closest("li");
+    await user.click(screen.getByText("Choose a bottle"));
+    const bottleRow = (
+      await screen.findByText("Bottle 2 · Home cellar / Left rack / Slot 2")
+    ).closest("li");
     expect(bottleRow).not.toBeNull();
     expect(bottleRow).toHaveTextContent("750ml");
     if (bottleRow === null) {
@@ -93,7 +128,7 @@ describe("InventoryArea", () => {
     }
     await user.click(within(bottleRow).getByRole("button", { name: "View details for bottle 2" }));
 
-    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith(second);
+    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith({ id: second.id });
   });
 
   it("keeps same-name sites and locations in separate storage groups", () => {
@@ -140,7 +175,7 @@ describe("InventoryArea", () => {
     const user = userEvent.setup();
     const first = inventoryItemFixture({ id: "physical-first", siteId: "site-viewer" });
     const second = inventoryItemFixture({ id: "physical-second", siteId: "site-viewer" });
-    const onOpenBottle = vi.fn<(item: InventorySummaryItem) => void>();
+    const onOpenBottle = vi.fn<OpenBottle>();
     renderInventory(
       new Set(),
       [
@@ -152,14 +187,14 @@ describe("InventoryArea", () => {
       ],
       onOpenBottle,
     );
-    await user.click(screen.getByText("Choose a bottle to view details"));
-    expect(screen.getAllByText(/Bottle ID:/u)).toHaveLength(2);
+    await user.click(screen.getByText("Choose a bottle"));
+    expect(await screen.findAllByText(/Bottle ID:/u)).toHaveLength(2);
     expect(screen.getByText(/Bottle ID: physical-first/u)).toBeVisible();
     const secondRow = screen.getByText(/Bottle ID: physical-second/u).closest("li");
     expect(secondRow).not.toBeNull();
     if (secondRow === null) throw new Error("Missing physical bottle row");
     await user.click(within(secondRow).getByRole("button", { name: "View details for bottle 2" }));
-    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith(second);
+    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith({ id: second.id });
     expect(screen.queryByRole("button", { name: "Add bottle" })).not.toBeInTheDocument();
   });
 
@@ -167,11 +202,15 @@ describe("InventoryArea", () => {
     const user = userEvent.setup();
     const setInventoryStatus = vi.fn<(value: "in_stock" | "consumed") => void>();
     const consumed = inventoryItemFixture({ status: "consumed", siteId: "site-viewer" });
-    renderInventory(new Set(), [consumed], noop, undefined, "winery", {
+    renderInventory(new Set(), [consumed], noop, undefined, "storage", {
       inventoryStatus: "consumed",
       setInventoryStatus,
-      totalCount: 81,
-      hasMore: true,
+      page: {
+        data: [consumed],
+        totalCount: 81,
+        facets: { grapeVarieties: [], drinkStatuses: [] },
+        nextPageToken: "more",
+      },
     });
 
     expect(screen.getByRole("radio", { name: "Consumed" })).toBeChecked();
@@ -207,13 +246,14 @@ describe("InventoryArea", () => {
   it("lets viewers open bottle details without exposing write actions", async () => {
     const user = userEvent.setup();
     const item = inventoryItemFixture({ siteId: "site-viewer" });
-    const onOpenBottle = vi.fn<(item: InventorySummaryItem) => void>();
+    const onOpenBottle = vi.fn<OpenBottle>();
     renderInventory(new Set(), [item], onOpenBottle);
 
     expect(screen.queryByRole("button", { name: "Add bottle" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Add more")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "View details" }));
-    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith(item);
+    expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith({ id: item.id });
   });
 
   it("renders populated long-content fixtures without automated accessibility violations", async () => {

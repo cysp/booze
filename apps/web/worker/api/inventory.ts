@@ -50,6 +50,15 @@ export function drinkStatusExpression(now = new Date()): SQL<string> {
   end`;
 }
 
+export function drinkUrgency(now: Date): { urgency: SQL<number>; endYear: SQL<number> } {
+  return {
+    // Each status has two ranks so open-ended windows follow every stored end year.
+    urgency: sql<number>`(case ${drinkStatusExpression(now)}
+      when 'past-window' then 0 when 'drink-soon' then 2 when 'drink-now' then 4 else 6 end) + (${wineVintages.drinkToYear} is null)`,
+    endYear: sql<number>`coalesce(${wineVintages.drinkToYear}, 0)`,
+  };
+}
+
 function inDrinkQueue(now: Date): SQL {
   return inArray(drinkStatusExpression(now), [...drinkQueueStatuses]);
 }
@@ -58,6 +67,7 @@ function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
   return and(
     input.status === "any" ? undefined : eq(bottles.status, input.status),
     input.siteId === undefined ? undefined : eq(bottles.siteId, input.siteId),
+    input.wineVintageId === undefined ? undefined : eq(bottles.wineVintageId, input.wineVintageId),
     input.storageLocationId === undefined
       ? undefined
       : eq(bottleLocations.storageLocationId, input.storageLocationId),
@@ -73,6 +83,57 @@ function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
     input.drinkQueue ? inDrinkQueue(now) : undefined,
     bottleTextSearch(input.query),
   );
+}
+
+// oxlint-disable-next-line typescript/explicit-module-boundary-types -- Keep Drizzle CTE field and batch selection types inferred.
+export function inventorySelection(
+  database: BoozeDatabase,
+  userId: string,
+  input: InventoryQuery,
+  now: Date,
+) {
+  const where = inventoryWhere(input, now);
+  const filtered = database.$with("filtered_inventory").as(
+    authorisedBottleQuery({
+      database,
+      columns: {
+        id: bottles.id,
+        wineVintageId: bottles.wineVintageId,
+        siteId: bottles.siteId,
+        drinkStatus: drinkStatusExpression(now).as("drink_status"),
+      },
+      userId,
+      where,
+    }),
+  );
+  const grapeQuery = database
+    .with(filtered)
+    .select({ name: sql<string>`grape.name`.as("grape_name") })
+    .from(filtered)
+    .innerJoin(
+      sql`wine_constituents constituent`,
+      sql`constituent.site_id = ${filtered.resource.siteId} and constituent.wine_vintage_id = ${filtered.resource.wineVintageId}`,
+    )
+    .innerJoin(sql`grape_varieties grape`, sql`grape.id = constituent.grape_variety_id`)
+    .groupBy(sql`grape.name`)
+    .orderBy(sql`grape.name`);
+  const drinkQuery = database
+    .with(filtered)
+    .select({ drinkStatus: filtered.resource.drinkStatus })
+    .from(filtered)
+    .groupBy(filtered.resource.drinkStatus);
+  return { where, filtered, grapeQuery, drinkQuery };
+}
+
+export function inventoryFacets(
+  grapes: readonly { name: string }[],
+  statusRows: readonly { drinkStatus: string }[],
+): InventoryPage["facets"] {
+  const presentStatuses = new Set(statusRows.map((row) => row.drinkStatus));
+  return {
+    grapeVarieties: grapes.map((row) => row.name),
+    drinkStatuses: drinkStatuses.filter((status) => presentStatuses.has(status)),
+  };
 }
 
 export async function queryInventory({
@@ -92,19 +153,11 @@ export async function queryInventory({
     input: scopedInput,
     toolName: inventoryPageName,
   });
-  const where = inventoryWhere(input, now);
-  const filtered = database.$with("filtered_inventory").as(
-    authorisedBottleQuery({
-      database,
-      columns: {
-        id: bottles.id,
-        wineVintageId: bottles.wineVintageId,
-        siteId: bottles.siteId,
-        drinkStatus: drinkStatusExpression(now).as("drink_status"),
-      },
-      userId,
-      where,
-    }),
+  const { where, filtered, grapeQuery, drinkQuery } = inventorySelection(
+    database,
+    userId,
+    input,
+    now,
   );
   const countQuery = database
     .with(filtered)
@@ -126,22 +179,6 @@ export async function queryInventory({
   })
     .orderBy(desc(bottles.createdAt), asc(bottles.id))
     .limit(pageLimit(input));
-  const grapeQuery = database
-    .with(filtered)
-    .select({ name: sql<string>`grape.name`.as("grape_name") })
-    .from(filtered)
-    .innerJoin(
-      sql`wine_constituents constituent`,
-      sql`constituent.site_id = ${filtered.resource.siteId} and constituent.wine_vintage_id = ${filtered.resource.wineVintageId}`,
-    )
-    .innerJoin(sql`grape_varieties grape`, sql`grape.id = constituent.grape_variety_id`)
-    .groupBy(sql`grape.name`)
-    .orderBy(sql`grape.name`);
-  const drinkQuery = database
-    .with(filtered)
-    .select({ drinkStatus: filtered.resource.drinkStatus })
-    .from(filtered)
-    .groupBy(filtered.resource.drinkStatus);
   const [counts, rows, grapes, statusRows] = await database.batch([
     countQuery,
     pageQuery,
@@ -154,7 +191,6 @@ export async function queryInventory({
     cursorForItem: (row) => ({ createdAt: row.createdAt, id: row.id }),
     toolName: inventoryPageName,
   });
-  const presentStatuses = new Set(statusRows.map((row) => row.drinkStatus));
   return {
     data: page.items.map((row) => ({
       ...row,
@@ -162,10 +198,7 @@ export async function queryInventory({
     })),
     totalCount: counts[0]?.totalCount ?? 0,
     nextPageToken: page.metadata.nextPageToken,
-    facets: {
-      grapeVarieties: grapes.map((row) => row.name),
-      drinkStatuses: drinkStatuses.filter((status) => presentStatuses.has(status)),
-    },
+    facets: inventoryFacets(grapes, statusRows),
   };
 }
 
