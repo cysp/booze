@@ -275,10 +275,9 @@ describe("useNamedResourceActions", () => {
     });
     const { result } = renderHook(() =>
       useNamedResourceActions({
-        completeMutation,
+        beginOperation: () => ({ completeMutation, setStatus }),
         getAuthHeaders: async () => ({ authorization: "Bearer test" }),
         kind: "site",
-        setStatus,
       }),
     );
 
@@ -330,10 +329,9 @@ function setup(kind: NamedResourceKind) {
   const setStatus = vi.fn<(status: string) => void>();
   const hook = renderHook(() =>
     useNamedResourceActions({
-      completeMutation,
+      beginOperation: () => ({ completeMutation, setStatus }),
       getAuthHeaders,
       kind,
-      setStatus,
     }),
   );
   return { ...hook, completeMutation, getAuthHeaders, setStatus };

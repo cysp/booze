@@ -24,7 +24,7 @@ import type { CaptureReviewCandidate } from "../shared/capture-review.ts";
 import { validateBottleQuantity } from "../shared/quantity.ts";
 import type { BottleModalSubmit, BottleModalSubmitResult } from "./BottleModal.tsx";
 import type { CaptureSubmitResult } from "./CaptureView.tsx";
-import type { MutationCompletion } from "./useCatalogue.ts";
+import type { CatalogueOperation } from "./useCatalogue.ts";
 import {
   inventoryItem,
   initialCaptureFormState,
@@ -44,9 +44,8 @@ import { useNamedResourceActions, type NamedResourceActions } from "./useNamedRe
 
 type SharedControllerContext = {
   readonly additionScope?: string;
-  readonly completeMutation: (completion: MutationCompletion) => Promise<void>;
+  readonly beginOperation: () => CatalogueOperation;
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
-  readonly setStatus: (status: string) => void;
 };
 
 type BottleDialog =
@@ -101,9 +100,8 @@ export type SiteController = {
 
 export function useBottleController({
   additionScope = "development",
-  completeMutation,
+  beginOperation,
   getAuthHeaders,
-  setStatus,
   writableSites,
 }: SharedControllerContext & {
   readonly writableSites: readonly SiteItem[];
@@ -139,6 +137,7 @@ export function useBottleController({
   }
 
   async function openBottleDetails(target: { readonly id: string }): Promise<void> {
+    const { setStatus } = beginOperation();
     const loading = { kind: "loading" } as const;
     showDialog(loading);
     try {
@@ -156,6 +155,7 @@ export function useBottleController({
   useDefaultSite(writableSites, setAddFormDefaults);
 
   async function saveBottle(submission: BottleModalSubmit): Promise<BottleModalSubmitResult> {
+    const { setStatus, completeMutation } = beginOperation();
     if (submission.kind !== "add")
       return { ok: false, message: "Choose Add bottle to create a bottle." };
     const { form } = submission;
@@ -228,13 +228,16 @@ export function useBottleController({
     showDialog({ kind: "closed" });
   }
 
-  async function patchBottle({
-    bottleId,
-    payload,
-  }: {
-    readonly bottleId: string;
-    readonly payload: BottlePatch;
-  }): Promise<BottleModalSubmitResult> {
+  async function patchBottle(
+    {
+      bottleId,
+      payload,
+    }: {
+      readonly bottleId: string;
+      readonly payload: BottlePatch;
+    },
+    { setStatus, completeMutation }: CatalogueOperation,
+  ): Promise<BottleModalSubmitResult> {
     if (Object.keys(payload).length === 0) return { ok: true };
     setStatus("Updating bottle...");
     const response = await writeCatalogueJson("/api/bottles", "PATCH", await getAuthHeaders(), {
@@ -270,10 +273,11 @@ export function useBottleController({
     readonly bottleId: string;
     readonly payload: BottlePatch;
   }): Promise<boolean> {
+    const operation = beginOperation();
     try {
-      return (await patchBottle(input)).ok;
+      return (await patchBottle(input, operation)).ok;
     } catch {
-      setStatus(
+      operation.setStatus(
         "Bottle status could not be confirmed. Check your connection and refresh before trying again.",
       );
       return false;
@@ -281,6 +285,7 @@ export function useBottleController({
   }
 
   async function deleteBottle(bottleId: string): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus("Deleting bottle...");
     const response = await writeCatalogueJson(
       "/api/bottles/delete",
@@ -300,17 +305,21 @@ export function useBottleController({
     if (dialog.kind !== "details" || submission.kind === "add") {
       return { message: "Bottle is no longer available for this action.", ok: false };
     }
+    const operation = beginOperation();
     setIsSaving(true);
     try {
       const { bottleEditPayload } = await import("./bottle-payload.ts");
-      return await patchBottle({
-        bottleId: dialog.item.id,
-        payload: bottleEditPayload(submission, dialog.item),
-      });
+      return await patchBottle(
+        {
+          bottleId: dialog.item.id,
+          payload: bottleEditPayload(submission, dialog.item),
+        },
+        operation,
+      );
     } catch {
       const message =
         "The change could not be confirmed. Your details are still here; check your connection and refresh before trying again.";
-      setStatus(message);
+      operation.setStatus(message);
       return { message, ok: false };
     } finally {
       setIsSaving(false);
@@ -347,9 +356,8 @@ export function useBottleController({
 
 export function useCaptureController({
   additionScope = "development",
-  completeMutation,
+  beginOperation,
   getAuthHeaders,
-  setStatus,
   writableSites,
   trackPendingCapture,
 }: SharedControllerContext & {
@@ -373,6 +381,7 @@ export function useCaptureController({
     form: CaptureFormState,
     files: readonly File[],
   ): Promise<CaptureSubmitResult> {
+    const { setStatus, completeMutation } = beginOperation();
     if (form.siteId === "") {
       const message = "Choose a site before submitting the capture.";
       setStatus(message);
@@ -471,6 +480,7 @@ export function useCaptureController({
   }
 
   async function retryCapture(captureId: string): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus("Retrying capture...");
     const response = await writeCatalogueJson(
       "/api/bottle-captures/retry",
@@ -495,6 +505,7 @@ export function useCaptureController({
     wineVintageId?: string,
     options?: CaptureImportOptions,
   ): Promise<CaptureImportResult> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus("Adding bottles from capture...");
     try {
       const response = await writeCatalogueJson(
@@ -529,6 +540,7 @@ export function useCaptureController({
     expectedRevision: number,
     candidate: CaptureReviewCandidate,
   ): Promise<CaptureReviewSaveResult> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus("Saving capture corrections...");
     let reviewRevision: number;
     try {
@@ -577,6 +589,7 @@ export function useCaptureController({
   }
 
   async function deleteCapture(captureId: string): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus("Deleting capture...");
     const response = await writeCatalogueJson(
       "/api/bottle-captures/delete",
@@ -607,19 +620,17 @@ export function useCaptureController({
 }
 
 export function useLocationController({
-  completeMutation,
+  beginOperation,
   getAuthHeaders,
-  setStatus,
   writableSites,
 }: SharedControllerContext & {
   readonly writableSites: readonly SiteItem[];
 }): LocationController {
   const [form, setForm] = useState<LocationFormState>(initialLocationFormState);
   const resourceActions = useNamedResourceActions({
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
     kind: "location",
-    setStatus,
   });
   useDefaultSite(writableSites, setForm);
 
@@ -628,6 +639,7 @@ export function useLocationController({
   }
 
   async function save(): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     if (form.siteId === "") {
       setStatus("Choose a site before saving the location.");
       return false;
@@ -665,16 +677,14 @@ export function useLocationController({
 }
 
 export function useSiteController({
-  completeMutation,
+  beginOperation,
   getAuthHeaders,
-  setStatus,
 }: SharedControllerContext): SiteController {
   const [form, setForm] = useState<SiteFormState>(initialSiteFormState);
   const resourceActions = useNamedResourceActions({
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
     kind: "site",
-    setStatus,
   });
 
   function updateField(field: keyof SiteFormState, value: string): void {
@@ -682,6 +692,7 @@ export function useSiteController({
   }
 
   async function save(): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     if (form.site.trim() === "") {
       setStatus("Enter a site name before saving.");
       return false;

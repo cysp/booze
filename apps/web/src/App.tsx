@@ -123,7 +123,7 @@ function CatalogueWorkspace({
     captures,
     inventory,
     capturePage,
-    completeMutation,
+    beginOperation,
     items,
     isLoading,
     locations,
@@ -132,7 +132,6 @@ function CatalogueWorkspace({
     sites,
     summary,
     status,
-    setStatus,
     trackPendingCapture,
   } = useCatalogue(getAuthHeaders, {
     area: urlState.area,
@@ -167,29 +166,25 @@ function CatalogueWorkspace({
   } = urlState;
   const bottleController = useBottleController({
     additionScope,
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
-    setStatus,
     writableSites,
   });
   const captureController = useCaptureController({
     additionScope,
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
-    setStatus,
     writableSites,
     trackPendingCapture,
   });
   const locationController = useLocationController({
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
-    setStatus,
     writableSites,
   });
   const siteController = useSiteController({
-    completeMutation,
+    beginOperation,
     getAuthHeaders,
-    setStatus,
   });
   const bottleDialog = bottleController.dialog;
   const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";

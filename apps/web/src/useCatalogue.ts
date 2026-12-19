@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import {
   siteResourceSchema,
@@ -68,6 +60,11 @@ const emptySummary = {
 const lightNames = ["locations", "sites", "summary"] as const;
 type LightName = (typeof lightNames)[number];
 
+export type CatalogueOperation = {
+  readonly setStatus: (message: string) => void;
+  readonly completeMutation: (completion: MutationCompletion) => Promise<void>;
+};
+
 type CatalogueController = {
   readonly inventory: ReadPageController<InventoryPage>;
   readonly capturePage: ReadPageController<CapturePage>;
@@ -76,12 +73,11 @@ type CatalogueController = {
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
   readonly summary: CatalogueSummary;
-  readonly completeMutation: (completion: MutationCompletion) => Promise<void>;
+  readonly beginOperation: () => CatalogueOperation;
   readonly isLoading: boolean;
   readonly refreshIssues: readonly RefreshIssue[];
   readonly retryRefresh: (collection?: CollectionName) => Promise<void>;
   readonly status: string;
-  readonly setStatus: Dispatch<SetStateAction<string>>;
   readonly trackPendingCapture: (id: string) => void;
 };
 
@@ -107,7 +103,6 @@ export function useCatalogue(
     schema: inventoryPageSchema,
   });
   const latestInventoryRefresh = useRef(inventory.refresh);
-  latestInventoryRefresh.current = inventory.refresh;
   const capturePage = useReadPage({
     active: options.area === "captures",
     getAuthHeaders,
@@ -115,7 +110,10 @@ export function useCatalogue(
     schema: loadCapturePageSchema,
   });
   const latestCaptureRefresh = useRef(capturePage.refresh);
-  latestCaptureRefresh.current = capturePage.refresh;
+  useLayoutEffect(() => {
+    latestInventoryRefresh.current = inventory.refresh;
+    latestCaptureRefresh.current = capturePage.refresh;
+  }, [inventory.refresh, capturePage.refresh]);
   const knownPending = useRef(new Map<string, string>());
   const pollOffset = useRef(0);
   const hasLoadedSummary = useRef(false);
@@ -192,53 +190,36 @@ export function useCatalogue(
     },
     [getAuthHeaders, setIssue],
   );
-  const refresh = useCallback(
-    async (scope: MutationCompletion["refresh"]): Promise<void> => {
-      const requests: Promise<unknown>[] = [loadLight("summary")];
-      if (scope === "catalogue") requests.push(loadLight("locations"), loadLight("sites"));
-      if (options.area === "captures") requests.push(capturePage.refresh());
-      if (scope === "catalogue" && options.area === "inventory") requests.push(inventory.refresh());
-      const results = await Promise.allSettled(requests);
-      const failure = results.find((result) => result.status === "rejected");
-      if (failure?.status === "rejected") throw failure.reason;
-    },
-    [capturePage.refresh, inventory.refresh, loadLight, options.area],
-  );
-  // Committing an operation can outlive its page. Refresh the current query,
-  // without replacing feedback from a newer action after navigation.
-  const activeRefresh = useRef(refresh);
-  const feedbackOwner = useRef<typeof refresh | null>(null);
-  useLayoutEffect(() => {
-    activeRefresh.current = refresh;
-  }, [refresh]);
-  const claimFeedback = useCallback(() => {
-    if (!mounted.current || auth.current !== getAuthHeaders) return null;
-    if (activeRefresh.current !== refresh && feedbackOwner.current !== refresh) return null;
-    feedbackOwner.current = refresh;
-    statusVersion.current += 1;
-    return statusVersion.current;
-  }, [refresh, getAuthHeaders]);
-  const setStatus = useCallback(
-    (value: SetStateAction<string>): void => {
-      if (claimFeedback() !== null) setStatusValue(value);
-    },
-    [claimFeedback],
-  );
-  const completeMutation = useCallback(
-    async ({ refresh: scope, successMessage }: MutationCompletion): Promise<void> => {
-      if (!mounted.current || auth.current !== getAuthHeaders) return;
-      const version = claimFeedback();
-      let message = successMessage;
-      try {
-        await activeRefresh.current(scope);
-      } catch {
-        message += " Latest data could not be refreshed.";
-      }
-      if (version === statusVersion.current && auth.current === getAuthHeaders && mounted.current)
-        setStatusValue(message);
-    },
-    [getAuthHeaders, claimFeedback],
-  );
+  // A write owns feedback from the moment it starts. Even a superseded
+  // operation must refresh the committed query if its write succeeds.
+  const beginOperation = useCallback((): CatalogueOperation => {
+    const active = () => mounted.current && auth.current === getAuthHeaders;
+    if (active()) statusVersion.current += 1;
+    const version = statusVersion.current;
+    const setStatus = (message: string) => {
+      if (active() && version === statusVersion.current) setStatusValue(message);
+    };
+    return {
+      setStatus,
+      async completeMutation({ refresh, successMessage }) {
+        if (!active()) return;
+        // Inactive page controllers skip their reads.
+        const requests: Promise<unknown>[] = [loadLight("summary"), latestCaptureRefresh.current()];
+        if (refresh === "catalogue")
+          requests.push(
+            loadLight("locations"),
+            loadLight("sites"),
+            latestInventoryRefresh.current(),
+          );
+        const results = await Promise.allSettled(requests);
+        setStatus(
+          results.some((result) => result.status === "rejected")
+            ? successMessage + " Latest data could not be refreshed."
+            : successMessage,
+        );
+      },
+    };
+  }, [getAuthHeaders, loadLight]);
   const trackPendingCapture = useCallback(
     (id: string): void => {
       if (!mounted.current || auth.current !== getAuthHeaders) return;
@@ -353,8 +334,7 @@ export function useCatalogue(
     };
   }, [pendingVersion, pollCaptures, summary.captures.processing]);
   useEffect(() => {
-    statusVersion.current += 1;
-    const version = statusVersion.current;
+    const { setStatus } = beginOperation();
     setIsLoadingShared(true);
     setLocations([]);
     setSites([]);
@@ -366,24 +346,21 @@ export function useCatalogue(
       const results = await Promise.allSettled(lightNames.map(async (name) => loadLight(name)));
       if (auth.current !== getAuthHeaders || !mounted.current) return;
       setIsLoadingShared(false);
-      if (version === statusVersion.current)
-        setStatusValue(
-          results.some((result) => result.status === "rejected")
-            ? "Could not load cellar data. Try refreshing."
-            : "Cellar data loaded.",
-        );
+      setStatus(
+        results.some((result) => result.status === "rejected")
+          ? "Could not load cellar data. Try refreshing."
+          : "Cellar data loaded.",
+      );
     })();
     return () => {
       for (const name of lightNames) versions.current[name] += 1;
       versions.current.statuses += 1;
     };
-  }, [getAuthHeaders, loadLight]);
+  }, [beginOperation, getAuthHeaders, loadLight]);
   const retryRefresh = useCallback(
     async (collection?: CollectionName): Promise<void> => {
-      feedbackOwner.current = null;
-      statusVersion.current += 1;
-      const version = statusVersion.current;
-      setStatusValue("Refreshing latest data...");
+      const { setStatus } = beginOperation();
+      setStatus("Refreshing latest data...");
       const requests: Promise<unknown>[] = lightNames
         .filter(
           (name) => issues[name] !== undefined && (collection === undefined || collection === name),
@@ -399,14 +376,14 @@ export function useCatalogue(
       )
         requests.push(pollCaptures());
       const results = await Promise.allSettled(requests);
-      if (version === statusVersion.current)
-        setStatusValue(
-          results.some((result) => result.status === "rejected")
-            ? "Latest data is still unavailable. Try refreshing again."
-            : "Latest data refreshed.",
-        );
+      setStatus(
+        results.some((result) => result.status === "rejected")
+          ? "Latest data is still unavailable. Try refreshing again."
+          : "Latest data refreshed.",
+      );
     },
     [
+      beginOperation,
       capturePage.error,
       capturePage.refresh,
       inventory.error,
@@ -443,7 +420,7 @@ export function useCatalogue(
     capturePage,
     captures: capturePage.page?.data ?? [],
     items: inventory.page?.data.map(inventorySummaryItem) ?? [],
-    completeMutation,
+    beginOperation,
     isLoading: isLoadingShared || inventory.isLoading,
     locations,
     sites,
@@ -451,7 +428,6 @@ export function useCatalogue(
     refreshIssues,
     retryRefresh,
     status,
-    setStatus,
     trackPendingCapture,
   };
 }
