@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
@@ -129,10 +130,6 @@ export function useCatalogue(
     };
   }, []);
 
-  const setStatus = useCallback((value: SetStateAction<string>): void => {
-    statusVersion.current += 1;
-    setStatusValue(value);
-  }, []);
   const setIssue = useCallback((name: CollectionName, message: string | undefined): void => {
     setIssues((current) => ({ ...current, [name]: message }));
   }, []);
@@ -207,21 +204,40 @@ export function useCatalogue(
     },
     [capturePage.refresh, inventory.refresh, loadLight, options.area],
   );
-  // A confirmed mutation stays successful; this module owns refresh failures and retry feedback.
+  // Committing an operation can outlive its page. Refresh the current query,
+  // without replacing feedback from a newer action after navigation.
+  const activeRefresh = useRef(refresh);
+  const feedbackOwner = useRef<typeof refresh | null>(null);
+  useLayoutEffect(() => {
+    activeRefresh.current = refresh;
+  }, [refresh]);
+  const claimFeedback = useCallback(() => {
+    if (!mounted.current || auth.current !== getAuthHeaders) return null;
+    if (activeRefresh.current !== refresh && feedbackOwner.current !== refresh) return null;
+    feedbackOwner.current = refresh;
+    statusVersion.current += 1;
+    return statusVersion.current;
+  }, [refresh, getAuthHeaders]);
+  const setStatus = useCallback(
+    (value: SetStateAction<string>): void => {
+      if (claimFeedback() !== null) setStatusValue(value);
+    },
+    [claimFeedback],
+  );
   const completeMutation = useCallback(
     async ({ refresh: scope, successMessage }: MutationCompletion): Promise<void> => {
-      statusVersion.current += 1;
-      const version = statusVersion.current;
+      if (!mounted.current || auth.current !== getAuthHeaders) return;
+      const version = claimFeedback();
+      let message = successMessage;
       try {
-        await refresh(scope);
-        if (version === statusVersion.current && auth.current === getAuthHeaders && mounted.current)
-          setStatusValue(successMessage);
+        await activeRefresh.current(scope);
       } catch {
-        if (version === statusVersion.current && auth.current === getAuthHeaders && mounted.current)
-          setStatusValue(`${successMessage} Latest data could not be refreshed.`);
+        message += " Latest data could not be refreshed.";
       }
+      if (version === statusVersion.current && auth.current === getAuthHeaders && mounted.current)
+        setStatusValue(message);
     },
-    [getAuthHeaders, refresh],
+    [getAuthHeaders, claimFeedback],
   );
   const trackPendingCapture = useCallback(
     (id: string): void => {
@@ -364,6 +380,7 @@ export function useCatalogue(
   }, [getAuthHeaders, loadLight]);
   const retryRefresh = useCallback(
     async (collection?: CollectionName): Promise<void> => {
+      feedbackOwner.current = null;
       statusVersion.current += 1;
       const version = statusVersion.current;
       setStatusValue("Refreshing latest data...");
