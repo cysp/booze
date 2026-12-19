@@ -541,10 +541,13 @@ export function useCaptureController({
         void completeMutation({ refresh: "catalogue", successMessage: statusMessage });
         return { kind: "saved_with_error", message: statusMessage };
       }
-      const statusMessage = "Capture submitted. Review the extracted draft before adding bottles.";
-      setStatus(statusMessage);
-      void completeMutation({ refresh: "catalogue", successMessage: statusMessage });
-      return { kind: "submitted", message: statusMessage };
+      const successMessage = "Capture submitted. Ready to photograph the next wine.";
+      setStatus(successMessage);
+      void completeMutation({ refresh: "catalogue", successMessage });
+      return {
+        kind: "submitted",
+        message: "Capture submitted. Review the extracted draft before adding bottles.",
+      };
     } catch (error) {
       const message =
         error instanceof PendingAdditionChangedError

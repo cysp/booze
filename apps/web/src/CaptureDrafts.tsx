@@ -239,7 +239,12 @@ export function useCapturePhotos(siteId: string): {
     recoveryMessage,
     result: photos.submittedSiteId === siteId ? result : null,
     select(next: readonly File[]) {
-      setPhotos((current) => ({ ...current, message: null, files: next }));
+      setPhotos((current) => ({
+        ...current,
+        message: null,
+        files: next,
+        result: current.result?.kind === "submitted" ? null : current.result,
+      }));
     },
     remove(file: File) {
       setPhotos((current) => ({
