@@ -7,12 +7,8 @@ import { sitesFixture } from "./test/catalogue-fixtures.ts";
 
 describe("LocationCreateForm", () => {
   it("blocks same-tick duplicate submissions", () => {
-    const onSaveLocation = vi.fn(
-      async () =>
-        new Promise<boolean>((resolve) => {
-          void resolve;
-        }),
-    );
+    const pending = Promise.withResolvers<boolean>();
+    const onSaveLocation = vi.fn(async () => pending.promise);
     render(
       <LocationCreateForm
         form={{
@@ -23,10 +19,7 @@ describe("LocationCreateForm", () => {
         }}
         locations={[]}
         sites={sitesFixture}
-        updateLocationField={(field, value) => {
-          void field;
-          void value;
-        }}
+        updateLocationField={vi.fn<() => void>()}
         onSaveLocation={onSaveLocation}
       />,
     );
