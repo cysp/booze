@@ -19,12 +19,7 @@ import { formStateForItem, type FormState, type InventoryItem } from "../src/inv
 import { inventoryItemFixture } from "../src/test/catalogue-fixtures.ts";
 
 function formEditPayload(kind: BottleActionKind, item: InventoryItem, form: FormState) {
-  const submission = bottleFormSubmission(
-    { kind, item },
-    form,
-    { awards: [], criticReviews: [] },
-    "",
-  );
+  const submission = bottleFormSubmission({ kind, item }, form, { awards: [], criticReviews: [] });
   assert.ok(submission.kind !== "add");
   return bottleEditPayload(submission, item);
 }

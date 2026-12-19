@@ -67,7 +67,7 @@ export function BottleDetails({
       <DestructiveActionDialog
         actionLabel="Delete bottle"
         description="This permanently removes this physical bottle and its inventory record. The shared wine facts, reviews and awards remain stored. This bottle’s extraction record is removed with the bottle. This action cannot be undone."
-        failureMessage="Bottle was not deleted. Try again."
+        failureMessage="Bottle was not deleted. Reopen the bottle to check its latest details before retrying."
         isOpen
         title="Delete this bottle?"
         onAction={onDelete}
@@ -181,6 +181,13 @@ export function BottleDetails({
               }}
             />
           </div>
+        ) : null}
+        {canEdit ? (
+          <p className="field-hint">
+            To fix the wine for all {item.wineBottleCount} linked{" "}
+            {item.wineBottleCount === 1 ? "bottle" : "bottles"}, choose Correct shared wine. If only
+            this bottle is misidentified, choose Reassign this bottle.
+          </p>
         ) : null}
         <FactSection
           title="Physical bottle"
@@ -395,7 +402,10 @@ function BottleStatusAction({
     setError(null);
     try {
       if (await onAction()) onClose();
-      else setError("Bottle status was not updated. Try again.");
+      else
+        setError(
+          "Bottle status was not updated. Reopen the bottle to check its latest details before retrying.",
+        );
     } catch {
       setError("Bottle status was not updated. Check your connection and try again.");
     } finally {

@@ -1,3 +1,4 @@
+import type { WineOption } from "./wine-options.ts";
 import type { CaptureReviewCandidate } from "./capture-review.ts";
 export type { CaptureReviewCandidate } from "./capture-review.ts";
 
@@ -7,6 +8,7 @@ export type CaptureImportResult =
 
 export type CaptureImportOptions = {
   readonly expectedReviewRevision: number;
+  readonly expectedWine?: WineOption;
   readonly allowUnidentified?: boolean;
 };
 

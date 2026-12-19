@@ -1,3 +1,5 @@
+// oxlint-disable import/max-dependencies -- Tests use browser expectations against complete operations and migrated storage.
+import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
 import { getBottle } from "./api/inventory.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -73,6 +75,184 @@ function audits(sqlite: ReturnType<typeof migratedDatabase>) {
 }
 
 await describe("complete bottle operations", async () => {
+  const shared = {
+    wineEditScope: "shared" as const,
+    expectedWineVintageId: "wine",
+    expectedAffectedBottleCount: 1,
+  };
+
+  const clone = {
+    wineEditScope: "bottle" as const,
+    expectedWineVintageId: "wine",
+    wine: { designation: "Reserve" },
+  };
+  for (const [fact, patch, concurrent] of [
+    [
+      "position when moving",
+      { storageLocationId: "two" },
+      "UPDATE bottle_locations SET position_hint='B3'",
+    ],
+    [
+      "location when changing position",
+      { positionHint: "A2" },
+      "UPDATE bottle_locations SET storage_location_id='two'",
+    ],
+    ["status when moving", { storageLocationId: null }, "UPDATE bottles SET status='consumed'"],
+    ["status", { status: "consumed" }, "UPDATE bottles SET status='consumed'"],
+    ["bottle note", { bottle: { notes: "Mine" } }, "UPDATE bottles SET notes='Theirs'"],
+    ["unknown barcode", { bottle: { barcode: "123" } }, "UPDATE bottles SET barcode='456'"],
+    [
+      "wine note",
+      { ...shared, wine: { notes: "Mine" } },
+      "UPDATE wine_vintages SET notes='Theirs'",
+    ],
+    [
+      "drinking window",
+      { ...shared, wine: { drinkFromYear: 2030, drinkToYear: null } },
+      "UPDATE wine_vintages SET drink_to_year=2040",
+    ],
+    [
+      "vintage",
+      { ...shared, wine: { vintageYear: 2020 } },
+      "UPDATE wine_vintages SET vintage_status='non_vintage'",
+    ],
+    [
+      "source identity",
+      { ...shared, wine: { designation: "My reserve" } },
+      "UPDATE wine_vintages SET base_name='Other name'",
+    ],
+    [
+      "blend",
+      { ...shared, wine: { grapeVarieties: ["Cabernet Sauvignon"] } },
+      "UPDATE wine_constituents SET percentage=80",
+    ],
+    ["cloned description", clone, "UPDATE wine_vintages SET description='Theirs'"],
+    [
+      "count",
+      { ...shared, wine: { notes: "Mine" } },
+      "INSERT INTO bottles(id,site_id,wine_vintage_id) VALUES ('second','site','wine')",
+    ],
+  ] as const) {
+    await it(`rejects a stale ${fact} at commit without writing any dependent facts or audit`, async () => {
+      const { context, sqlite, interleave } = setup();
+      try {
+        sqlite.exec(`UPDATE wine_vintages SET brand_name='Brand';
+          INSERT INTO grape_varieties(id,name) VALUES ('g','Shiraz');
+          INSERT INTO wine_constituents(site_id,wine_vintage_id,grape_variety_id,percentage,blend_text) VALUES ('site','wine','g',100,'Estate')`);
+        const displayed = await getBottle({ ...context, bottleId: "bottle" });
+        const snapshot = () =>
+          [
+            "bottles",
+            "bottle_locations",
+            "wine_vintages",
+            "wine_constituents",
+            "grape_varieties",
+            "mcp_tool_audit_events",
+          ].map((table) => sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+        let committed: ReturnType<typeof snapshot> | undefined;
+        interleave(() => {
+          sqlite.exec(concurrent);
+          committed = snapshot();
+        });
+        await assert.rejects(
+          editBottle(context, "bottle", {
+            ...patch,
+            expected: expectedBottleFacts(displayed, patch),
+          }),
+          { status: 409, message: /Refresh/u },
+        );
+        assert.deepEqual(snapshot(), committed);
+      } finally {
+        sqlite.close();
+      }
+    });
+  }
+
+  await it("merges disjoint edits and protects stale displayed facts even before preparation", async () => {
+    const { context, sqlite } = setup();
+    try {
+      const displayed = await getBottle({ ...context, bottleId: "bottle" });
+      const patch = { ...shared, wine: { notes: "Mine" }, bottle: { lotCode: "123" } };
+      const expected = expectedBottleFacts(displayed, patch);
+      sqlite.exec(
+        "UPDATE bottles SET notes='Other change'; UPDATE wine_vintages SET country='Australia'",
+      );
+      await editBottle(context, "bottle", { ...patch, expected });
+      const saved = await getBottle({ ...context, bottleId: "bottle" });
+      assert.equal(saved.country, "Australia");
+      assert.equal(saved.bottleNotes, "Other change");
+      assert.equal(saved.wineNotes, "Mine");
+      assert.equal(saved.lotCode, "123");
+      await assert.rejects(editBottle(context, "bottle", { ...patch, expected }), statusError(409));
+      assert.equal(audits(sqlite).length, 1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  await it("checks the displayed destination identity before reassigning to an existing wine", async () => {
+    const { context, sqlite, interleave } = setup();
+    try {
+      sqlite.exec(
+        "INSERT INTO wine_vintages(id,site_id,base_name,display_name,vintage_label) VALUES ('other','site','Other','Other','Unknown')",
+      );
+      const displayed = await getBottle({ ...context, bottleId: "bottle" });
+      const patch = {
+        wineEditScope: "bottle" as const,
+        expectedWineVintageId: "wine",
+        wineVintageId: "other",
+      };
+      const target = { ...displayed, wineVintageId: "other", displayName: "Other" };
+      interleave(() => {
+        sqlite.exec("UPDATE wine_vintages SET appellation='Changed' WHERE id='other'");
+      });
+      await assert.rejects(
+        editBottle(context, "bottle", {
+          ...patch,
+          expected: expectedBottleFacts(displayed, patch, target),
+        }),
+        statusError(409),
+      );
+      assert.equal(
+        sqlite.prepare("SELECT wine_vintage_id FROM bottles").get()?.["wine_vintage_id"],
+        "wine",
+      );
+      assert.equal(audits(sqlite).length, 0);
+      await editBottle(context, "bottle", {
+        ...patch,
+        expected: expectedBottleFacts(displayed, patch, { ...target, appellation: "Changed" }),
+      });
+      assert.equal(
+        sqlite.prepare("SELECT wine_vintage_id FROM bottles").get()?.["wine_vintage_id"],
+        "other",
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  await it("keeps the bottle and evidence if a displayed bottle fact changes before deletion", async () => {
+    const { context, sqlite, interleave } = setup();
+    try {
+      const displayed = await getBottle({ ...context, bottleId: "bottle" });
+      interleave(() => {
+        sqlite.exec("UPDATE bottles SET volume_ml=375");
+      });
+      await assert.rejects(
+        deleteBottle(context, "bottle", expectedBottleFacts(displayed, "delete")),
+        statusError(409),
+      );
+      assert.equal(sqlite.prepare("SELECT volume_ml FROM bottles").get()?.["volume_ml"], 375);
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM label_extractions").get()?.["n"], 1);
+      assert.equal(audits(sqlite).length, 0);
+      const current = await getBottle({ ...context, bottleId: "bottle" });
+      await deleteBottle(context, "bottle", expectedBottleFacts(current, "delete"));
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM bottles").get()?.["n"], 0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   await it("rejects invalid direct addition and edit inputs before changing stock or audit", async () => {
     const invalidAdditions: readonly Partial<z.infer<typeof createBottleSchema>>[] = [
       ...[0, 25, 1.5, Infinity].map((quantity) => ({ quantity })),
@@ -293,16 +473,15 @@ await describe("complete bottle operations", async () => {
       );
       return prepare(query);
     };
-    const change = await editBottle(context, "bottle", {
-      expectedWineVintageId: "wine",
-      expectedAffectedBottleCount: 1,
-      wineEditScope: "shared",
+    const displayed = await getBottle({ ...context, bottleId: "bottle" });
+    const patch = {
+      ...shared,
       bottle: { notes: "Bottle note", barcode: "ABC", volumeMl: 750 },
       wine: {
         brandName: "House",
         designation: "Reserve",
         vintageYear: 2020,
-        vintageStatus: "year",
+        vintageStatus: "year" as const,
         region: "South",
         country: "Australia",
         appellation: "Estate",
@@ -323,6 +502,10 @@ await describe("complete bottle operations", async () => {
       expectedAwards: [],
       criticReviews: [{ reviewSourceName: "Critic", ratingText: "95" }],
       awards: [{ awardName: "Show", awardLevel: "Gold" }],
+    };
+    const change = await editBottle(context, "bottle", {
+      ...patch,
+      expected: expectedBottleFacts(displayed, patch),
     });
     assert.equal(change.affectedRecordCount, 1);
     assert.equal(change.before.wine?.["sourceUrl"], null);

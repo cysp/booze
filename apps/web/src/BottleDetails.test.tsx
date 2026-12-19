@@ -167,7 +167,11 @@ describe("read-only bottle details", () => {
     expect(screen.getByRole("dialog", { name: "Mark consumed" })).toBeVisible();
     expect(shared.onClose).not.toHaveBeenCalled();
     resolveStatus?.(false);
-    expect(await screen.findByText("Bottle status was not updated. Try again.")).toBeVisible();
+    expect(
+      await screen.findByText(
+        "Bottle status was not updated. Reopen the bottle to check its latest details before retrying.",
+      ),
+    ).toBeVisible();
     expect(submit).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => {

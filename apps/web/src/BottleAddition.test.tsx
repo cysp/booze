@@ -127,6 +127,12 @@ it("adds more of a stored vintage from history without copying physical identifi
     storageLocationId: original.storageLocationId,
     positionHint: "",
     wineVintageId: original.wineVintageId,
+    expectedWine: expect.objectContaining({
+      wineVintageId: original.wineVintageId,
+      appellation: original.appellation,
+      brandName: original.brandName,
+      designation: original.designation,
+    }) as unknown,
     quantity: 1,
     bottle: { volumeMl: 1500, barcode: "", bottleNumber: "", lotCode: "", notes: "" },
   });

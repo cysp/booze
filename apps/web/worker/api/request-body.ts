@@ -47,8 +47,12 @@ async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promi
   }
 }
 
-export async function readRequestJson(request: Request): Promise<unknown> {
+export async function readRequestJson(
+  request: Request,
+  options?: { readonly allowEmpty: boolean },
+): Promise<unknown> {
   const bytes = await readRequestBytes(request);
+  if (options?.allowEmpty === true && bytes.length === 0) return {};
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch (cause) {
@@ -65,21 +69,25 @@ export async function readMutationId(
   request: Request,
   pathId: string | undefined,
 ): Promise<string> {
+  if (pathId !== undefined) return pathId;
+  return (await readMutation(request)).id;
+}
+
+export async function readMutation(request: Request): Promise<{ id: string; patch: unknown }> {
   // These POST aliases can mutate cookie-authenticated local development data.
   // Require JSON so another origin cannot submit them as a simple form request.
   if (
-    pathId === undefined &&
     request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-      "application/json"
+    "application/json"
   ) {
     throw new HTTPException(415, { message: "Use application/json for this mutation" });
   }
-  return readDetailId(request, pathId);
+  return readEntityPatch(request);
 }
 
 export async function readEntityPatch(
   request: Request,
-  pathId: string | undefined,
+  pathId?: string,
 ): Promise<{ id: string; patch: unknown }> {
   const body = await readRequestJson(request);
   if (pathId !== undefined) return { id: pathId, patch: body };

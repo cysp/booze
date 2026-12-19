@@ -20,7 +20,7 @@ function edit(
   form = formStateForItem(item),
   evidence = {},
 ) {
-  const submission = bottleFormSubmission({ kind, item }, form, evidence, "");
+  const submission = bottleFormSubmission({ kind, item }, form, evidence);
   if (submission.kind === "add") throw new Error("Expected existing bottle action");
   return JSON.parse(JSON.stringify(bottleEditPayload(submission, item))) as unknown;
 }
@@ -117,7 +117,7 @@ describe("focused bottle action payloads", () => {
       { kind: "reassign", item },
       formStateForItem(item),
       { criticReviews: [{ ratingText: "91", reviewSourceName: "Ignored" }] },
-      "target-wine",
+      { ...item, wineVintageId: "target-wine" },
     );
     if (submission.kind === "add") throw new Error("Unexpected addition");
     expect(bottleEditPayload(submission, item)).toEqual({
@@ -191,10 +191,31 @@ describe("bottle addition payloads", () => {
       ).wine,
     ).toMatchObject({ vintageStatus: "non_vintage", vintageYear: null });
   });
+  it("retains the same request on first send and retry for old and new selections", () => {
+    const form = initialFormState;
+    const legacy = {
+      siteId: "site-owner",
+      wineVintageId: "w",
+      displayName: "Old label",
+      wineryName: "Estate",
+      region: null,
+      vintageStatus: "unknown",
+      vintageLabel: "Unknown",
+      vintageYear: null,
+      grapeVarieties: [],
+    } as const;
+    const current = { ...legacy, appellation: null, brandName: null, designation: "Old label" };
+    for (const targetWine of [legacy, current]) {
+      const submission = { ...addition(form), targetWine };
+      const retry = bottleCreatePayload({ ...submission, expectedOperationId: "pending" });
+      expect(bottleCreatePayload(submission)).toEqual(retry);
+      expect(retry.expectedWine).toEqual(targetWine === legacy ? undefined : current);
+    }
+  });
   it("uses an existing wine without overwriting its facts or evidence", () => {
     const payload = bottleCreatePayload({
       ...addition(formStateForItem(inventoryItemFixture())),
-      wineVintageId: "target-wine",
+      targetWine: inventoryItemFixture({ wineVintageId: "target-wine" }),
     });
     expect(payload.wineVintageId).toBe("target-wine");
     expect(payload).not.toHaveProperty("wine");

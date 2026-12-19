@@ -76,7 +76,7 @@ describe("structured resource to form submission", () => {
       wine: { grapeVarieties, alcoholPercent: 13.125 },
       bottle: { volumeMl: 1500 },
     });
-    const correction = bottleFormSubmission({ kind: "correct-wine", item }, form, {}, "");
+    const correction = bottleFormSubmission({ kind: "correct-wine", item }, form, {});
     if (correction.kind === "add") throw new Error("Expected wine correction");
     expect(bottleEditPayload(correction, item)).toEqual({});
   });

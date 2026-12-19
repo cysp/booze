@@ -23,6 +23,120 @@ const app = new Hono<{ Bindings: Bindings }>()
   .onError(problemResponseForError);
 
 await describe("catalogue preparation conflicts", async () => {
+  const selected = {
+    wineVintageId: "selected",
+    siteId: "site",
+    wineryName: "Producer",
+    displayName: "Reserve",
+    region: null,
+    vintageLabel: "2020",
+    vintageStatus: "year",
+    vintageYear: 2020,
+    grapeVarieties: [],
+    designation: null,
+    brandName: null,
+    appellation: null,
+  };
+  for (const [path, stale, success] of [
+    ["/bottles", 422, 201],
+    ["/bottle-captures/capture/import", 409, 200],
+  ] as const) {
+    await it(`checks the selected appellation at commit and replays the original receipt for ${path}`, async () => {
+      const sqlite = setup();
+      try {
+        insertCapture(sqlite, "needs_review");
+        const payload = {
+          ...(path === "/bottles"
+            ? { operationId: crypto.randomUUID(), siteId: "site", quantity: 2 }
+            : {}),
+          wineVintageId: "selected",
+          expectedWine: selected,
+        };
+        assert.equal((await request(asD1(sqlite), path, payload)).status, stale);
+        insertWinningVintage(sqlite, "selected");
+        for (const invalid of [{ siteId: "other" }, { wineVintageId: "other" }]) {
+          const response = await request(asD1(sqlite), path, {
+            ...payload,
+            expectedWine: { ...selected, ...invalid },
+          });
+          assert.equal(response.status, 400);
+        }
+        const { d1 } = interleavedDatabase(sqlite, () => {
+          sqlite.exec("UPDATE wine_vintages SET appellation='Updated'");
+        });
+        const rejected = await request(d1, path, payload);
+        assert.equal(rejected.status, stale, await rejected.clone().text());
+        assert.match(await rejected.text(), /wine/iu);
+        for (const table of ["bottles", "addition_receipts", "mcp_tool_audit_events"]) {
+          assert.equal(sqlite.prepare(`SELECT count(*) n FROM ${table}`).get()?.["n"], 0);
+        }
+        assert.equal(
+          sqlite.prepare("SELECT status FROM bottle_captures").get()?.["status"],
+          "needs_review",
+        );
+        assert.equal(
+          sqlite.prepare("SELECT import_result_json FROM bottle_capture_runs").get()?.[
+            "import_result_json"
+          ],
+          null,
+        );
+        const fresh = { ...payload, expectedWine: { ...selected, appellation: "Updated" } };
+        const saved = await request(asD1(sqlite), path, fresh);
+        assert.equal(saved.status, success, await saved.clone().text());
+        sqlite.exec("UPDATE wine_vintages SET appellation='Another change'");
+        const replay = await request(asD1(sqlite), path, fresh);
+        assert.equal(replay.status, success);
+        assert.deepEqual(await replay.json(), await saved.json());
+        assert.equal(sqlite.prepare("SELECT count(*) n FROM bottles").get()?.["n"], 2);
+        if (path === "/bottles")
+          assert.equal((await request(asD1(sqlite), path, payload)).status, 409);
+      } finally {
+        sqlite.close();
+      }
+    });
+  }
+
+  await it("compares only recorded picker fields on an older selection", async () => {
+    const sqlite = setup();
+    try {
+      insertWinningVintage(sqlite, "selected");
+      sqlite.exec(
+        "UPDATE wine_vintages SET appellation='Updated',brand_name='Brand',designation='New'",
+      );
+      const response = await request(asD1(sqlite), "/bottles", {
+        siteId: "site",
+        wineVintageId: "selected",
+        expectedWine: {
+          ...selected,
+          appellation: undefined,
+          brandName: undefined,
+          designation: undefined,
+        },
+      });
+      assert.equal(response.status, 201, await response.clone().text());
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  await it("keeps an uncertain addition frozen if a query wrapper mentions the guard", async () => {
+    const sqlite = setup();
+    try {
+      insertWinningVintage(sqlite, "selected");
+      const { d1 } = interleavedDatabase(sqlite, () => {
+        throw new Error("Failed query: NOT NULL constraint failed: addition_receipts.result_json");
+      });
+      const response = await request(d1, "/bottles", {
+        siteId: "site",
+        wineVintageId: "selected",
+        expectedWine: selected,
+      });
+      assert.equal(response.status, 500);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   await it("aborts deliberate stock confirmation when write permission is revoked during preparation", async () => {
     const sqlite = setup();
     insertCapture(sqlite, "needs_review");

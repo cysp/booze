@@ -11,6 +11,10 @@ export const wineOptionSchema = z
     siteId: text,
     displayName: text,
     wineryName: text,
+    // Older saved selections predate comparison of these facts.
+    brandName: nullableText.optional(),
+    designation: nullableText.optional(),
+    appellation: nullableText.optional(),
     grapeVarieties: z.array(text).readonly(),
     vintageYear: nullableNumber,
     vintageStatus: z.enum(["year", "non_vintage", "unknown"]),

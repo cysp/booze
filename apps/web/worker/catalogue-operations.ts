@@ -12,9 +12,15 @@ import {
   wineConstituents,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, getTableColumns, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import {
+  expectedBottleFactsSchema,
+  expectedBottleFields,
+  type ExpectedBottleFacts,
+} from "../shared/bottle-expectations.ts";
+import { wineOptionSchema } from "../shared/wine-options.ts";
 import { additionFingerprint, additionOperationIdSchema } from "../shared/addition-operation.ts";
 import {
   bottleInputSchema,
@@ -31,6 +37,12 @@ import { formatWineDisplayName, hasWineIdentity } from "../shared/wine-identity.
 import { additionReceiptStatement, getAdditionReceipt } from "./addition-receipts.ts";
 import { requireSitePermission } from "./api/auth.ts";
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
+import { authorisedBottleQuery, bottleColumns } from "./api/catalogue-projections.ts";
+import {
+  unchangedDestination,
+  unchangedValue,
+  receiptGuardFailed,
+} from "./api/catalogue-preconditions.ts";
 import { retryCatalogueTransaction } from "./api/catalogue-transaction.ts";
 import { criticReviewInputSchema, prepareCriticReviewStatements } from "./api/critic-reviews.ts";
 import { optionalText } from "./api/ids.ts";
@@ -65,6 +77,7 @@ export const createBottleSchema = z.object({
   quantity: bottleQuantitySchema.default(1),
   wine: wineInputSchema.optional(),
   wineVintageId: entityIdSchema.optional(),
+  expectedWine: wineOptionSchema.optional(),
   allowUnidentified: z.boolean().optional(),
   bottle: bottleInputSchema.default({}),
   labelExtraction: z
@@ -80,6 +93,7 @@ export const createBottleSchema = z.object({
 });
 
 export const patchBottleSchema = z.object({
+  expected: expectedBottleFactsSchema.optional(),
   status: z.enum(["in_stock", "consumed"]).optional(),
   storageLocationId: entityIdSchema.nullable().optional(),
   positionHint: z.string().trim().max(120).optional(),
@@ -149,6 +163,10 @@ export async function addBottles(
     await requireSitePermission({ ...context, siteId, permission: "site.content.write" });
     return replay;
   }
+  const destination =
+    payload.expectedWine === undefined
+      ? undefined
+      : unchangedDestination(context, siteId, payload.wineVintageId, payload.expectedWine);
   const storageLocationId = payload.storageLocationId ?? null;
   if (storageLocationId !== null)
     await assertStorageLocationInSite({ database, siteId, storageLocationId });
@@ -216,7 +234,7 @@ export async function addBottles(
     });
     try {
       await commitOperation(context, siteId, [
-        additionReceiptStatement(database, operation, result),
+        additionReceiptStatement(database, operation, result, destination),
         audit.begin,
         ...statements,
         audit.finish(sql`${JSON.stringify(result)}`, sql`${bottleIds.length}`),
@@ -228,6 +246,8 @@ export async function addBottles(
         await requireSitePermission({ ...context, siteId, permission: "site.content.write" });
         return committed;
       }
+      if (destination !== undefined && receiptGuardFailed(error, "addition_receipts.result_json"))
+        throw selectedWineChanged(422, error);
       throw error;
     }
     return result;
@@ -301,7 +321,7 @@ async function commitBottleEdit(
       action,
       targetKind: "bottle",
       targetId: bottleId,
-      input: { bottleId, ...bottleAuditInput(payload) },
+      input: { bottleId, ...bottleAuditInput(payload), expected: undefined },
       before: bottleSnapshot(bottleId, payload),
     });
     const statements: OperationStatement[] = [...vintage.statements];
@@ -396,6 +416,7 @@ async function commitBottleEdit(
           siteId,
           moving,
           storageLocationId: payload.storageLocationId,
+          unchanged: unchangedBottleFacts(context, bottleId, payload, payload.expected),
         }),
         audit.begin,
         ...statements,
@@ -404,12 +425,13 @@ async function commitBottleEdit(
       ]);
       return bottleResult(results.at(-1));
     } catch (error) {
-      if (wineEditGuardFailed(error))
+      if (operationConstraintFailed(error, "NOT NULL constraint failed: bottles.wine_vintage_id"))
         throw new HTTPException(409, {
           message: "The wine or affected bottle count changed. Refresh before saving.",
           cause: error,
         });
       if (operationConstraintFailed(error, "NOT NULL constraint failed: bottles.site_id")) {
+        if (payload.expected !== undefined) throw bottleChanged(error);
         const current = await getBottleSiteAndVintage({ database, bottleId });
         if (moving && current.status !== "in_stock")
           throw new HTTPException(400, {
@@ -422,19 +444,25 @@ async function commitBottleEdit(
             siteId,
             storageLocationId: payload.storageLocationId,
           });
-        throw new HTTPException(409, {
-          message: "The bottle changed while saving. Refresh before saving.",
-          cause: error,
-        });
+        throw bottleChanged(error);
       }
       throw error;
     }
   });
 }
 
+function bottleChanged(cause: unknown): HTTPException {
+  return new HTTPException(409, {
+    message:
+      "The bottle or wine changed. Refresh and review the current details before trying again.",
+    cause,
+  });
+}
+
 export async function deleteBottle(
   context: OperationContext,
   bottleId: string,
+  expected?: ExpectedBottleFacts,
 ): Promise<BottleOperationResult> {
   const { database } = context;
   const { siteId } = await getBottleSiteAndVintage({ database, bottleId });
@@ -448,16 +476,28 @@ export async function deleteBottle(
     input: { bottleId },
     before: bottleSnapshot(bottleId),
   });
-  const results = await commitOperation(context, siteId, [
-    bottleGuard({ database, bottleId, siteId, moving: false }),
-    audit.begin,
-    database.delete(labelExtractions).where(eq(labelExtractions.bottleId, bottleId)),
-    database.delete(bottleLocations).where(eq(bottleLocations.bottleId, bottleId)),
-    database.delete(bottles).where(eq(bottles.id, bottleId)),
-    audit.finish(sql`'{}'`),
-    audit.read,
-  ]);
-  return bottleResult(results.at(-1));
+  try {
+    const results = await commitOperation(context, siteId, [
+      bottleGuard({
+        database,
+        bottleId,
+        siteId,
+        moving: false,
+        unchanged: unchangedBottleFacts(context, bottleId, "delete", expected),
+      }),
+      audit.begin,
+      database.delete(labelExtractions).where(eq(labelExtractions.bottleId, bottleId)),
+      database.delete(bottleLocations).where(eq(bottleLocations.bottleId, bottleId)),
+      database.delete(bottles).where(eq(bottles.id, bottleId)),
+      audit.finish(sql`'{}'`),
+      audit.read,
+    ]);
+    return bottleResult(results.at(-1));
+  } catch (error) {
+    if (operationConstraintFailed(error, "NOT NULL constraint failed: bottles.site_id"))
+      throw bottleChanged(error);
+    throw error;
+  }
 }
 
 function bottleResult(rows: unknown): BottleOperationResult {
@@ -475,13 +515,68 @@ function bottleResult(rows: unknown): BottleOperationResult {
   };
 }
 
+function unchangedBlend(expected: NonNullable<ExpectedBottleFacts["grapeConstituents"]>): SQL {
+  // Compare measurements as numbers, independent of JSON spelling (100 vs 100.0).
+  return sql`(with observed as (select value from json_each(${JSON.stringify(expected)})),
+    stored as (select g.name, c.percentage, c.blend_text from wine_constituents c
+      join grape_varieties g on g.id = c.grape_variety_id
+      where c.site_id = ${bottles.siteId} and c.wine_vintage_id = ${bottles.wineVintageId})
+    select (select count(*) from stored) = (select count(*) from observed)
+      and not exists(select * from stored except select json_extract(value,'$.name'),
+        json_extract(value,'$.percentage'), json_extract(value,'$.blendText') from observed))`;
+}
+
+function unchangedBottleFacts(
+  context: OperationContext,
+  bottleId: string,
+  action: BottlePatch | "delete",
+  expected: ExpectedBottleFacts | undefined,
+): SQL {
+  if (expected === undefined) return sql`1`;
+  const conditions = [eq(bottles.id, bottleId)];
+  const required = expectedBottleFields(action);
+  for (const key of expectedBottleFactsSchema.keyof().options) {
+    if (key === "targetWine") continue;
+    if (expected[key] === undefined) {
+      if (required.has(key))
+        throw new HTTPException(400, {
+          message: `Missing expected.${key}. Refresh the bottle details.`,
+        });
+      continue;
+    }
+    conditions.push(
+      key === "grapeConstituents"
+        ? unchangedBlend(expected[key])
+        : unchangedValue(bottleColumns[key], expected[key]),
+    );
+  }
+  if (expected.targetWine !== undefined)
+    conditions.push(
+      unchangedDestination(
+        context,
+        expected.siteId,
+        action === "delete" ? undefined : action.wineVintageId,
+        expected.targetWine,
+      ),
+    );
+  return exists(
+    authorisedBottleQuery({
+      ...context,
+      columns: { id: bottles.id },
+      where: and(...conditions),
+    }),
+  );
+}
+
 function bottleGuard({
   database,
   bottleId,
   siteId,
   moving,
   storageLocationId,
+  unchanged,
 }: {
+  readonly unchanged: SQL;
   readonly database: BoozeDatabase;
   readonly bottleId: string;
   readonly siteId: string;
@@ -493,6 +588,7 @@ function bottleGuard({
     .values({
       id: bottleId,
       siteId: sql`(select site_id from bottles where id = ${bottleId} and site_id = ${siteId}
+      and ${unchanged}
       and (${moving ? 1 : 0} = 0 or status = 'in_stock')
       and (${storageLocationId ?? null} is null or exists (select 1 from storage_locations where id = ${storageLocationId ?? null} and site_id = ${siteId})))`,
       wineVintageId: sql`(select wine_vintage_id from bottles where id = ${bottleId})`,
@@ -709,11 +805,20 @@ function bottleUpdateValues(
   };
 }
 
+function selectedWineChanged(status: 409 | 422, cause?: unknown): HTTPException {
+  return new HTTPException(status, {
+    cause,
+    message: "The selected wine changed. Refresh and choose the wine again before saving.",
+  });
+}
+
 async function existingWine({
   database,
   siteId,
   wineVintageId,
+  conflictStatus,
 }: {
+  readonly conflictStatus: 409 | 422 | undefined;
   readonly database: BoozeDatabase;
   readonly siteId: string;
   readonly wineVintageId: string;
@@ -724,7 +829,10 @@ async function existingWine({
     .where(and(eq(wineVintages.siteId, siteId), eq(wineVintages.id, wineVintageId)))
     .limit(1);
   const row = rows[0];
-  if (row === undefined) throw new HTTPException(404, { message: "Wine not found in this site" });
+  if (row === undefined) {
+    if (conflictStatus !== undefined) throw selectedWineChanged(conflictStatus);
+    throw new HTTPException(404, { message: "Wine not found in this site" });
+  }
   return { wineryId: row.wineryId, wineVintageId, statements: [] };
 }
 
@@ -787,17 +895,6 @@ function wineEditGuard({
     .onConflictDoNothing({ target: bottles.id });
 }
 
-function wineEditGuardFailed(error: unknown): boolean {
-  const seen = new Set<Error>();
-  let cause = error;
-  while (cause instanceof Error && !seen.has(cause)) {
-    seen.add(cause);
-    if (cause.message.includes("NOT NULL constraint failed: bottles.wine_vintage_id")) return true;
-    cause = cause.cause;
-  }
-  return false;
-}
-
 function unchangedWineIdentity(wine: Awaited<ReturnType<typeof wineInputForVintage>>) {
   // Titles and cloned composition depend on these facts as a group. Reject
   // mixed identity snapshots while allowing newer constituent measurements.
@@ -832,7 +929,12 @@ async function prepareCreatedWine({
       message: "Use Correct wine details to change an existing wine's reviews or awards",
     });
   }
-  return existingWine({ database, siteId, wineVintageId: payload.wineVintageId });
+  return existingWine({
+    database,
+    siteId,
+    wineVintageId: payload.wineVintageId,
+    conflictStatus: payload.expectedWine === undefined ? undefined : 422,
+  });
 }
 
 function hasWineEdits(payload: BottlePatch): boolean {
@@ -975,6 +1077,7 @@ async function prepareEditedWine({
       database,
       siteId: existing.siteId,
       wineVintageId: payload.wineVintageId,
+      conflictStatus: payload.expected?.targetWine === undefined ? undefined : 409,
     });
     return { ...target, statements: guard };
   }

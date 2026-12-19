@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- Capture imports coordinate review, receipt, permission and shared catalogue checks.
 import {
   bottleCaptureRuns,
   bottleCaptures,
@@ -8,9 +9,11 @@ import {
   wineVintages,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 
+import { unchangedDestination, receiptGuardFailed } from "./api/catalogue-preconditions.ts";
+import type { WineOption } from "../shared/wine-options.ts";
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
 import { generatedId, stableId } from "./api/ids.ts";
 import { retryCatalogueTransaction } from "./api/catalogue-transaction.ts";
@@ -56,13 +59,16 @@ type CaptureImportInput = {
   readonly workflowInstanceId: string | null;
   readonly expectedReviewRevision: number;
   readonly wineVintageId?: string | undefined;
+  readonly expectedWine?: WineOption | undefined;
 };
 
 export class CaptureImportConflictError extends HTTPException {
-  public constructor(cause?: unknown) {
+  public constructor(cause?: unknown, checkingWine = false) {
     super(409, {
       cause,
-      message: "Capture processing changed before import. Refresh the capture before trying again.",
+      message: checkingWine
+        ? "The capture or selected wine changed. Refresh the capture and choose the wine again before importing."
+        : "Capture processing changed before import. Refresh the capture before trying again.",
     });
   }
 }
@@ -132,10 +138,19 @@ async function commitCaptureImport({
 }): Promise<BottleImportResult> {
   const { candidate, database, quantity, userId } = input;
   const { captureId, runId, siteId } = claim;
+  const destination =
+    input.expectedWine === undefined
+      ? undefined
+      : unchangedDestination(input, siteId, wineVintageId, input.expectedWine);
   const vintage =
     wineVintageId === undefined
       ? await prepareWineVintage({ database, siteId, wine: candidate.wine })
-      : await getExistingVintage({ database, siteId, wineVintageId });
+      : await getExistingVintage({
+          database,
+          siteId,
+          wineVintageId,
+          checkingWine: destination !== undefined,
+        });
   const { bottleIds, statements } = createBottleStatements({
     bottleIds: await bottleIdsForCapture({ captureId, quantity, database }),
     database,
@@ -166,6 +181,7 @@ async function commitCaptureImport({
         database,
         expectedReviewRevision,
         wineVintageId,
+        destination,
         bottleIds,
         targetWineVintageId: vintage.wineVintageId,
       }),
@@ -200,7 +216,8 @@ async function commitCaptureImport({
       ),
     ]);
   } catch (error) {
-    if (isCaptureImportGuardFailure(error)) throw new CaptureImportConflictError(error);
+    if (receiptGuardFailed(error, "bottle_capture_runs.capture_id"))
+      throw new CaptureImportConflictError(error, destination !== undefined);
     throw error;
   }
   return result;
@@ -211,6 +228,7 @@ function captureImportGuardStatement({
   database,
   expectedReviewRevision,
   wineVintageId,
+  destination,
   bottleIds,
   targetWineVintageId,
 }: {
@@ -219,6 +237,7 @@ function captureImportGuardStatement({
   readonly expectedReviewRevision: number;
   readonly wineVintageId: string | undefined;
   readonly bottleIds: readonly string[];
+  readonly destination: SQL | undefined;
   readonly targetWineVintageId: string;
 }) {
   // D1 batches cannot branch on an UPDATE's affected-row count. This INSERT is
@@ -240,11 +259,12 @@ function captureImportGuardStatement({
             WHERE ${storageLocations.id} = ${bottleCaptures.storageLocationId}
               AND ${storageLocations.siteId} = ${claim.siteId}))
           AND ${
-            wineVintageId === undefined
+            destination ??
+            (wineVintageId === undefined
               ? sql`1`
               : sql`EXISTS (
             SELECT 1 FROM ${wineVintages} WHERE ${wineVintages.id} = ${wineVintageId}
-              AND ${wineVintages.siteId} = ${claim.siteId})`
+              AND ${wineVintages.siteId} = ${claim.siteId})`)
           }
           AND NOT EXISTS (SELECT 1 FROM ${bottles}
             WHERE ${inArray(bottles.id, [...bottleIds])}
@@ -256,23 +276,6 @@ function captureImportGuardStatement({
       schemaVersion: "wine-vintage-v2",
     })
     .onConflictDoNothing({ target: bottleCaptureRuns.id });
-}
-
-function isCaptureImportGuardFailure(error: unknown): boolean {
-  const seen = new Set<Error>();
-  let cause = error;
-  while (cause instanceof Error && !seen.has(cause)) {
-    seen.add(cause);
-    if (
-      /^(?:D1_ERROR: )?NOT NULL constraint failed: bottle_capture_runs\.capture_id(?:: SQLITE_CONSTRAINT(?: \(extended: SQLITE_CONSTRAINT_NOTNULL\))?)?$/u.test(
-        cause.message,
-      )
-    ) {
-      return true;
-    }
-    cause = cause.cause;
-  }
-  return false;
 }
 
 async function assertExistingBottlesMatch({
@@ -395,7 +398,9 @@ async function getExistingVintage({
   database,
   siteId,
   wineVintageId,
+  checkingWine,
 }: {
+  readonly checkingWine: boolean;
   readonly database: BoozeDatabase;
   readonly siteId: string;
   readonly wineVintageId: string;
@@ -411,6 +416,7 @@ async function getExistingVintage({
     .limit(1);
   const row = rows[0];
   if (row === undefined) {
+    if (checkingWine) throw new CaptureImportConflictError(undefined, true);
     throw new HTTPException(400, {
       message:
         "The selected wine is no longer available in this site. Refresh and choose another wine.",

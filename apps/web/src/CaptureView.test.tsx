@@ -1,5 +1,6 @@
 // oxlint-disable import/max-dependencies -- Capture behavior tests exercise summaries, canonical detail, actions, files, and accessibility.
 import { captureSummarySchema } from "../shared/capture-read-resources.ts";
+import type { WineMatch } from "../shared/wine-matches.ts";
 import type { WineOption } from "../shared/wine-options.ts";
 import { useState, type ReactElement } from "react";
 import axe from "axe-core";
@@ -60,6 +61,7 @@ function captureElement({
   captures = capturesFixture,
   isLoading = false,
   wines = [],
+  matches = [],
   onDelete = resolvedTrue,
   onImport = resolvedImport,
   onSaveReview = resolvedReview,
@@ -74,6 +76,7 @@ function captureElement({
   readonly captures?: readonly CaptureResource[];
   readonly isLoading?: boolean;
   readonly wines?: readonly WineOption[];
+  readonly matches?: readonly WineMatch[];
   readonly onDelete?: (captureId: string) => Promise<boolean>;
   readonly onImport?: CaptureImportAction;
   readonly onSaveReview?: CaptureReviewSaveAction;
@@ -92,6 +95,7 @@ function captureElement({
         input instanceof Request ? input.url : String(input),
         window.location.origin,
       );
+      if (url.pathname === "/api/wines/matches") return Response.json({ data: matches });
       if (url.pathname === "/api/wines")
         return Response.json({ data: wines, totalCount: wines.length, nextPageToken: null });
       const id = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
@@ -194,10 +198,38 @@ it("shows actionable import errors on the affected capture", async () => {
 it("passes an existing wine selection through the import action", async () => {
   const user = userEvent.setup();
   const onImport = vi.fn<CaptureImportAction>(resolvedImport);
-  renderCapture({ captures: [captureFixture({ latestRun: incompleteRun })], onImport });
+  renderCapture({
+    captures: [captureFixture({ latestRun: incompleteRun })],
+    onImport,
+    matches: [
+      {
+        ...inventoryItemFixture({
+          wineVintageId: "current-wine",
+          wineryName: "RIKARD Wines",
+          vintageYear: 2022,
+          vintageLabel: "2022",
+          displayName: "RIKARD Shiraz",
+        }),
+        matchedFields: ["wineryName", "grapeVarieties", "vintage"],
+      },
+    ],
+  });
   await openReview(user);
-  await user.click(screen.getByRole("button", { name: "Add bottles to Existing Shiraz" }));
-  expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "existing", {
+  await user.click(screen.getByText("Original extracted facts"));
+  expect(screen.getByRole("list", { name: "Original wine suggestions" })).toHaveTextContent(
+    "Existing Shiraz",
+  );
+  expect(screen.queryByRole("button", { name: /Existing Shiraz/u })).not.toBeInTheDocument();
+  await user.click(
+    await screen.findByRole("button", { name: /Use this wine: 2022 RIKARD Shiraz, current-wine/u }),
+  );
+  expect(onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
+  expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "current-wine", {
+    expectedWine: expect.objectContaining({
+      wineVintageId: "current-wine",
+      appellation: "Orange GI",
+    }) as unknown,
     expectedReviewRevision: 0,
   });
 });
@@ -636,6 +668,10 @@ it.each([
   expect(onImport).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
   expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "second-wine", {
+    expectedWine: expect.objectContaining({
+      wineVintageId: "second-wine",
+      appellation: "Orange GI",
+    }) as unknown,
     expectedReviewRevision: 2,
   });
 });
@@ -722,6 +758,7 @@ it("can reuse a depleted wine after saving capture corrections", async () => {
   await user.click(screen.getByRole("option", { name: /depleted-wine/u }));
   await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
   expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "depleted-wine", {
+    expectedWine: depletedWine,
     expectedReviewRevision: 1,
   });
 });

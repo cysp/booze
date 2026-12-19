@@ -33,7 +33,7 @@ export type BottleAddSubmit = WineEvidence & {
   readonly expectedOperationId?: string;
   readonly kind: "add";
   readonly form: FormState;
-  readonly wineVintageId?: string | undefined;
+  readonly targetWine?: WineOption | undefined;
 };
 export type BottleEditSubmit =
   | {
@@ -47,26 +47,41 @@ export type BottleEditSubmit =
         readonly kind: "correct-wine";
         readonly wine?: WinePatchInput | undefined;
       })
-  | { readonly kind: "reassign"; readonly wineVintageId: string }
+  | { readonly kind: "reassign"; readonly targetWine: WineOption }
   | (WineEvidence & { readonly kind: "reassign"; readonly wine: WineInput });
 export type BottleModalSubmit = BottleAddSubmit | BottleEditSubmit;
 export type BottleModalSubmitResult =
   | { readonly ok: true }
   | {
       readonly message: string;
+      readonly conflict?: { readonly latest: InventoryItem; readonly load: () => void };
       readonly ok: false;
       readonly retryOperationId?: string | undefined;
     };
 
-export function bottleCreatePayload(submission: BottleAddSubmit): BottlePatch {
+export function bottleCreatePayload(
+  submission: BottleAddSubmit,
+): BottlePatch & { readonly expectedWine?: WineOption } {
   const { form } = submission;
   const bottle = newBottleFacts(form);
   const storage = {
     storageLocationId: form.storageLocationId === "" ? null : form.storageLocationId,
     positionHint: form.position,
   };
-  if (submission.wineVintageId !== undefined && submission.wineVintageId !== "") {
-    return { ...storage, bottle, wineVintageId: submission.wineVintageId };
+  const { targetWine } = submission;
+  if (targetWine !== undefined) {
+    // Pre-upgrade selections lack these keys. Keep their original request
+    // shape stable whether they were first submitted before or after reload.
+    const legacySelection =
+      targetWine.appellation === undefined &&
+      targetWine.designation === undefined &&
+      targetWine.brandName === undefined;
+    return {
+      ...storage,
+      bottle,
+      wineVintageId: targetWine.wineVintageId,
+      ...(legacySelection ? {} : { expectedWine: targetWine }),
+    };
   }
   return {
     ...storage,
@@ -119,8 +134,8 @@ export function bottleEditPayload(submission: BottleEditSubmit, item: InventoryI
       return {
         wineEditScope: "bottle",
         expectedWineVintageId: item.wineVintageId,
-        ...("wineVintageId" in submission
-          ? { wineVintageId: submission.wineVintageId }
+        ...("targetWine" in submission
+          ? { wineVintageId: submission.targetWine.wineVintageId }
           : {
               wine: submission.wine,
               allowUnidentified: submission.allowUnidentified,
@@ -138,10 +153,9 @@ export function bottleFormSubmission(
   action: BottleFormAction,
   draft: FormState,
   evidence: WineEvidence,
-  wineVintageId: string,
+  targetWine?: WineOption,
 ): BottleModalSubmit {
-  if (action.kind === "add")
-    return { kind: "add", form: draft, ...evidence, wineVintageId: wineVintageId || undefined };
+  if (action.kind === "add") return { kind: "add", form: draft, ...evidence, targetWine };
   switch (action.kind) {
     case "move":
       return {
@@ -165,9 +179,9 @@ export function bottleFormSubmission(
         ...evidence,
       };
     case "reassign":
-      return wineVintageId === ""
+      return targetWine === undefined
         ? { kind: "reassign", wine: newWineFacts(draft), ...evidence }
-        : { kind: "reassign", wineVintageId };
+        : { kind: "reassign", targetWine };
     default: {
       const exhaustive: never = action;
       return exhaustive;

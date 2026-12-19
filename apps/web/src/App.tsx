@@ -431,10 +431,10 @@ function CatalogueWorkspace({
                 locations={locations}
                 sites={writableSites}
                 onClose={bottleController.closeBottleDialog}
-                onDelete={async () => bottleController.deleteBottle(bottleDialog.item.id)}
+                onDelete={async () => bottleController.deleteBottle(bottleDialog.item)}
                 onStatusChange={async (bottleStatus) =>
                   bottleController.updateBottle({
-                    bottleId: bottleDialog.item.id,
+                    item: bottleDialog.item,
                     payload: { status: bottleStatus },
                   })
                 }
