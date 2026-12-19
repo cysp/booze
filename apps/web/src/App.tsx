@@ -258,31 +258,29 @@ function CatalogueWorkspace({
         <p className="cellar-status" aria-live="polite" role="status">
           {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
         </p>
-        {area === "inventory" ? (
-          <section className="hero-band" aria-label="Cellar summary">
-            <dl>
-              <div>
-                <dt>In stock bottles</dt>
-                <dd>{summary.inStockBottleCount}</dd>
-              </div>
-              <div>
-                <dt id="drink-queue-label">Drink queue</dt>
-                <dd>
-                  <Button
-                    aria-labelledby="drink-queue-label drink-queue-count"
-                    id="drink-queue-count"
-                    label={String(summary.drinkQueueBottleCount)}
-                    onClick={urlState.openDrinkQueue}
-                  />
-                </dd>
-              </div>
-              <div>
-                <dt>Captures</dt>
-                <dd>{summary.captures.actionable + summary.captures.processing}</dd>
-              </div>
-            </dl>
-          </section>
-        ) : null}
+        <section className="hero-band" aria-label="Cellar summary">
+          <dl>
+            <div>
+              <dt>In stock bottles</dt>
+              <dd>{summary.inStockBottleCount}</dd>
+            </div>
+            <div>
+              <dt id="drink-queue-label">Drink queue</dt>
+              <dd>
+                <Button
+                  aria-labelledby="drink-queue-label drink-queue-count"
+                  id="drink-queue-count"
+                  label={String(summary.drinkQueueBottleCount)}
+                  onClick={urlState.openDrinkQueue}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>Captures</dt>
+              <dd>{summary.captures.actionable + summary.captures.processing}</dd>
+            </div>
+          </dl>
+        </section>
 
         {refreshIssues.map((issue) => (
           <Banner
