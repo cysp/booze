@@ -8,3 +8,4 @@ dist
 .wrangler
 .agents
 .playwright-mcp
+/apps/web/test-results/
