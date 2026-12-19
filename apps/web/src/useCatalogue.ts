@@ -53,6 +53,7 @@ const defaultOptions: Options = {
   inventoryPath: "/api/bottles?limit=50",
   captureView: "action",
 };
+const emptySites: readonly SiteItem[] = [];
 const emptySummary = {
   inStockBottleCount: 0,
   drinkQueueBottleCount: 0,
@@ -73,6 +74,7 @@ type CatalogueController = {
   readonly items: readonly InventorySummaryItem[];
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
+  readonly sitesLoaded: boolean;
   readonly summary: CatalogueSummary;
   readonly beginOperation: () => CatalogueOperation;
   readonly isLoading: boolean;
@@ -89,7 +91,7 @@ export function useCatalogue(
   options: Options = defaultOptions,
 ): CatalogueController {
   const [locations, setLocations] = useState<readonly LocationItem[]>([]);
-  const [sites, setSites] = useState<readonly SiteItem[]>([]);
+  const [sites, setSites] = useState<readonly SiteItem[] | null>(null);
   const [summary, setSummary] = useState(emptySummary);
   const [isLoadingShared, setIsLoadingShared] = useState(true);
   const [status, setStatusValue] = useState("Loading cellar data...");
@@ -225,7 +227,7 @@ export function useCatalogue(
         if (!active()) return;
         // A confirmed deletion supersedes cached write access even if the next read fails.
         if (deletedSiteId !== undefined)
-          setSites((current) => current.filter((site) => site.id !== deletedSiteId));
+          setSites((current) => current?.filter((site) => site.id !== deletedSiteId) ?? null);
         // Inactive page controllers skip their reads.
         const requests: Promise<unknown>[] = [loadLight("summary"), latestCaptureRefresh.current()];
         if (refresh === "catalogue")
@@ -360,7 +362,7 @@ export function useCatalogue(
     const { setStatus } = beginOperation();
     setIsLoadingShared(true);
     setLocations([]);
-    setSites([]);
+    setSites(null);
     setSummary(emptySummary);
     setIssues({});
     knownPending.current.clear();
@@ -446,7 +448,8 @@ export function useCatalogue(
     beginOperation,
     isLoading: isLoadingShared || inventory.isLoading,
     locations,
-    sites,
+    sites: sites ?? emptySites,
+    sitesLoaded: sites !== null,
     summary,
     refreshIssues,
     refreshSites,

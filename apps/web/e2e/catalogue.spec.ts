@@ -1075,3 +1075,43 @@ test.describe("phone theme", () => {
     await page.screenshot({ path: testInfo.outputPath("phone-destructive-error.png") });
   });
 });
+
+test("can photograph the next wine while the previous one is processing", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Capture", exact: true }).click();
+  const choose = page.getByRole("button", { name: "Choose bottle photos" });
+  await expect(choose).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("phone-acquisition.png"), fullPage: true });
+  await expect(choose).toBeInViewport();
+  const camera = page.locator('input[capture="environment"]');
+  const requests: string[] = [];
+  await page.route("**/api/additions/bottle-captures", async (route) => {
+    requests.push(route.request().postDataBuffer()?.toString() ?? "");
+    await route.fulfill({
+      status: 201,
+      json: { data: { captureId: "queued-" + requests.length, intakeComplete: true } },
+    });
+  });
+  await page.getByRole("combobox", { name: "Bottle location" }).click();
+  await page.getByRole("option", { name: /Left rack$/u }).click();
+  const quantity = page.locator("input[name=quantity]");
+  const position = page.getByRole("textbox", { name: "Position note" });
+  await quantity.fill("3");
+  await position.fill("A2");
+  for (const name of ["first.jpg", "second.jpg"]) {
+    await camera.setInputFiles({ name, buffer: Buffer.from(name), mimeType: "image/jpeg" });
+    await page.getByRole("button", { name: "Submit capture" }).click();
+    await expect(choose).toBeEnabled();
+    await expect(quantity).toHaveValue("1");
+    await expect(position).toHaveValue("");
+  }
+  expect(requests).toHaveLength(2);
+  for (const body of requests) expect(body).toContain("location-rack");
+  expect(requests[0]).toContain("first.jpg");
+  expect(requests[0]).toContain("A2");
+  expect(requests[1]).toContain("second.jpg");
+  expect(requests[1]).not.toContain("first.jpg");
+  expect(requests[1]).not.toContain("A2");
+});

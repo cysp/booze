@@ -22,24 +22,40 @@ export function BottleFactFields({
   originalForm,
   adding,
 }: FieldsProps & { readonly adding: boolean }): ReactElement {
+  const identifiers = (
+    <FieldGrid
+      control={control}
+      originalForm={originalForm}
+      fields={[
+        { label: "Bottle number", name: "bottleNumber", placeholder: "Physical bottle reference" },
+        { label: "Barcode", name: "barcode", placeholder: "9342675000444" },
+        { label: "Lot code", name: "lotCode", placeholder: "L23051" },
+      ]}
+    />
+  );
   return (
     <section className="form-section">
       <h3>Bottle facts</h3>
-      <FieldGrid
-        control={control}
-        originalForm={originalForm}
-        fields={[
-          { label: "Bottle size", name: "bottleVolumeMl", placeholder: "750ml", required: !adding },
-          {
-            label: "Bottle number",
-            name: "bottleNumber",
-            placeholder: "Physical bottle reference",
-          },
-          { label: "Barcode", name: "barcode", placeholder: "9342675000444" },
-          { label: "Lot code", name: "lotCode", placeholder: "L23051" },
-        ]}
-      />
-      {adding ? <BottleQuantityInput control={control} /> : null}
+      <div className={adding ? "field-row bottle-quantity" : "field-row"}>
+        {adding ? <BottleQuantityInput control={control} /> : null}
+        <BottleTextInput
+          control={control}
+          originalForm={originalForm}
+          label="Bottle size"
+          name="bottleVolumeMl"
+          placeholder="750ml"
+          required={!adding}
+          description={adding ? "750 ml default" : undefined}
+        />
+      </div>
+      {adding ? (
+        <details>
+          <summary>Bottle identifiers</summary>
+          {identifiers}
+        </details>
+      ) : (
+        identifiers
+      )}
       <BottleTextArea
         control={control}
         originalForm={originalForm}
@@ -91,16 +107,18 @@ export function BottleStorageFields({
           if (selection.storageLocationId === "") setValue("position", "", { shouldDirty: true });
         }}
       />
-      <BottleTextInput
-        control={control}
-        label="Position note"
-        name="position"
-        placeholder="Row 3, slot 2"
-        disabled={storageLocationId === ""}
-        description={
-          storageLocationId === "" ? "Choose a location to add a position note." : undefined
-        }
-      />
+      {adding && storageLocationId === "" ? null : (
+        <BottleTextInput
+          control={control}
+          label="Position note"
+          name="position"
+          placeholder="Row 3, slot 2"
+          disabled={storageLocationId === ""}
+          description={
+            storageLocationId === "" ? "Choose a location to add a position note." : undefined
+          }
+        />
+      )}
     </section>
   );
 }

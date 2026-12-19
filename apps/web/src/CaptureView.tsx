@@ -43,6 +43,7 @@ import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
   readonly onShowAll: () => void;
+  readonly onAddBottle?: () => void;
   readonly linkedCapture?: CaptureLink | undefined;
   readonly captures: readonly CaptureSummary[];
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -90,6 +91,7 @@ export type CaptureSubmitResult =
 export function CaptureArea({
   linkedCapture,
   onShowAll,
+  onAddBottle,
   captures,
   getAuthHeaders,
   counts,
@@ -118,10 +120,7 @@ export function CaptureArea({
 }: CaptureAreaProps): ReactElement {
   const photos = useCapturePhotos(form.siteId);
   const { files, result: submitResult } = photos;
-  const [fileSelectionMessage, setFileSelectionMessage] = useState<string | null>(null);
   const [isQuantityTouched, setIsQuantityTouched] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const quantityValidation = validateBottleQuantity(form.quantity);
 
   async function submitCapture(): Promise<void> {
@@ -133,11 +132,13 @@ export function CaptureArea({
     await photos.submit(async (selected) => onSubmit(form, selected));
   }
 
+  if (photos.restoring) return <p role="status">Checking for unfinished captures…</p>;
   if (linkedCapture)
     return (
       <LinkedCaptureReview
         key={linkedCapture.id}
         link={linkedCapture}
+        locations={locations}
         onShowAll={onShowAll}
         getAuthHeaders={getAuthHeaders}
         writableSiteIds={writableSiteIds}
@@ -150,8 +151,22 @@ export function CaptureArea({
     <section className="workspace" aria-labelledby="capture-title">
       <div className="workspace-header">
         <div>
-          <p>Capture</p>
           <h2 id="capture-title">Photograph bottles</h2>
+          <p>One wine at a time. Keep taking photos while earlier labels are read.</p>
+        </div>
+        <div className="card-actions">
+          {counts.actionable + counts.processing > 0 ? (
+            <Button
+              variant="secondary"
+              label={`Review queue (${counts.actionable + counts.processing})`}
+              onClick={() => {
+                document.querySelector<HTMLElement>("#capture-queue")?.focus();
+              }}
+            />
+          ) : null}
+          {onAddBottle && writableSiteIds.size > 0 ? (
+            <Button variant="ghost" label="Enter manually" onClick={onAddBottle} />
+          ) : null}
         </div>
       </div>
 
@@ -165,8 +180,8 @@ export function CaptureArea({
             void submitCapture();
           }}
         >
-          <div className="form-section">
-            <h3>Location</h3>
+          <fieldset className="capture-inputs" disabled={isSaving} inert={isSaving}>
+            <PhotoPicker photos={photos} />
             <BottleLocationPicker
               idPrefix="capture-storage"
               locations={locations}
@@ -184,14 +199,11 @@ export function CaptureArea({
                 });
               }}
             />
-            <div className="field-row">
+            <div className="field-row capture-facts">
               <TextInput
                 autoComplete="off"
                 htmlName="capturePosition"
                 isDisabled={form.storageLocationId === ""}
-                {...(form.storageLocationId === ""
-                  ? { description: "Choose a location to add a position note." }
-                  : {})}
                 label="Position note"
                 placeholder="Row 3, slot 2"
                 value={form.position}
@@ -214,104 +226,40 @@ export function CaptureArea({
                 }}
               />
             </div>
-          </div>
-
-          <div className="form-section">
-            <h3>Images</h3>
-            <div className="capture-file-control">
-              <div>
-                <label htmlFor="capture-bottle-photos">
-                  Bottle photos <span>Required</span>
-                </label>
-                <p id="capture-bottle-photos-description">
-                  Add up to four clear label and bottle photos. {files.length} of{" "}
-                  {MAX_CAPTURE_FILES} selected.
-                </p>
-              </div>
-              <Button
-                isDisabled={files.length >= MAX_CAPTURE_FILES}
-                label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
-                onClick={() => {
-                  fileInputRef.current?.click();
-                }}
-              />
-              {/* ASTRYX FileInput 0.1.8 nests its native input inside role="button"
-                  and forwards aria-required to that role. Keep this input as a
-                  sibling of the ASTRYX trigger until upstream semantics are revalidated. */}
-              <input
-                ref={fileInputRef}
-                accept="image/*,.heic,.heif"
-                aria-describedby="capture-bottle-photos-description"
-                className="capture-file-input"
-                id="capture-bottle-photos"
-                multiple
-                tabIndex={-1}
-                type="file"
-                onChange={(event) => {
-                  const selected = [...(event.currentTarget.files ?? [])];
-                  const result = mergeCaptureFiles(files, selected);
-                  setFileSelectionMessage(
-                    result.rejectedCount === 0
-                      ? null
-                      : result.rejectedCount === 1
-                        ? `Only ${MAX_CAPTURE_FILES} photos can be attached. 1 extra file was not added.`
-                        : `Only ${MAX_CAPTURE_FILES} photos can be attached. ${result.rejectedCount} extra files were not added.`,
-                  );
-                  photos.select(result.files);
-                  event.currentTarget.value = "";
-                }}
-              />
-            </div>
-            {fileSelectionMessage === null ? null : (
-              <Banner role="alert" status="warning" title={fileSelectionMessage} />
-            )}
-            {files.length === 0 ? null : (
-              <ul className="photo-list" aria-label="Selected bottle photos">
-                {files.map((file) => (
-                  <SelectedPhoto
-                    file={file}
-                    key={`${file.name}-${file.size}-${file.type}-${file.lastModified}`}
-                    onRemove={() => {
-                      photos.remove(file);
-                    }}
-                  />
-                ))}
-              </ul>
-            )}
+          </fieldset>
+          <Button
+            isDisabled={files.length === 0}
+            isLoading={isSaving}
+            label="Submit capture"
+            type="submit"
+            variant="primary"
+          />
+          {submitResult === null ||
+          (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
+          onCancelAddition === undefined ? null : (
             <Button
-              isDisabled={files.length === 0}
-              isLoading={isSaving}
-              label="Submit capture"
-              type="submit"
-              variant="primary"
+              label="Start another capture"
+              isDisabled={isSaving}
+              type="button"
+              onClick={() => {
+                onCancelAddition(form.siteId);
+                photos.clearResult();
+              }}
             />
-            {submitResult === null ||
-            (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
-            onCancelAddition === undefined ? null : (
-              <Button
-                label="Start another capture"
-                isDisabled={isSaving}
-                type="button"
-                onClick={() => {
-                  onCancelAddition(form.siteId);
-                  photos.clearResult();
-                }}
-              />
-            )}
-            {/* Submission outcomes are already announced by the app's persistent status region. */}
-            {submitResult === null ? null : (
-              <Banner
-                status={
-                  submitResult.kind === "submitted"
-                    ? "success"
-                    : submitResult.kind === "failed"
-                      ? "error"
-                      : "warning"
-                }
-                title={submitResult.message}
-              />
-            )}
-          </div>
+          )}
+          {/* Submission outcomes are already announced by the app's persistent status region. */}
+          {submitResult === null ? null : (
+            <Banner
+              status={
+                submitResult.kind === "submitted"
+                  ? "success"
+                  : submitResult.kind === "failed"
+                    ? "error"
+                    : "warning"
+              }
+              title={submitResult.message}
+            />
+          )}
         </form>
       )}
 
@@ -447,6 +395,7 @@ function useCaptureDetail(
 }
 
 function LinkedCaptureReview({
+  locations,
   link,
   onShowAll,
   getAuthHeaders,
@@ -456,7 +405,7 @@ function LinkedCaptureReview({
   onSaveReview,
 }: Pick<
   CaptureAreaProps,
-  "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
+  "locations" | "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
 > & {
   readonly link: CaptureLink;
   readonly onShowAll: () => void;
@@ -510,6 +459,7 @@ function LinkedCaptureReview({
           <AddedBottles capture={capture} onOpenBottle={onOpenBottle} />
           {canReview || dirty ? (
             <CaptureReview
+              locations={locations}
               capture={capture}
               getAuthHeaders={getAuthHeaders}
               canWrite={writableSiteIds.has(capture.siteId)}
@@ -522,6 +472,112 @@ function LinkedCaptureReview({
       ) : null}
       <Button label="Refresh capture details" isDisabled={busy} onClick={refresh} />
     </section>
+  );
+}
+
+function PhotoPicker({
+  photos,
+}: {
+  readonly photos: ReturnType<typeof useCapturePhotos>;
+}): ReactElement {
+  const [fileSelectionMessage, setFileSelectionMessage] = useState<string | null>(null);
+  const { files } = photos;
+
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  function selectFiles(input: HTMLInputElement) {
+    const selected = [...(input.files ?? [])];
+    const result = mergeCaptureFiles(files, selected);
+    setFileSelectionMessage(
+      result.rejectedCount === 0
+        ? null
+        : result.rejectedCount === 1
+          ? `Only ${MAX_CAPTURE_FILES} photos can be attached. 1 extra file was not added.`
+          : `Only ${MAX_CAPTURE_FILES} photos can be attached. ${result.rejectedCount} extra files were not added.`,
+    );
+    photos.select(result.files);
+    input.value = "";
+  }
+
+  return (
+    <>
+      <div className="capture-file-control">
+        <div>
+          <label htmlFor="capture-bottle-photos">
+            Bottle photos <span>Required</span>
+          </label>
+          <p id="capture-bottle-photos-description">
+            Front, back or detail of the same wine. {files.length} of {MAX_CAPTURE_FILES} selected.
+          </p>
+        </div>
+        <div className="capture-sources">
+          <Button
+            label="Take photo"
+            variant={files.length === 0 ? "primary" : "secondary"}
+            isDisabled={files.length >= MAX_CAPTURE_FILES}
+            onClick={() => {
+              cameraRef.current?.click();
+            }}
+          />
+          <input
+            ref={cameraRef}
+            aria-label="Take a label photo"
+            type="file"
+            capture="environment"
+            accept="image/*"
+            tabIndex={-1}
+            className="capture-file-input"
+            onChange={(event) => {
+              selectFiles(event.currentTarget);
+            }}
+          />
+          <Button
+            isDisabled={files.length >= MAX_CAPTURE_FILES}
+            label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
+            onClick={() => {
+              fileInputRef.current?.click();
+            }}
+          />
+        </div>
+        {/* ASTRYX FileInput 0.1.8 nests its native input inside role="button"
+                  and forwards aria-required to that role. Keep this input as a
+                  sibling of the ASTRYX trigger until upstream semantics are revalidated. */}
+        <input
+          ref={fileInputRef}
+          accept="image/*,.heic,.heif"
+          aria-describedby="capture-bottle-photos-description"
+          className="capture-file-input"
+          id="capture-bottle-photos"
+          multiple
+          tabIndex={-1}
+          type="file"
+          onChange={(event) => {
+            selectFiles(event.currentTarget);
+          }}
+        />
+      </div>
+      {fileSelectionMessage === null || files.length < MAX_CAPTURE_FILES ? null : (
+        <Banner role="alert" status="warning" title={fileSelectionMessage} />
+      )}
+      {files.length === 0 ? null : (
+        <ul className="photo-list" aria-label="Selected bottle photos">
+          {files.map((file) => (
+            <SelectedPhoto
+              file={file}
+              key={`${file.name}-${file.size}-${file.type}-${file.lastModified}`}
+              onRemove={() => {
+                photos.remove(file);
+              }}
+            />
+          ))}
+        </ul>
+      )}
+      <p className="field-hint">
+        {photos.recoveryMessage ??
+          "Unfinished photos can be recovered in this tab for up to 24 hours."}
+      </p>
+    </>
   );
 }
 
@@ -612,13 +668,13 @@ function CaptureDashboard({
     <>
       <div className="capture-list-header">
         <div>
-          <h3 ref={sectionHeadingRef} tabIndex={-1}>
+          <h3 id="capture-queue" ref={sectionHeadingRef} tabIndex={-1}>
             {actualView === "all" ? "All captures" : "Action needed"}
           </h3>
           <p>
             {counts.actionable === 0
               ? "No captures need action."
-              : `${counts.actionable} capture${counts.actionable === 1 ? "" : "s"} need action.`}
+              : `${counts.actionable} capture${counts.actionable === 1 ? " needs" : "s need"} action.`}
             {counts.processing === 0
               ? null
               : ` ${counts.processing} processing. Progress updates automatically.`}
@@ -825,10 +881,12 @@ function CaptureCard({
           <dt>Quantity</dt>
           <dd>{capture.quantity}</dd>
         </div>
-        <div>
-          <dt>Candidate</dt>
-          <dd>{candidateLabel(detail?.reviewCandidate ?? detail?.latestRun?.importCandidate)}</dd>
-        </div>
+        {detail === null ? null : (
+          <div>
+            <dt>Candidate</dt>
+            <dd>{candidateLabel(detail.reviewCandidate ?? detail.latestRun?.importCandidate)}</dd>
+          </div>
+        )}
         <div>
           <dt>Issue</dt>
           <dd>
@@ -864,6 +922,7 @@ function CaptureCard({
       ) : null}
       {detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
         <CaptureReview
+          locations={locations}
           capture={detail}
           getAuthHeaders={getAuthHeaders}
           canWrite={canWrite}

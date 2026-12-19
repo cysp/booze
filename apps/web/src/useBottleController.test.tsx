@@ -88,7 +88,7 @@ describe("direct bottle detail and explicit mutations", () => {
       expect(shared.setStatus).not.toHaveBeenCalledWith("Bottle details loaded.");
       expect(result.current.dialog).toEqual({ kind: "add" });
       if (source === "storage")
-        expect(result.current.addFormDefaults.storageLocationId).toBe("location-top");
+        expect(result.current.addAction.form.storageLocationId).toBe("location-top");
     },
   );
   it("rereads direct details after a confirmed edit and catalogue refresh", async () => {

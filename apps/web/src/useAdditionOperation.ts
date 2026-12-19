@@ -11,23 +11,38 @@ export class PendingAdditionChangedError extends Error {
   }
 }
 
-// Only a digest and random ID live in this tab's session storage. Drafts and
-// image bytes stay in the form. Reselecting identical photos after reload can
-// reconcile an uncertain request; this is not a persistent offline upload queue.
+function storageKey(kind: "bottles" | "capture", scope: string, siteId: string): string {
+  return `booze:addition:v1:${kind}:${encodeURIComponent(scope)}:${encodeURIComponent(siteId)}`;
+}
+
+export function storedAdditionId(
+  kind: "bottles" | "capture",
+  scope: string,
+  siteId: string,
+): string | undefined {
+  return readPending(storageKey(kind, scope, siteId))?.operationId;
+}
+
+// Keep the receipt identity separate from editable drafts. A retry must
+// reproduce the original request, including the bytes of every photo.
 export function useAdditionOperation(
   kind: "bottles" | "capture",
   scope: string,
 ): {
-  readonly operationId: (siteId: string, input: unknown) => Promise<string>;
+  readonly operationId: (
+    siteId: string,
+    input: unknown,
+    onPersistenceFailure?: () => void,
+  ) => Promise<string>;
   readonly clear: (siteId: string) => void;
 } {
   const pending = useRef(new Map<string, PendingAddition>());
-  function storageKey(siteId: string): string {
-    return `booze:addition:v1:${kind}:${encodeURIComponent(scope)}:${encodeURIComponent(siteId)}`;
-  }
-
-  async function operationId(siteId: string, input: unknown): Promise<string> {
-    const key = storageKey(siteId);
+  async function operationId(
+    siteId: string,
+    input: unknown,
+    onPersistenceFailure?: () => void,
+  ): Promise<string> {
+    const key = storageKey(kind, scope, siteId);
     const fingerprint = await additionFingerprint(input);
     const current = pending.current.get(key) ?? readPending(key);
     if (current !== undefined && current.fingerprint !== fingerprint)
@@ -37,13 +52,14 @@ export function useAdditionOperation(
     try {
       sessionStorage.setItem(key, JSON.stringify(value));
     } catch {
-      /* In-memory retries still work when browser storage is unavailable. */
+      // An anonymous restored draft could be submitted twice after a lost acknowledgement.
+      onPersistenceFailure?.();
     }
     return value.operationId;
   }
 
   function clear(siteId: string): void {
-    const key = storageKey(siteId);
+    const key = storageKey(kind, scope, siteId);
     try {
       sessionStorage.removeItem(key);
     } catch {
