@@ -905,6 +905,43 @@ it("resumes an off-page correction against fresh authorised details after anothe
   expect(screen.queryByRole("button", { name: "Close details" })).toBeNull();
 });
 
+it.each(["link", "dashboard"])(
+  "refreshes the active %s after an import started in the other view",
+  async (destination) => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<boolean>();
+    const onImport = vi.fn<CaptureImportAction>(async () => {
+      await pending.promise;
+      return { ok: true };
+    });
+    const capture = captureFixture({ latestRun: incompleteRun });
+    const linked = {
+      captures: [capture],
+      onImport,
+      linkedCapture: { id: capture.id, revision: 0 },
+    };
+    const dashboard = { captures: [capture], onImport };
+    const { rerender } = renderCapture(destination === "link" ? dashboard : linked);
+    if (destination === "link") await openReview(user);
+    const confirm = { name: "Add bottles as new wine" };
+    await user.click(await screen.findByRole("button", confirm));
+    expect(onImport).toHaveBeenCalledOnce();
+    rerender(captureElement(destination === "link" ? linked : { captures: [], onImport }));
+    await screen.findByRole("textbox", { name: "Bottle notes" });
+    detailFixtures.set(capture.id, {
+      ...capture,
+      status: "imported",
+      importedBottleIds: ["added"],
+    });
+    await act(async () => {
+      pending.resolve(true);
+      await pending.promise;
+    });
+    expect(screen.queryByRole("button", confirm)).not.toBeInTheDocument();
+    expect(screen.getByText("View added bottles")).toBeVisible();
+  },
+);
+
 it("holds the save lock across remounts and uses the acknowledged revision even before the read catches up", async () => {
   const user = userEvent.setup();
   const pending = Promise.withResolvers<boolean>();
