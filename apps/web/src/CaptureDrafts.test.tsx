@@ -208,6 +208,46 @@ it("keeps the selection in memory when storage fails and clears the warning on r
   expect(tab.result.current.photos.recoveryMessage).toBeNull();
 });
 
+it("keeps a pending upload recoverable across a temporary photo read failure", async () => {
+  vi.spyOn(storage, "savePhotos").mockResolvedValue();
+  const remove = vi.spyOn(storage, "deletePhotos").mockResolvedValue();
+  vi.spyOn(storage, "loadPhotos")
+    .mockRejectedValueOnce(new Error("Read aborted"))
+    .mockResolvedValue([...files]);
+  const selected = [...files];
+  const operationId = crypto.randomUUID();
+  const tab = openTab();
+  act(() => {
+    tab.result.current.photos.select(selected);
+  });
+  sessionStorage.setItem(
+    "booze:addition:v1:capture:person:site-owner",
+    JSON.stringify({ operationId, fingerprint: "0".repeat(64) }),
+  );
+  markCapturePending("person", selected, operationId);
+  tab.unmount();
+
+  const interrupted = openTab();
+  expect((await interrupted.restored()).photos.reselect).toBe(true);
+  interrupted.unmount();
+  expect(remove).not.toHaveBeenCalled();
+
+  const reopened = openTab();
+  const { photos } = await reopened.restored();
+  expect(photos.files).toEqual(files);
+  expect(photos.expectedOperationId).toBe(operationId);
+  expect(reopened.setForm).toHaveBeenCalledWith(form);
+  reopened.unmount();
+
+  vi.mocked(storage.loadPhotos).mockRejectedValueOnce(new Error("Read aborted"));
+  const revoked = openTab();
+  expect((await revoked.restored()).photos.reselect).toBe(true);
+  revoked.changeSites([]);
+  expect(remove).toHaveBeenCalledOnce();
+  revoked.unmount();
+  expect((await openTab().restored()).photos.files).toHaveLength(0);
+});
+
 it("an abandoned read cannot forget the selection being recovered by a new workspace", async () => {
   const pending = Promise.withResolvers<readonly File[]>();
   vi.spyOn(storage, "savePhotos").mockResolvedValue();

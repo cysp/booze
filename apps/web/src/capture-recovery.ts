@@ -148,7 +148,8 @@ export async function persistPhotos(
   const handle = handles.get(files);
   if (handle === null) return false;
   if (files.length === 0) {
-    clearCapturePhotos(scope);
+    // A failed read retains its handle. Removal and access loss create a new empty selection.
+    if (handle === undefined) clearCapturePhotos(scope);
     return true;
   }
   if (handle === undefined) clearCapturePhotos(scope);
@@ -197,8 +198,10 @@ export async function recoverPhotos(
       reselect: saved.reselect === true,
     };
   } catch {
-    // Only the active workspace may clear an unusable handle, after restore.
-    return { files: [], form: saved.form, operationId: saved.operationId, reselect: true };
+    // A later read may succeed. Keep the original selection until it is replaced or cleared.
+    const files: readonly File[] = [];
+    handles.set(files, saved.id);
+    return { files, form: saved.form, operationId: saved.operationId, reselect: true };
   }
 }
 
