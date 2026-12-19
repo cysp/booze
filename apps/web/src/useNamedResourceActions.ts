@@ -147,6 +147,7 @@ export function useNamedResourceActions({
     await completeMutation({
       refresh: "catalogue",
       successMessage: definition.deleteSuccessMessage,
+      ...(kind === "site" ? { deletedSiteId: id } : {}),
     });
     return true;
   }

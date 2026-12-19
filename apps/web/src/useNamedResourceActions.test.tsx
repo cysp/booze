@@ -260,6 +260,7 @@ describe("useNamedResourceActions", () => {
     expect(setStatus).toHaveBeenCalledWith(example.pendingStatus);
     expect(completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
+      ...(example.kind === "site" ? { deletedSiteId: example.id } : {}),
       successMessage: example.successMessage,
     });
   });
