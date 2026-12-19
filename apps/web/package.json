@@ -36,7 +36,7 @@
   "devDependencies": {
     "@astryxdesign/build": "0.7.28",
     "@astryxdesign/cli": "0.7.28",
-    "@cloudflare/vite-plugin": "1.72.3",
+    "@cloudflare/vite-plugin": "2.2.0",
     "@cloudflare/workers-types": "5.20261216.1",
     "@playwright/test": "1.66.0",
     "@stylexjs/unplugin": "0.19.2",
@@ -52,6 +52,6 @@
     "unplugin": "2.3.11",
     "vite": "8.4.4",
     "vitest": "5.1.2",
-    "wrangler": "4.175.0"
+    "wrangler": "4.176.0"
   }
 }
