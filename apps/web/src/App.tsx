@@ -170,6 +170,7 @@ function CatalogueWorkspace({
     beginOperation,
     getAuthHeaders,
     writableSites,
+    sitesLoaded,
     refreshSites,
   });
   const captureController = useCaptureController({
@@ -403,7 +404,13 @@ function CatalogueWorkspace({
                 }}
               />
             )}
-
+          </Suspense>
+        </LazyLoadErrorBoundary>
+        <LazyLoadErrorBoundary
+          description="Reload the application to reopen the bottle."
+          title="Bottle details could not be loaded"
+        >
+          <Suspense fallback={<p role="status">Opening bottle…</p>}>
             {bottleDialog.kind === "add" ? (
               <BottleModal
                 getAuthHeaders={getAuthHeaders}

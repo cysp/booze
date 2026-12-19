@@ -262,14 +262,14 @@ export function storageLocationLabel(
 export function storagePath(
   item: Pick<
     InventorySummaryItem,
-    "siteName" | "storageLocationId" | "storageLocationName" | "positionHint"
+    "siteId" | "siteName" | "storageLocationId" | "storageLocationName" | "positionHint"
   >,
   locations: readonly LocationItem[],
+  sites: readonly SiteItem[] = [],
 ): string {
-  const location = locations.find((candidate) => candidate.id === item.storageLocationId);
   return [
-    item.siteName,
-    location?.path ?? item.storageLocationName ?? "No storage location",
+    siteLabel({ id: item.siteId, name: item.siteName }, sites),
+    storageLocationLabel(item, locations) ?? "No storage location",
     item.positionHint,
   ]
     .filter((value) => value !== null && value !== "")

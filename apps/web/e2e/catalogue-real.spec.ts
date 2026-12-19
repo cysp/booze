@@ -408,11 +408,14 @@ test("replays interrupted photo intake after reload and restores review edits wi
   await submit.click();
   await expect(page.getByRole("button", { name: "Start another capture" })).toBeVisible();
   expect(capturesInD1()).toEqual([{ id: received[0], quantity: 4 }]);
+  await expect(page.locator("input[name=quantity]")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Take photo" })).toBeDisabled();
   await page.reload();
   await expect(page.getByRole("list", { name: "Selected bottle photos" })).toContainText(
     "label.png",
   );
   await expect(page.locator("input[name=quantity]")).toHaveValue("4");
+  await expect(page.locator("input[name=quantity]")).toBeDisabled();
   expect(received).toHaveLength(1);
   await submit.click();
   await expect(page.getByRole("list", { name: "Selected bottle photos" })).toHaveCount(0);

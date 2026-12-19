@@ -62,7 +62,13 @@ export function BottleLocationPicker({
       isDisabled={sites.length === 0}
       label="Bottle location"
       options={options}
-      placeholder={sites.length === 0 ? "Create a site first" : "Choose site or location"}
+      placeholder={
+        sites.length === 0
+          ? "Create a site first"
+          : selectedStorageLocationId === ""
+            ? "Choose site or location"
+            : "Saved location unavailable"
+      }
       value={selectedValue}
       onChange={(value: string) => {
         onChange(resolveBottleLocation(value, sites, locations));

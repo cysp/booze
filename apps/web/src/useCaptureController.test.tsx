@@ -155,3 +155,43 @@ it("keeps dot segments and long capture IDs in the body for review, confirmation
     );
   }
 });
+
+it("releases the camera after intake even while the catalogue refresh is outstanding", async () => {
+  const refresh = Promise.withResolvers<null>();
+  const started = Promise.withResolvers<null>();
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ data: { captureId: "one", intakeComplete: true } }),
+  );
+  const { result } = renderHook(() =>
+    useCaptureController({
+      additionScope: "slow-directory",
+      beginOperation: () => ({
+        setStatus: vi.fn<(status: string) => void>(),
+        completeMutation: async () => {
+          started.resolve(null);
+          await refresh.promise;
+        },
+      }),
+      getAuthHeaders: async () => ({}),
+      refreshSites: vi.fn(),
+      writableSites: sitesFixture,
+    }),
+  );
+  let completed = false;
+  await act(async () => {
+    void result.current.submitCapture(result.current.captureForm, []).then(() => {
+      completed = true;
+      return null;
+    });
+    await started.promise;
+  });
+  try {
+    expect(result.current.isSaving).toBe(false);
+    expect(completed).toBe(true);
+  } finally {
+    await act(async () => {
+      refresh.resolve(null);
+      await refresh.promise;
+    });
+  }
+});

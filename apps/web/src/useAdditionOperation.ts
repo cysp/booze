@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { additionFingerprint, additionOperationIdSchema } from "../shared/addition-operation.ts";
 
 type PendingAddition = { readonly fingerprint: string; readonly operationId: string };
@@ -33,18 +33,30 @@ export function useAdditionOperation(
     siteId: string,
     input: unknown,
     onPersistenceFailure?: () => void,
+    expectedOperationId?: string,
   ) => Promise<string>;
-  readonly clear: (siteId: string) => void;
+  readonly clear: (siteId: string, discardDraft?: () => void) => void;
 } {
   const pending = useRef(new Map<string, PendingAddition>());
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   async function operationId(
     siteId: string,
     input: unknown,
     onPersistenceFailure?: () => void,
+    expectedOperationId?: string,
   ): Promise<string> {
     const key = storageKey(kind, scope, siteId);
     const fingerprint = await additionFingerprint(input);
+    if (!active.current) throw new Error("The addition workspace closed.");
     const current = pending.current.get(key) ?? readPending(key);
+    if (expectedOperationId !== undefined && current?.operationId !== expectedOperationId)
+      throw new PendingAdditionChangedError();
     if (current !== undefined && current.fingerprint !== fingerprint)
       throw new PendingAdditionChangedError();
     const value = current ?? { fingerprint, operationId: crypto.randomUUID() };
@@ -58,7 +70,10 @@ export function useAdditionOperation(
     return value.operationId;
   }
 
-  function clear(siteId: string): void {
+  function clear(siteId: string, discardDraft?: () => void): void {
+    // A former workspace may acknowledge a request after a new one resumed it.
+    if (!active.current) return;
+    discardDraft?.();
     const key = storageKey(kind, scope, siteId);
     try {
       sessionStorage.removeItem(key);

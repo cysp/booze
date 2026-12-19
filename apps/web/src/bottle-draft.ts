@@ -59,6 +59,24 @@ function draftKey(scope: string, siteId: string): string {
   return `booze:bottle-draft:v1:${encodeURIComponent(scope)}:${encodeURIComponent(siteId)}`;
 }
 
+// Check all of this actor's drafts, including deleted sites that are no
+// longer in the directory. Keep operation IDs so later retries remain safe.
+export function purgeInaccessibleBottleDrafts(
+  scope: string,
+  writableSites: readonly SiteItem[],
+): void {
+  const prefix = draftKey(scope, "");
+  const allowed = new Set(writableSites.map((site) => draftKey(scope, site.id)));
+  try {
+    for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith(prefix) === true && !allowed.has(key)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Recovery independently checks the current writable directory.
+  }
+}
+
 export function clearBottleDraft(scope: string, siteId: string): void {
   try {
     sessionStorage.removeItem(draftKey(scope, siteId));

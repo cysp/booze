@@ -1,5 +1,9 @@
 // oxlint-disable import/max-dependencies -- Catalogue controllers coordinate domain payloads, durable addition identity, and mutation feedback.
-import { clearBottleDraft, markBottleDraftSent } from "./bottle-draft.ts";
+import {
+  clearBottleDraft,
+  markBottleDraftSent,
+  purgeInaccessibleBottleDrafts,
+} from "./bottle-draft.ts";
 import type { BottleAddAction } from "./bottle-payload.ts";
 import { wineOptionSchema } from "../shared/wine-options.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
@@ -87,6 +91,7 @@ export type CaptureController = {
   readonly submitCapture: (
     form: CaptureFormState,
     files: readonly File[],
+    expectedOperationId?: string,
   ) => Promise<CaptureSubmitResult>;
 };
 
@@ -109,14 +114,19 @@ export function useBottleController({
   beginOperation,
   getAuthHeaders,
   writableSites,
+  sitesLoaded,
   refreshSites,
 }: SharedControllerContext & {
   readonly writableSites: readonly SiteItem[];
+  readonly sitesLoaded?: boolean;
   readonly refreshSites?: () => Promise<void>;
 }): BottleController {
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
   const [dialog, setDialog] = useState<BottleDialog>({ kind: "closed" });
   const addition = useAdditionOperation("bottles", additionScope);
+  useLayoutEffect(() => {
+    if (sitesLoaded === true) purgeInaccessibleBottleDrafts(additionScope, writableSites);
+  }, [additionScope, sitesLoaded, writableSites]);
   function cancelAddition(siteId: string): void {
     clearBottleDraft(additionScope, siteId);
     addition.clear(siteId);
@@ -189,9 +199,14 @@ export function useBottleController({
         quantity: quantity.value,
       };
       const headers = await getAuthHeaders();
-      const operationId = await addition.operationId(form.siteId, payload, () => {
-        clearBottleDraft(additionScope, form.siteId);
-      });
+      const operationId = await addition.operationId(
+        form.siteId,
+        payload,
+        () => {
+          clearBottleDraft(additionScope, form.siteId);
+        },
+        submission.expectedOperationId,
+      );
       markBottleDraftSent(additionScope, form.siteId, operationId);
       sent = true;
       const response = await writeCatalogueJson("/api/additions/bottles", "POST", headers, {
@@ -217,8 +232,9 @@ export function useBottleController({
         storageLocationId: form.storageLocationId,
         location: form.location,
       });
-      clearBottleDraft(additionScope, form.siteId);
-      addition.clear(form.siteId);
+      addition.clear(form.siteId, () => {
+        clearBottleDraft(additionScope, form.siteId);
+      });
       setDialog((current) =>
         current === dialog && current.kind === "add" ? { kind: "closed" } : current,
       );
@@ -417,6 +433,7 @@ export function useCaptureController({
   async function submitCapture(
     form: CaptureFormState,
     files: readonly File[],
+    expectedOperationId?: string,
   ): Promise<CaptureSubmitResult> {
     const { setStatus, completeMutation } = beginOperation();
     if (form.siteId === "") {
@@ -431,6 +448,7 @@ export function useCaptureController({
     }
     setIsSaving(true);
     setStatus("Submitting capture...");
+    let sent = false;
     try {
       const operationId = await addition.operationId(
         form.siteId,
@@ -451,6 +469,7 @@ export function useCaptureController({
         () => {
           clearCapturePhotos(additionScope, files);
         },
+        expectedOperationId,
       );
       markCapturePending(additionScope, files, operationId);
       const formData = new FormData();
@@ -464,6 +483,7 @@ export function useCaptureController({
       for (const file of files) {
         formData.append("images", file);
       }
+      sent = true;
       const response = await fetch("/api/additions/bottle-captures", {
         method: "POST",
         headers: await getAuthHeaders(),
@@ -471,7 +491,8 @@ export function useCaptureController({
       });
       if (!response.ok) {
         checkCaptureAccess(response);
-        if ([400, 413, 415, 422].includes(response.status)) addition.clear(form.siteId);
+        const invalid = [400, 413, 415, 422].includes(response.status);
+        if (invalid) addition.clear(form.siteId);
         const message = await responseErrorMessage(response);
         const statusMessage =
           response.status >= 500
@@ -480,7 +501,7 @@ export function useCaptureController({
               ? "Capture was not submitted."
               : `Capture failed: ${message}`;
         setStatus(statusMessage);
-        return { kind: "failed", message: statusMessage };
+        return { kind: "failed", message: statusMessage, retryUnchanged: !invalid };
       }
       let responsePayload: unknown;
       try {
@@ -488,7 +509,8 @@ export function useCaptureController({
       } catch {
         const message =
           "Capture is saved, but upload completion could not be confirmed. Keep these photos and retry the same capture.";
-        await completeMutation({ refresh: "captures", successMessage: message });
+        setStatus(message);
+        void completeMutation({ refresh: "captures", successMessage: message });
         return { kind: "pending", message };
       }
       const data = objectProperty(responsePayload, "data");
@@ -498,22 +520,26 @@ export function useCaptureController({
         const message =
           captureSubmitErrorMessage(responsePayload) ??
           "Capture is saved, but its image upload is incomplete. Keep these photos and retry the same capture.";
-        await completeMutation({ refresh: "captures", successMessage: message });
+        setStatus(message);
+        void completeMutation({ refresh: "captures", successMessage: message });
         return { kind: "pending", message };
       }
-      clearCapturePhotos(additionScope, files);
-      addition.clear(form.siteId);
+      addition.clear(form.siteId, () => {
+        clearCapturePhotos(additionScope, files);
+      });
       setCaptureForm((current) =>
         current === form ? { ...current, quantity: "1", position: "" } : current,
       );
       const message = captureSubmitErrorMessage(responsePayload);
       if (message !== null) {
         const statusMessage = `Capture saved: ${message}`;
-        await completeMutation({ refresh: "catalogue", successMessage: statusMessage });
+        setStatus(statusMessage);
+        void completeMutation({ refresh: "catalogue", successMessage: statusMessage });
         return { kind: "saved_with_error", message: statusMessage };
       }
       const statusMessage = "Capture submitted. Review the extracted draft before adding bottles.";
-      await completeMutation({ refresh: "catalogue", successMessage: statusMessage });
+      setStatus(statusMessage);
+      void completeMutation({ refresh: "catalogue", successMessage: statusMessage });
       return { kind: "submitted", message: statusMessage };
     } catch (error) {
       const message =
@@ -521,7 +547,7 @@ export function useCaptureController({
           ? error.message
           : "The capture submission could not be confirmed. Your photos are still here; retry without changing them to check the same capture.";
       setStatus(message);
-      return { kind: "failed", message };
+      return { kind: "failed", message, retryUnchanged: sent };
     } finally {
       setIsSaving(false);
     }

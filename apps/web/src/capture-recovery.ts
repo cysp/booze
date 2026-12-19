@@ -173,7 +173,7 @@ export async function recoverPhotos(
 ): Promise<{
   files: readonly File[];
   form: CaptureFormState;
-  pending: boolean;
+  operationId: string | undefined;
 } | null> {
   const saved = readSelection(scope);
   if (!saved) return null;
@@ -187,10 +187,10 @@ export async function recoverPhotos(
     const files = await loadPhotos(saved.id);
     if (readSelection(scope)?.id !== saved.id) return null;
     handles.set(files, saved.id);
-    return { files, form: saved.form, pending };
+    return { files, form: saved.form, operationId: saved.operationId };
   } catch {
     // Only the active workspace may clear an unusable handle, after restore.
-    return { files: [], form: saved.form, pending };
+    return { files: [], form: saved.form, operationId: saved.operationId };
   }
 }
 
