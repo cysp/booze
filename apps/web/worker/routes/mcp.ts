@@ -1,4 +1,4 @@
-import { createD1SessionClient } from "@chikachow/booze-db";
+import { createD1Client } from "@chikachow/booze-db";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -24,7 +24,7 @@ export const mcpRoutes = new Hono<{ Bindings: Bindings }>()
   .options("/mcp", () => new Response(null, { headers: mcpCorsHeaders(), status: 204 }))
   .all("/mcp", async (context) => {
     const requestUrl = new URL(context.req.url);
-    const database = createD1SessionClient(context.env.DB.withSession("first-primary"));
+    const database = createD1Client(context.env.DB.withSession("first-primary"));
     const authenticatedUser = await authenticateMcpUser({
       database,
       headers: context.req.raw.headers,
@@ -62,7 +62,7 @@ async function authenticateMcpUser({
   request,
   secretKey,
 }: {
-  readonly database: ReturnType<typeof createD1SessionClient>;
+  readonly database: ReturnType<typeof createD1Client>;
   readonly headers: Headers;
   readonly request: Request;
   readonly secretKey: string | undefined;

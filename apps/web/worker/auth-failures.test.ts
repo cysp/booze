@@ -84,10 +84,8 @@ await it("keeps OAuth persistence and verification outages distinct from rejecte
     sqlite.close();
   });
   const database = asD1(sqlite);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The test adapter implements the session queries used by authentication.
-  database.withSession = () => database as unknown as D1DatabaseSession;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- This route uses no capture bindings.
-  const bindings = { DB: database, CLERK_SECRET_KEY: "test-oauth" } as Bindings;
+  const withSession = context.mock.fn(database.withSession.bind(database));
+  const bindings = { DB: { withSession }, CLERK_SECRET_KEY: "test-oauth" };
   let verificationStatus = 200;
   context.mock.method(globalThis, "fetch", async () =>
     Response.json({ subject: "oauth_user" }, { status: verificationStatus }),
@@ -106,6 +104,7 @@ await it("keeps OAuth persistence and verification outages distinct from rejecte
     "CREATE TRIGGER reject_user BEFORE INSERT ON users BEGIN SELECT RAISE(ABORT, 'database unavailable'); END",
   );
   assert.equal((await post()).status, 500);
+  assert.deepEqual(withSession.mock.calls[0]?.arguments, ["first-primary"]);
   verificationStatus = 503;
   assert.equal((await post()).status, 503);
   verificationStatus = 401;

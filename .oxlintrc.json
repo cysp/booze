@@ -24,11 +24,7 @@
       }
     },
     {
-      "files": [
-        "apps/web/src/test/setup.ts",
-        "apps/web/worker/mcp.test.ts",
-        "packages/db/src/client.ts"
-      ],
+      "files": ["apps/web/src/test/setup.ts"],
       "rules": {
         "typescript/no-deprecated": "off"
       }
