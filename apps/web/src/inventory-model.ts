@@ -221,8 +221,12 @@ export function wineDisplayBrand(item: InventorySummaryItem): string {
   return item.wineryName;
 }
 
-export function bottleTitle(item: InventorySummaryItem): string {
-  return [item.vintageLabel, item.displayName].filter((value) => value !== "").join(" ");
+export function bottleTitle(
+  item: Pick<InventorySummaryItem, "vintageStatus" | "vintageLabel" | "displayName">,
+): string {
+  return [item.vintageStatus === "unknown" ? "" : item.vintageLabel, item.displayName]
+    .filter((value) => value !== "")
+    .join(" ");
 }
 
 export function locationItems(
@@ -294,27 +298,35 @@ export function bottleSubtitle(
   return [wineryLabel, storagePath(item, locations)].filter((value) => value !== "").join(" - ");
 }
 
-export function wineOrigin(item: InventorySummaryItem): string {
+export function wineOrigin(
+  item: Pick<InventorySummaryItem, "appellation" | "region" | "country">,
+): string {
   return [item.appellation, item.region, item.country]
     .filter((value) => value !== null && value !== "")
     .join(" / ");
 }
 
-export function grapeSummary(item: InventorySummaryItem): string {
+export function grapeSummary(item: Pick<InventorySummaryItem, "grapeVarieties">): string {
   return item.grapeVarieties.length === 0 ? "Grapes not set" : item.grapeVarieties.join(", ");
 }
 
-export function bottleFacts(item: InventorySummaryItem): string {
+export function bottleFacts(
+  item: Pick<InventorySummaryItem, "alcoholPercent" | "volumeMl">,
+): string {
   return [item.alcoholPercent === null ? null : `${item.alcoholPercent}%`, `${item.volumeMl}ml`]
     .filter((value) => value !== null && value !== "")
     .join(" / ");
 }
 
-export function drinkWindow(item: InventorySummaryItem): string {
+export function drinkWindow(
+  item: Pick<InventorySummaryItem, "drinkFromYear" | "drinkToYear">,
+): string {
   if (item.drinkFromYear === null && item.drinkToYear === null) {
     return "No window";
   }
-  return `${item.drinkFromYear ?? "?"}-${item.drinkToYear ?? "?"}`;
+  if (item.drinkFromYear === null) return `Through ${item.drinkToYear}`;
+  if (item.drinkToYear === null) return `From ${item.drinkFromYear}`;
+  return `${item.drinkFromYear}–${item.drinkToYear}`;
 }
 
 export function drinkLabel(status: InventoryItem["drinkStatus"]): string {
@@ -397,4 +409,8 @@ export function siteLabel(
   return sites.some((candidate) => candidate.id !== site.id && candidate.name === site.name)
     ? `${site.name} (${site.id})`
     : site.name;
+}
+
+export function countLabel(count: number, singular: string): string {
+  return count === 1 ? `${count} ${singular}` : `${count} ${singular}s`;
 }

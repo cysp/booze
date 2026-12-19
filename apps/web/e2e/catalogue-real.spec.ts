@@ -115,8 +115,8 @@ test("persists physical bottle additions, moves, consumed history and restore th
   );
 
   await page.reload();
-  await expect(page.getByText("3 bottles shown", { exact: true }).last()).toBeVisible();
-  await page.getByText("Choose a bottle to view details", { exact: true }).click();
+  await expect(page.getByText("3 bottles", { exact: true }).last()).toBeVisible();
+  await page.getByText("Choose a bottle", { exact: true }).click();
   const targetId = bottleIds[0] ?? "";
   await page
     .getByRole("listitem")
@@ -142,6 +142,11 @@ test("persists physical bottle additions, moves, consumed history and restore th
     ),
   );
 
+  await detail.getByRole("button", { exact: true, name: "Close" }).click();
+  const moved = page.getByRole("listitem").filter({ hasText: "Target slot" }).getByRole("button");
+  await expect(moved).toBeFocused();
+  await moved.click();
+  await expect(detail.getByText(targetId, { exact: true })).toBeVisible();
   await detail.getByRole("button", { exact: true, name: "Mark consumed" }).click();
   await page
     .getByRole("dialog", { exact: true, name: "Mark consumed" })
@@ -164,6 +169,7 @@ test("persists physical bottle additions, moves, consumed history and restore th
   await expect(page.locator(".bottle-card")).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath("desktop-consumed-history.png") });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /Filters/u }).click();
   await expect(page.getByRole("radio", { exact: true, name: "Consumed" })).toBeChecked();
   await page.screenshot({ path: testInfo.outputPath("phone-consumed-history.png") });
   await page.getByRole("button", { exact: true, name: "View details" }).click();
@@ -179,7 +185,7 @@ test("persists physical bottle additions, moves, consumed history and restore th
   await detail.getByRole("button", { exact: true, name: "Close" }).click();
   await expect(page.locator(".bottle-card")).toHaveCount(0);
   await page.getByRole("radio", { exact: true, name: "In stock" }).click();
-  await expect(page.getByText("3 bottles shown", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText("3 bottles", { exact: true }).last()).toBeVisible();
   expect(bottleRows(siteId)).toEqual(
     originalRows.map((row) =>
       row["id"] === targetId
@@ -243,7 +249,7 @@ test("retries a lost addition acknowledgement with the committed native D1 recei
     ),
   ).toEqual(receiptBeforeRetry);
   await page.reload();
-  await expect(page.getByText("2 bottles shown", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText("2 bottles", { exact: true }).last()).toBeVisible();
 });
 
 test("reviews a photo capture before committing the corrected bottles through the local Worker", async ({
@@ -533,7 +539,7 @@ test("compares identical labels by record and protects a shared correction from 
     (row) => row["wine_vintage_id"] === original.wineVintageId,
   );
   expect(related).toHaveLength(2);
-  await page.getByText("Choose a bottle to view details", { exact: true }).click();
+  await page.getByText("Choose a bottle", { exact: true }).click();
   const id = original.bottleIds[0] ?? "";
   await page
     .getByRole("listitem")
@@ -642,4 +648,89 @@ test("a changed selected wine unlocks the addition and preserves the physical dr
   await save.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(bottleRows(siteId)).toHaveLength(2);
+});
+
+test("browses a whole case across pages and repeats the selected size and rack", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, firstLocationId, secondLocationId } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  let wineId: string | undefined;
+  for (const [storageLocationId, volumeMl, quantity] of [
+    [firstLocationId, 750, 24],
+    [firstLocationId, 750, 24],
+    [firstLocationId, 750, 3],
+    [secondLocationId, 1500, 1],
+  ] as const) {
+    const result = await request.post("/api/additions/bottles", {
+      headers,
+      data: {
+        operationId: crypto.randomUUID(),
+        siteId,
+        storageLocationId,
+        quantity,
+        positionHint: "Old position",
+        bottle: { volumeMl, notes: "Old notes" },
+        ...(wineId === undefined
+          ? { wine: { wineryName: "Home estate", designation: "Long paddock" } }
+          : { wineVintageId: wineId }),
+      },
+    });
+    expect(result.status(), await result.text()).toBe(201);
+    wineId = additionSchema.parse(await result.json()).data.wineVintageId;
+  }
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  const card = page.getByRole("article");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("52 bottles");
+  await expect(card).toContainText("51 × 750ml");
+  await expect(card).toContainText("1 × 1500ml");
+  await expect(card.getByText("Choose a bottle", { exact: true })).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: testInfo.outputPath("phone-stock.png") });
+  await card.getByText("Add more", { exact: true }).click();
+  await card.getByRole("button", { name: /Second shelf .*1500ml/u }).click();
+  const save = page.getByRole("button", { name: "Save bottle", exact: true });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: testInfo.outputPath("repeat-form.png") });
+  await save.click();
+  await expect(card).toContainText("53 bottles");
+  expect(
+    nativeRows(
+      "SELECT b.wine_vintage_id,b.volume_ml,l.storage_location_id,l.position_hint FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.site_id=? AND b.notes IS NULL",
+      siteId,
+    ),
+  ).toEqual([
+    {
+      wine_vintage_id: wineId,
+      volume_ml: 1500,
+      storage_location_id: secondLocationId,
+      position_hint: null,
+    },
+  ]);
+  await page.goto("/?storageLocationId=" + encodeURIComponent(firstLocationId));
+  await expect(card).toContainText("51 bottles");
+  await expect(card).not.toContainText("Second shelf");
+  await card.getByText("Choose a bottle", { exact: true }).click();
+  await card.getByRole("button", { name: "Load more" }).click();
+  const last = card.getByRole("button", { name: "View details for bottle 51" });
+  await expect(last).toBeFocused();
+  await last.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("First rack");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(last).toBeFocused();
+  await card.getByRole("button", { name: "Add more", exact: true }).click();
+  await expect(dialog.getByText(wineId ?? "", { exact: true })).toBeVisible();
+  await save.click();
+  await expect(card).toContainText("52 bottles");
+  expect(
+    nativeRows(
+      "SELECT count(*) AS n FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.site_id=? AND b.volume_ml=750 AND l.storage_location_id=? AND b.notes IS NULL AND l.position_hint IS NULL",
+      siteId,
+      firstLocationId,
+    ),
+  ).toEqual([{ n: 1 }]);
 });

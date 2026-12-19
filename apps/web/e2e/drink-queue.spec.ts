@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { expect, nativeRows, test } from "./local-worker-fixtures.ts";
 
-test("opens the whole drink queue and locates a physical bottle on its second page", async ({
+test("prioritises the whole drink queue and locates an individual bottle", async ({
   page,
   request,
   localCatalogue,
@@ -56,17 +56,28 @@ test("opens the whole drink queue and locates a physical bottle on its second pa
   await expect(page).toHaveURL(/\/\?drink=queue$/u);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Drink queue", exact: true })).toBeVisible();
-  await expect(page.getByText("Showing 50 of 51 matching bottles", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Load more" }).click();
-  await expect(page.getByText("Showing 51 of 51 matching bottles", { exact: true })).toBeVisible();
-  const card = page.getByRole("article").filter({ hasText: target.position_hint });
-  await card.getByText("Choose a bottle to view details").click();
+  await expect(page.getByText("51 bottles across 3 wines")).toBeVisible();
+  const cards = page.getByRole("article");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.nth(0)).toContainText("Past window");
+  await expect(cards.nth(1)).toContainText("Drink soon");
+  await expect(cards.nth(2)).toContainText("Drink now");
+  await expect(cards.nth(0)).toContainText("First rack");
+  const card = page
+    .getByRole("article")
+    .filter({ hasText: target.position_hint.replace(" row", "") });
+  await card.getByText("Choose a bottle").click();
   await card.getByRole("listitem").filter({ hasText: target.id }).getByRole("button").click();
   const detail = page.getByRole("dialog", { name: "Bottle details" });
   await expect(detail.getByText(target.id, { exact: true })).toBeVisible();
   await expect(detail.getByText(target.position_hint, { exact: true })).toBeVisible();
   await expect(detail.getByText("First rack", { exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Review missing windows" }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("Unknown");
+  await page.goBack();
+  await expect(cards).toHaveCount(3);
   await page.goBack();
   await expect(page).toHaveURL(/area=management&status=consumed&q=unrelated&siteId=elsewhere/u);
 });

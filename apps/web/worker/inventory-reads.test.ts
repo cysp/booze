@@ -7,12 +7,13 @@ import { Hono } from "hono";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { catalogueSummarySchema } from "../shared/catalogue-summary.ts";
 import { calculateDrinkStatus } from "../shared/drink-status.ts";
-import { inventoryPageSchema } from "../shared/inventory-queries.ts";
+import { inventoryPageSchema, wineInventoryPageSchema } from "../shared/inventory-queries.ts";
 import { wineDetailResponseSchema, wineOptionsPageSchema } from "../shared/wine-resources.ts";
 import { problemResponseForError } from "./api/http.ts";
 import { userIdForClerkUser } from "./api/ids.ts";
 import { drinkStatusExpression, getBottle, queryInventory } from "./api/inventory.ts";
-import { inventoryQuerySchema } from "./api/read-query-inputs.ts";
+import { queryWineInventory } from "./api/wine-inventory.ts";
+import { inventoryQuerySchema, wineInventoryQuerySchema } from "./api/read-query-inputs.ts";
 import { listBottleSummaries } from "./mcp/bottles.ts";
 import { searchBottlesInputSchema } from "./mcp/schemas.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
@@ -589,5 +590,218 @@ await describe("bounded authorized catalogue reads", async () => {
       });
       assert.equal(page.totalCount, 1, expected);
     }
+  });
+});
+
+await describe("wine inventory", async () => {
+  await it("counts the entire filtered wine and pages only those physical choices", async (context) => {
+    const fixture = setup();
+    context.after(() => {
+      fixture.sqlite.close();
+    });
+    for (let index = 0; index < 55; index += 1) fixture.add(`case-${index}`);
+    fixture.add("loose");
+    fixture.add("hidden", "private-wine");
+    fixture.add("consumed", "wine", "consumed");
+    fixture.add("other", "other-wine");
+    fixture.sqlite.exec(`
+      INSERT INTO bottles(id,site_id,wine_vintage_id) VALUES ('shared-bottle','shared','empty');
+      INSERT INTO bottle_locations(bottle_id,site_id,storage_location_id,position_hint)
+        SELECT id,site_id,case when id='case-0' then 'root' else 'leaf' end,'Top'
+        FROM bottles WHERE id LIKE 'case-%' OR id='other';
+      UPDATE bottles SET volume_ml=1500 WHERE id='case-1';
+    `);
+    const read = async (query: string) => {
+      const response = await fixture.get("/wine-inventory?" + query);
+      assert.equal(response.status, 200, await response.clone().text());
+      return wineInventoryPageSchema.parse(await response.json());
+    };
+    const all = await read("");
+    assert.equal(all.bottleCount, 58);
+    assert.equal(all.totalCount, 3);
+    assert.deepEqual(all.facets.drinkStatuses, ["drink-now", "unknown"]);
+    assert.deepEqual(all.facets.grapeVarieties, ["Grenache (Garnacha, Alicante)", "Shiraz"]);
+    assert.equal(
+      all.data.find((row) => row.wineVintageId === "empty")?.singleBottleId,
+      "shared-bottle",
+    );
+    assert.equal(all.data.find((row) => row.wineVintageId === "other-wine")?.positionHint, "Top");
+    const wine = all.data.find((row) => row.wineVintageId === "wine");
+    assert.equal(wine?.bottleCount, 56);
+    assert.equal(wine.singleBottleId, null);
+    assert.equal(wine.positionHint, null);
+    assert.deepEqual(
+      wine.stock.map((group) => [group.storageLocationId, group.volumeMl, group.bottleCount]),
+      [
+        ["leaf", 750, 53],
+        [null, 750, 1],
+        ["leaf", 1500, 1],
+        ["root", 750, 1],
+      ],
+    );
+    const filter = new URLSearchParams({
+      storageLocationId: "leaf",
+      query: "Top",
+      siteId: "site",
+      grapeVariety: "Grenache (Garnacha, Alicante)",
+      drinkStatus: "drink-now",
+      drinkQueue: "true",
+    });
+    const filtered = await read(filter.toString());
+    assert.equal(filtered.totalCount, 1);
+    assert.equal(filtered.bottleCount, 54);
+    assert.equal(filtered.data[0]?.bottleCount, 54);
+    assert.deepEqual(
+      filtered.data[0]?.stock.map((group) => group.storageLocationId),
+      ["leaf", "leaf"],
+    );
+    assert.equal((await read("status=consumed")).data[0]?.singleBottleId, "consumed");
+    assert.equal((await read("siteId=private")).totalCount, 0);
+    assert.equal((await fixture.get("/wine-inventory?status=any")).status, 400);
+    assert.equal(
+      (await fixture.get("/wine-inventory?status=consumed&drinkQueue=true")).status,
+      400,
+    );
+    assert.equal(
+      (await fixture.get("/wine-inventory?status=consumed&drinkStatus=hold")).status,
+      400,
+    );
+    filter.delete("grapeVariety");
+    filter.set("wineVintageId", "wine");
+    const first = inventoryPageSchema.parse(await (await fixture.get(`/bottles?${filter}`)).json());
+    assert.equal(first.totalCount, 54);
+    assert.ok(first.nextPageToken !== null);
+    const response = await app.request(
+      "http://localhost/bottles/query",
+      {
+        method: "POST",
+        headers: { "x-dev-user": "reader", "content-type": "application/json" },
+        body: JSON.stringify({ ...Object.fromEntries(filter), pageToken: first.nextPageToken }),
+      },
+      { DB: fixture.d1 },
+    );
+    const last = inventoryPageSchema.parse(await response.json());
+    const ids = [...first.data, ...last.data].map((bottle) => bottle.id);
+    assert.deepEqual(new Set(ids), new Set(Array.from({ length: 54 }, (_, i) => `case-${i + 1}`)));
+    fixture.sqlite.exec(
+      "UPDATE bottle_locations SET storage_location_id='root' WHERE bottle_id='case-1'; UPDATE bottles SET status='consumed' WHERE id='case-2'",
+    );
+    assert.equal((await read("storageLocationId=leaf")).bottleCount, 53);
+    fixture.sqlite.exec("UPDATE bottles SET status='in_stock' WHERE id='case-2'");
+    assert.equal((await read("storageLocationId=leaf")).bottleCount, 54);
+  });
+
+  await it("paginates wine identities with a bounded location preview and unchanged total", async (context) => {
+    const fixture = setup();
+    context.after(() => {
+      fixture.sqlite.close();
+    });
+    const opaqueId = "a" + "蓮🍷".repeat(2000);
+    fixture.sqlite
+      .prepare(
+        "INSERT INTO wine_vintages(id,site_id,base_name,display_name,vintage_label) VALUES (?,'site','Reserve','Same name','Unknown')",
+      )
+      .run(opaqueId);
+    for (let i = 0; i < 64; i += 1) {
+      fixture.add(`b-${i}`, opaqueId);
+      fixture.sqlite
+        .prepare("INSERT INTO storage_locations(id,site_id,name) VALUES(?,'site','Rack')")
+        .run(`r-${i}`);
+      fixture.sqlite
+        .prepare(
+          "INSERT INTO bottle_locations(bottle_id,site_id,storage_location_id) VALUES(?,'site',?)",
+        )
+        .run(`b-${i}`, `r-${i}`);
+    }
+    fixture.add("same-name", "other-wine");
+    const first = wineInventoryPageSchema.parse(
+      await (await fixture.get("/wine-inventory?limit=1")).json(),
+    );
+    assert.equal(first.totalCount, 2);
+    assert.equal(first.bottleCount, 65);
+    assert.equal(first.data[0]?.wineVintageId, opaqueId);
+    assert.equal(first.data[0]?.bottleCount, 64);
+    assert.equal(first.data[0]?.stock.length, 8);
+    assert.ok(first.nextPageToken !== null && first.nextPageToken.length > 16_384);
+    const follow = async (path: string, user: string, siteId?: string) =>
+      app.request(
+        `http://localhost/${path}/query`,
+        {
+          method: "POST",
+          headers: { "x-dev-user": user, "content-type": "application/json" },
+          body: JSON.stringify({ pageToken: first.nextPageToken, siteId }),
+        },
+        { DB: fixture.d1 },
+      );
+    const next = wineInventoryPageSchema.parse(
+      await (await follow("wine-inventory", "reader")).json(),
+    );
+    assert.deepEqual(
+      next.data.map((r) => r.wineVintageId),
+      ["other-wine"],
+    );
+    assert.equal(next.nextPageToken, null);
+    assert.equal((await follow("wine-inventory", "reader", "site")).status, 400);
+    assert.equal((await follow("wine-inventory", "stranger")).status, 400);
+    assert.equal((await follow("bottles", "reader")).status, 400);
+  });
+
+  await it("orders wines by urgency before limiting and scopes pages to the UTC year", async (context) => {
+    const fixture = setup();
+    context.after(() => {
+      fixture.sqlite.close();
+    });
+    const insert = fixture.sqlite.prepare(
+      "INSERT INTO wine_vintages(id,site_id,base_name,display_name,vintage_label,drink_from_year,drink_to_year) VALUES (?,'site','Reserve','Same name','Unknown',?,?)",
+    );
+    for (const [wine, from, to] of [
+      ["old", null, 2020],
+      ["past", null, 2025],
+      ["soon", null, 2028],
+      ["ready", 2026, 2500000000],
+      ["open", 2026, null],
+      ["hold", 2027, null],
+      ["unknown", null, null],
+    ] as const) {
+      insert.run(wine, from, to);
+      fixture.add(wine, wine, "in_stock", "2000-01-01");
+    }
+    const tied = Array.from({ length: 50 }, (_, i) => `tie-${String(i).padStart(2, "0")}`);
+    for (const wine of tied) {
+      insert.run(wine, 2026, 2030);
+      fixture.add(wine, wine);
+    }
+    fixture.add("old-extra", "old");
+    const trace = tracingD1(fixture.d1);
+    const database = createD1Client(trace.d1);
+    const read = async (pageToken?: string, now = new Date("2026-12-31T23:59:59Z")) =>
+      queryWineInventory({
+        database,
+        userId: fixture.userId,
+        now,
+        input: wineInventoryQuerySchema.parse({ drinkQueue: "true", limit: 50, pageToken }),
+      });
+    const first = await read();
+    assert.equal(trace.queries.length, 4);
+    assert.equal(first.totalCount, 55);
+    assert.equal(first.bottleCount, 56);
+    assert.equal(first.data[0]?.drinkStatus, "past-window");
+    assert.ok(first.nextPageToken !== null);
+    const second = await read(first.nextPageToken);
+    assert.deepEqual(
+      [...first.data, ...second.data].map((row) => row.wineVintageId),
+      ["old", "past", "soon", ...tied, "ready", "open"],
+    );
+    assert.equal(second.nextPageToken, null);
+    fixture.sqlite.exec("UPDATE bottles SET status='consumed' WHERE id='ready'");
+    const changed = await read(first.nextPageToken);
+    assert.equal(changed.bottleCount, 55);
+    assert.deepEqual(
+      changed.data.map((row) => row.wineVintageId),
+      [...tied.slice(-3), "open"],
+    );
+    const nextYear = new Date("2027-01-01T00:00:00Z");
+    await assert.rejects(read(first.nextPageToken, nextYear), /Invalid pageToken/u);
+    assert.equal((await read(undefined, nextYear)).totalCount, 55);
   });
 });

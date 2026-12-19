@@ -57,14 +57,16 @@ type SharedControllerContext = {
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
 };
 
+export type RepeatWine = WineOption &
+  Pick<InventoryItem, "siteName" | "storageLocationId" | "storageLocationName" | "volumeMl">;
 type BottleDialog =
   | { readonly kind: "closed" | "loading" }
-  | { readonly kind: "add"; readonly repeat?: InventoryItem }
+  | { readonly kind: "add"; readonly repeat?: RepeatWine }
   | { readonly kind: "details"; readonly item: InventoryItem };
 
 export type BottleController = {
   readonly addAction: BottleAddAction;
-  readonly openAddMore: (item: InventoryItem) => void;
+  readonly openAddMore: (item: RepeatWine) => void;
   readonly cancelAddition: (siteId: string) => void;
   readonly deleteBottle: (item: InventoryItem) => Promise<boolean>;
   readonly dialog: BottleDialog;

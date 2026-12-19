@@ -5,8 +5,9 @@ Booze is a private mobile-first wine-cellar catalogue with a React/Vite browser 
 ## Available workflows
 
 - Clerk browser sign-in and localhost-only development authentication.
-- Bounded inventory search by wine, vintage, location, notes, reviews, and awards; a drink queue derived from drinking windows. Full counts and facets accompany pages of summaries.
-- Repeat additions from bottle details, same-tab manual draft recovery and bottle entry with quantity, wine metadata, source details, critic reviews, awards, and optional storage position.
+- Mobile inventory with removable filters, wine-level stock counts, a bounded location and size breakdown, physical bottle selection and a separate storage view. Search covers wine, vintage, location, notes, reviews and awards.
+- A drink queue ordered by urgency, with window explanations and separate review of missing dates. MCP callers can opt in to the same order.
+- Repeat additions from wine cards or bottle details, same-tab manual draft recovery and bottle entry with quantity, wine metadata, source details, critic reviews, awards, and optional storage position.
 - Same-site wine suggestions across entry, photo review and reassignment. Stock and supporting evidence load on demand. Shared corrections preview changes and warn about affected blend measurements.
 - Individual bottle selection within grouped wines, full read-only details, and focused actions for movement, bottle facts, shared wine corrections, reassignment, consumption, restoration, and deletion.
 - Searchable consumed history using the same bounded reads and stored bottle identities.
@@ -26,9 +27,9 @@ Bottle additions and capture submissions use durable operation IDs. Reviewed cap
 
 D1 is the source of truth. Original images and extraction artifacts live in R2. New originals are capture-owned; old shared assets remain valid. Explicit capture/site deletion queues cleanup transactionally and aborts pending multipart writes before deleting their keys. Scheduled maintenance retries queued launches every five minutes and R2 cleanup hourly. Audit rows and addition receipts survive site deletion so old operations cannot recreate deleted results. Existing IDs, evidence, originals, and accepted migration history are preserved.
 
-## Remaining product work
+## Delivery priorities and verification limits
 
-Member invitations, consumption dates, movement history, richer enrichment, and semantic search remain extensions. Browser edits compare the original facts at commit. Older API clients and MCP operations without these expectations can still replace an intervening edit. See the [bottle management contract](product.md) for scope and retry behavior.
+See the [delivery backlog](backlog.md) for proposed work, tradeoffs and acceptance criteria. Browser edits compare the original facts at commit. Older API clients and MCP operations without these expectations can still replace an intervening edit. See the [bottle management contract](product.md) for scope and retry behavior.
 
 Hosted Clerk/OAuth configuration, real model accuracy and latency, and production Workflow behavior require environment-specific validation. Local native D1/R2/Workflow checks establish the exercised binding behavior, not those hosted outcomes. Historical partial imports are left intact rather than guessed into a new state.
 

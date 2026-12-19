@@ -4,24 +4,20 @@ export function useReturnFocus(
   isOpen: boolean,
   fallbackSelector: string,
 ): (trigger?: HTMLElement | null) => void {
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const targets = useRef<readonly (HTMLElement | null)[]>([]);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (wasOpenRef.current && !isOpen) {
-      const trigger = triggerRef.current;
-      if (trigger !== null && trigger.isConnected) {
-        trigger.focus();
-      } else {
-        document.querySelector<HTMLElement>(fallbackSelector)?.focus();
-      }
-      triggerRef.current = null;
+      const target = targets.current.find((element) => element?.isConnected === true);
+      (target ?? document.querySelector<HTMLElement>(fallbackSelector))?.focus();
+      targets.current = [];
     }
     wasOpenRef.current = isOpen;
   }, [fallbackSelector, isOpen]);
 
   return useCallback((trigger = focusedHTMLElement()) => {
-    triggerRef.current = trigger;
+    targets.current = [trigger, trigger?.closest<HTMLElement>("[data-return-focus]") ?? null];
   }, []);
 }
 

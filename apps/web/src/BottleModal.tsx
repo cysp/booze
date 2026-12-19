@@ -316,16 +316,14 @@ function WineChoice({
     return (
       <section className="selected-wine" aria-label="Selected wine details">
         <h3 title={wine.wineVintageId}>{wineOptionLabel(wine)}</h3>
+        <p className="field-hint">
+          Record ID <bdi>{wine.wineVintageId}</bdi>
+        </p>
         {repeating ? null : (
-          <>
-            <p className="field-hint">
-              Record ID <bdi>{wine.wineVintageId}</bdi>
-            </p>
-            <p>
-              Only bottle details will be saved. Choose Change wine to return to any draft wine
-              facts, reviews or awards.
-            </p>
-          </>
+          <p>
+            Only bottle details will be saved. Choose Change wine to return to any draft wine facts,
+            reviews or awards.
+          </p>
         )}
         <Button
           label="Change wine"

@@ -259,6 +259,12 @@ export const listWineriesInputSchema = z.strictObject({
 });
 
 export const listDrinkQueueInputSchema = z.strictObject({
+  order: z
+    .literal("urgency")
+    .optional()
+    .describe(
+      "Omit for storage order. Use urgency for past-window, drink-soon, drink-now, then other selected statuses. Earliest end year first within each group, open-ended last.",
+    ),
   drinkStatuses: z
     .array(drinkStatusSchema)
     .min(1)

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 import { bottles, captures, locations, sites } from "./catalogue-fixtures.ts";
 import { captureSummarySchema } from "../shared/capture-read-resources.ts";
-import { bottleSummarySchema } from "../shared/inventory-queries.ts";
+import { bottleSummarySchema, wineSummarySchema } from "../shared/inventory-queries.ts";
 import { calculateDrinkStatus } from "../shared/drink-status.ts";
 import { processingCaptureStatuses } from "../shared/capture-status.ts";
 import { wineOptionSchema } from "../shared/wine-options.ts";
@@ -66,9 +66,10 @@ function catalogueReadResponse(url: URL, fixtures: CatalogueFixtures): unknown {
         captures: captureCounts,
       },
     };
-  if (url.pathname === "/api/bottles" && !url.searchParams.has("query")) {
+  if (url.pathname === "/api/bottles" || url.pathname === "/api/wine-inventory") {
     const filtered = bottleData.filter(
       (bottle) =>
+        matchesQuery(bottle.displayName) &&
         bottle.status === (url.searchParams.get("status") ?? "in_stock") &&
         (!url.searchParams.has("siteId") || bottle.siteId === url.searchParams.get("siteId")) &&
         (!url.searchParams.has("storageLocationId") ||
@@ -78,8 +79,25 @@ function catalogueReadResponse(url: URL, fixtures: CatalogueFixtures): unknown {
         (!url.searchParams.has("drinkStatus") ||
           calculateDrinkStatus(bottle) === url.searchParams.get("drinkStatus")),
     );
+    const rows =
+      url.pathname === "/api/bottles"
+        ? page(filtered.map((bottle) => bottleSummarySchema.parse(bottle)))
+        : {
+            ...page(
+              filtered.map((bottle) =>
+                wineSummarySchema.parse({
+                  ...bottle,
+                  drinkStatus: calculateDrinkStatus(bottle),
+                  singleBottleId: bottle.id,
+                  bottleCount: 1,
+                  stock: [{ ...bottle, bottleCount: 1 }],
+                }),
+              ),
+            ),
+            bottleCount: filtered.length,
+          };
     return {
-      ...page(filtered.map((bottle) => bottleSummarySchema.parse(bottle))),
+      ...rows,
       facets: {
         grapeVarieties: [
           ...new Set(filtered.flatMap((bottle) => bottle.grapeVarieties)),
@@ -497,6 +515,12 @@ test("persists navigation and filters while remaining accessible at reduced moti
   ).toBe(true);
   await expectNoAxeViolations(page);
 
+  const desktopFilters = page.locator(".filter-row").getByRole("combobox");
+  await expect(desktopFilters).toHaveCount(4);
+  const positions = await desktopFilters.evaluateAll((elements) =>
+    elements.map((el) => el.getBoundingClientRect().top),
+  );
+  expect(new Set(positions).size).toBe(1);
   await page.getByRole("radio", { name: "Storage" }).click();
   await expect(page).toHaveURL(/grouping=storage/u);
 
@@ -733,7 +757,7 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
   const scenario: StaleRefreshScenario = {
     mutationCount: 0,
     mutationPath: "/api/bottles/delete",
-    refreshFailurePath: "/api/bottles",
+    refreshFailurePath: "/api/wine-inventory",
   };
   await mockCommittedMutationWithStaleRefresh(page, scenario);
   await page.reload();
@@ -748,7 +772,7 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
   await expect(bottleDialog).not.toBeVisible();
   await expect(
     page.getByRole("alert", {
-      name: "Inventory could not be refreshed. Try again.",
+      name: "Latest data could not be refreshed. Try again.",
     }),
   ).toBeVisible();
   expect(scenario.mutationCount).toBe(1);
@@ -918,7 +942,7 @@ test("keeps a representative large catalogue scrollable and focusable", async ({
 
   const cards = page.locator(".bottle-card");
   await expect(cards).toHaveCount(50);
-  await expect(page.getByText("Showing 50 of 160 matching bottles")).toBeVisible();
+  await expect(page.getByText("Showing 50 of 160 matching wines")).toBeVisible();
   await page.getByRole("button", { name: "Load more", exact: true }).click();
   await expect(cards).toHaveCount(100);
   const firstRevealedCard = cards.nth(50);
@@ -930,7 +954,7 @@ test("keeps a representative large catalogue scrollable and focusable", async ({
   await page.getByRole("button", { name: "Load more", exact: true }).click();
   await expect(cards).toHaveCount(160);
   const inventoryStatus = page.locator(".inventory-pagination [role='status']");
-  await expect(inventoryStatus).toHaveText("Showing 160 of 160 matching bottles");
+  await expect(inventoryStatus).toHaveText("Showing 160 of 160 matching wines");
   const lastEdit = cards.last().getByRole("button", { name: "View details" });
   await lastEdit.scrollIntoViewIfNeeded();
   await expect(lastEdit).toBeVisible();
@@ -1052,6 +1076,43 @@ test("astryx regression: in-place navigation is marked current item", async ({ p
 
 test.describe("phone theme", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  for (const [width, height] of [
+    [360, 780],
+    [390, 844],
+  ] as const) {
+    test(`finds the first wine and controls without scrolling at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height });
+      const card = page.getByRole("article").first();
+      const action = card.getByRole("button", { name: "View details" });
+      for (const target of [
+        page.getByRole("textbox", { name: "Search bottles" }),
+        page.getByRole("button", { name: "Add bottle" }),
+        card.getByRole("heading"),
+        card.getByText(/Left rack/u),
+        action,
+      ]) {
+        await expect(target).toBeInViewport({ ratio: 1 });
+      }
+      await page.screenshot({ path: testInfo.outputPath("phone-browse.png") });
+      await action.focus();
+      await action.press("Enter");
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(action).toBeFocused();
+      const toggle = page.getByRole("button", { name: /Filters/u });
+      await toggle.click();
+      await page.getByRole("combobox", { name: "Varietal" }).click();
+      await page.getByRole("option", { name: "Shiraz" }).click();
+      await page.reload();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await page.getByRole("button", { name: "Remove filter Shiraz" }).click();
+      await expect(page).toHaveURL(/\/$/u);
+      await expectNoAxeViolations(page);
+    });
+  }
 
   test("uses readable phone typography and keeps destructive errors accessible", async ({
     page,

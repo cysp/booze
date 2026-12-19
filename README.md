@@ -57,4 +57,4 @@ pnpm --filter @chikachow/booze-web test:browser catalogue-real.spec.ts
 
 D1 is the source of truth. R2 stores images and extraction artifacts. Cloudflare Workflows coordinates extraction retries. The browser and MCP use the same site roles: owner, editor, and viewer.
 
-See [product intent](docs/product.md) for domain contracts, [implementation status](docs/status.md) for current capabilities and remaining work, and the [historical project audit](docs/audit.md) for earlier findings and evidence.
+See [product intent](docs/product.md) for domain contracts, [implementation status](docs/status.md) for current capabilities, the [delivery backlog](docs/backlog.md) for priorities and acceptance criteria, and the [historical project audit](docs/audit.md) for earlier findings and evidence.

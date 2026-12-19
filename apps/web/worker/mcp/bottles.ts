@@ -15,7 +15,11 @@ import {
   readGrapeVarieties,
 } from "../api/catalogue-projections.ts";
 import { bottleLocationPath, bottleTextSearch } from "../api/catalogue-search.ts";
-import { calculateDrinkStatus, type BottleWithDrinkStatus } from "../api/inventory.ts";
+import {
+  calculateDrinkStatus,
+  drinkUrgency,
+  type BottleWithDrinkStatus,
+} from "../api/inventory.ts";
 import { decodePageCursor, pageFromRows, pageLimit, type Page } from "../read-pagination.ts";
 import type {
   bottleDetailSchema,
@@ -48,6 +52,42 @@ const bottleCursorSchema = z.strictObject({
 });
 
 type BottleSummary = z.infer<typeof bottleSummaryListOutputSchema.bottles>[number];
+
+const summaryColumns = {
+  bottleId: bottles.id,
+  bottleNumber: bottles.bottleNumber,
+  brand: wineVintages.brandName,
+  drinkFromYear: wineVintages.drinkFromYear,
+  drinkToYear: wineVintages.drinkToYear,
+  grapeVarieties: bottleColumns.grapeVarieties,
+  position: bottleLocations.positionHint,
+  region: wineVintages.region,
+  site: sites.name,
+  siteId: bottles.siteId,
+  storageLocation: bottleLocationPath(),
+  storageLocationId: bottleColumns.storageLocationId,
+  vintageLabel: bottleColumns.vintageLabel,
+  vintageYear: wineVintages.vintageYear,
+  wine: wineVintages.displayName,
+  wineColor: wineVintages.wineColor,
+  wineId: bottles.wineVintageId,
+  wineType: wineVintages.wineType,
+  winery: bottleColumns.wineryName,
+  wineryId: bottleColumns.wineryId,
+};
+
+function bottleSummary(
+  resource: Omit<BottleSummary, "grapeVarieties" | "drinkStatus"> & {
+    readonly grapeVarieties: string;
+  },
+  now: Date,
+): BottleSummary {
+  return {
+    ...resource,
+    drinkStatus: calculateDrinkStatus({ ...resource, now }),
+    grapeVarieties: readGrapeVarieties(resource.grapeVarieties),
+  };
+}
 
 export async function listBottleSummaries({
   database,
@@ -85,22 +125,81 @@ export async function listBottleSummaries({
   });
 }
 
+const urgencyCursorSchema = z.strictObject({
+  urgency: z.number().int(),
+  endYear: z.number().int(),
+  wineId: z.string(),
+  bottleId: z.string(),
+});
+
 export async function listDrinkQueueBottleSummaries({
   database,
   input,
   userId,
+  now = new Date(),
 }: {
   readonly database: BoozeDatabase;
   readonly input: z.infer<typeof listDrinkQueueInputSchema>;
   readonly userId: string;
+  readonly now?: Date;
 }): Promise<Page<BottleSummary>> {
-  return listBottleSummaryRows({
-    database,
-    input,
+  const where = inArray(drinkStatusExpression(now), input.drinkStatuses);
+  if (input.order === undefined) {
+    return listBottleSummaryRows({
+      database,
+      input,
+      toolName: listDrinkQueueToolName,
+      userId,
+      where,
+      now,
+    });
+  }
+
+  const scopedInput = { ...input, userId, currentYear: now.getUTCFullYear() };
+  const cursor = decodePageCursor({
+    cursorSchema: urgencyCursorSchema,
+    input: scopedInput,
     toolName: listDrinkQueueToolName,
-    userId,
-    where: inArray(drinkStatusExpression(), input.drinkStatuses),
   });
+  const { urgency, endYear } = drinkUrgency(now);
+  const rows = await authorisedBottleQuery({
+    database,
+    userId,
+    columns: { ...summaryColumns, urgency, endYear },
+    where: and(
+      eq(bottles.status, "in_stock"),
+      where,
+      cursorPredicate({
+        cursor,
+        sortKeys: [
+          { cursorKey: "urgency", direction: "asc", expression: urgency },
+          { cursorKey: "endYear", direction: "asc", expression: endYear },
+          { cursorKey: "wineId", direction: "asc", expression: bottles.wineVintageId },
+          { cursorKey: "bottleId", direction: "asc", expression: bottles.id },
+        ],
+      }),
+    ),
+  })
+    .orderBy(asc(urgency), asc(endYear), asc(bottles.wineVintageId), asc(bottles.id))
+    .limit(pageLimit(input));
+
+  const page = pageFromRows({
+    input: scopedInput,
+    toolName: listDrinkQueueToolName,
+    items: rows,
+    cursorForItem: ({ resource }) => ({
+      urgency: resource.urgency,
+      endYear: resource.endYear,
+      wineId: resource.wineId,
+      bottleId: resource.bottleId,
+    }),
+  });
+  return {
+    metadata: page.metadata,
+    items: page.items.map(({ resource: { urgency: _urgency, endYear: _endYear, ...resource } }) =>
+      bottleSummary(resource, now),
+    ),
+  };
 }
 
 export async function listLocationBottleSummaries({
@@ -128,6 +227,7 @@ async function listBottleSummaryRows({
   input,
   toolName,
   status = "in_stock",
+  now = new Date(),
   userId,
   where,
 }: {
@@ -138,6 +238,7 @@ async function listBottleSummaryRows({
     | z.infer<typeof locationInventoryInputSchema>;
   readonly toolName: string;
   readonly status?: "in_stock" | "consumed";
+  readonly now?: Date;
   readonly userId: string;
   readonly where: SQL | undefined;
 }): Promise<Page<BottleSummary>> {
@@ -155,28 +256,7 @@ async function listBottleSummaryRows({
   const rows = await authorisedBottleQuery({
     database,
     userId,
-    columns: {
-      bottleId: bottles.id,
-      bottleNumber: bottles.bottleNumber,
-      brand: wineVintages.brandName,
-      drinkFromYear: wineVintages.drinkFromYear,
-      drinkToYear: wineVintages.drinkToYear,
-      grapeVarieties: bottleColumns.grapeVarieties,
-      position: bottleLocations.positionHint,
-      region: wineVintages.region,
-      site: sites.name,
-      siteId: bottles.siteId,
-      storageLocation: bottleLocationPath(),
-      storageLocationId: bottleColumns.storageLocationId,
-      vintageLabel: bottleColumns.vintageLabel,
-      vintageYear: wineVintages.vintageYear,
-      wine: wineVintages.displayName,
-      wineColor: wineVintages.wineColor,
-      wineId: bottles.wineVintageId,
-      wineType: wineVintages.wineType,
-      winery: bottleColumns.wineryName,
-      wineryId: bottleColumns.wineryId,
-    },
+    columns: summaryColumns,
     where: and(
       eq(bottles.status, status),
       where,
@@ -206,11 +286,7 @@ async function listBottleSummaryRows({
   return pageFromRows({
     input,
     toolName,
-    items: rows.map(({ resource }) => ({
-      ...resource,
-      drinkStatus: calculateDrinkStatus(resource),
-      grapeVarieties: readGrapeVarieties(resource.grapeVarieties),
-    })),
+    items: rows.map(({ resource }) => bottleSummary(resource, now)),
     cursorForItem: (bottle) => ({
       bottleId: bottle.bottleId,
       site: sqliteLower(bottle.site),

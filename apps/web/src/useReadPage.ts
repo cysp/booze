@@ -4,8 +4,13 @@ import type { z } from "zod";
 export type AuthHeadersProvider = () => Promise<Record<string, string>>;
 export type RefreshResult = "refreshed" | "superseded";
 type ReadPage = {
-  readonly data: readonly { readonly id?: string; readonly wineVintageId?: string }[];
+  readonly data: readonly {
+    readonly id?: string;
+    readonly wineVintageId?: string;
+    readonly bottleCount?: number;
+  }[];
   readonly totalCount: number;
+  readonly bottleCount?: number;
   readonly nextPageToken: string | null;
 };
 
@@ -14,7 +19,7 @@ type CachedPage<Page> = ReadQuery & { readonly page: Page };
 type PageResult<Page> =
   | { readonly status: "loaded"; readonly cached: CachedPage<Page> }
   | {
-      readonly status: "failed";
+      readonly status: "failed" | "changed";
       readonly query: ReadQuery;
       readonly cached: CachedPage<Page> | null;
     };
@@ -76,7 +81,11 @@ export function useReadPage<Page extends ReadPage>({
   getAuthHeaders,
   path,
   schema,
+  requireStablePages = false,
+  refreshKey,
 }: {
+  readonly requireStablePages?: boolean;
+  readonly refreshKey?: object;
   readonly active: boolean;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly path: string;
@@ -93,19 +102,20 @@ export function useReadPage<Page extends ReadPage>({
     query.path === path && query.getAuthHeaders === getAuthHeaders;
   const cached = settled?.cached;
   const page = cached && matchesQuery(cached) ? cached.page : null;
-  const failed = settled?.status === "failed" && matchesQuery(settled.query);
+  const failure =
+    settled && settled.status !== "loaded" && matchesQuery(settled.query) ? settled.status : null;
 
   const request = useCallback(
     async function read(append: boolean): Promise<RefreshResult> {
       const current = currentRead.current;
       if (!active || current?.request !== read) return "superseded";
-      const previous = current.page;
-      if (append && previous?.nextPageToken === null) return "refreshed";
+      const previous = append ? current.page : null;
+      if (previous?.nextPageToken === null) return "refreshed";
       requestVersion.current += 1;
       const version = requestVersion.current;
       setPending(true);
       const parameters = new URL(path, window.location.origin);
-      if (append && previous !== null && previous.nextPageToken !== null)
+      if (previous !== null && previous.nextPageToken !== null)
         parameters.searchParams.set("pageToken", previous.nextPageToken);
       function finishRequest() {
         const owner = currentRead.current;
@@ -121,9 +131,12 @@ export function useReadPage<Page extends ReadPage>({
         const owner = finishRequest();
         if (owner === null) return "superseded";
         const loaded =
-          append && previous !== null
-            ? { ...next, data: mergeRows(previous.data, next.data) }
-            : next;
+          previous === null ? next : { ...next, data: mergeRows(previous.data, next.data) };
+        if (requireStablePages && previous && incompatiblePages(previous, next, loaded)) {
+          owner.page = null;
+          setSettled({ status: "changed", query: { path, getAuthHeaders }, cached: null });
+          return "superseded";
+        }
         owner.page = loaded;
         setSettled({ status: "loaded", cached: { path, getAuthHeaders, page: loaded } });
         return "refreshed";
@@ -137,7 +150,7 @@ export function useReadPage<Page extends ReadPage>({
         throw cause;
       }
     },
-    [active, getAuthHeaders, path, schema],
+    [active, getAuthHeaders, path, schema, requireStablePages, refreshKey],
   );
   // Only the callback for the committed query can start or settle reads.
   useLayoutEffect(() => {
@@ -161,12 +174,32 @@ export function useReadPage<Page extends ReadPage>({
   }, [active, refresh]);
   return {
     page,
-    error: failed ? "Latest data could not be refreshed. Try again." : null,
+    error:
+      failure === "changed"
+        ? "Stock changed while loading. Refresh to see the latest inventory."
+        : failure === "failed"
+          ? "Latest data could not be refreshed. Try again."
+          : null,
     isLoading: active && page === null && pending,
     isRefreshing: pending,
     refresh,
     loadMore,
   };
+}
+
+// Each page is consistent at read time. Never present a known overlap or gap as complete stock.
+function incompatiblePages(previous: ReadPage, next: ReadPage, loaded: ReadPage): boolean {
+  return (
+    (next.nextPageToken === null &&
+      next.bottleCount !== undefined &&
+      loaded.data.reduce((sum, row) => sum + (row.bottleCount ?? 0), 0) !== next.bottleCount) ||
+    previous.totalCount !== next.totalCount ||
+    previous.bottleCount !== next.bottleCount ||
+    loaded.data.length !== previous.data.length + next.data.length ||
+    (next.nextPageToken === null
+      ? loaded.data.length !== next.totalCount
+      : loaded.data.length >= next.totalCount)
+  );
 }
 
 function mergeRows<Row extends { readonly id?: string; readonly wineVintageId?: string }>(
