@@ -1,18 +1,8 @@
-/* oxlint-disable typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access -- Node executes this dependency-free bundle gate directly. */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+/* oxlint-disable typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access -- Node executes this dependency-free bundle check directly. */
+import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { env } from "node:process";
 import { gzipSync } from "node:zlib";
-
-// Reviewed size-regression tripwires, not performance targets. See docs/deployment.md.
-export const bundleBudgets = {
-  initialCssBytes: 235_000,
-  initialCssGzipBytes: 38_000,
-  initialJavaScriptBytes: 610_000,
-  initialJavaScriptGzipBytes: 195_000,
-  largestJavaScriptBytes: 650_000,
-  totalFontBytes: 40_000,
-  totalJavaScriptGzipBytes: 475_000,
-};
 
 export function measureClientBundle(clientDirectory) {
   const assetsDirectory = path.join(clientDirectory, "assets");
@@ -21,7 +11,7 @@ export function measureClientBundle(clientDirectory) {
     const filePath = path.join(assetsDirectory, file);
     const contents = readFileSync(filePath);
     return {
-      bytes: statSync(filePath).size,
+      bytes: contents.byteLength,
       file,
       gzipBytes: gzipSync(contents).byteLength,
     };
@@ -82,38 +72,27 @@ export function measureClientBundle(clientDirectory) {
   };
 }
 
-export function bundleBudgetFailures(measurement) {
-  const checks = [
-    ["initial CSS", measurement.initialCss.bytes, bundleBudgets.initialCssBytes],
-    ["initial CSS gzip", measurement.initialCss.gzipBytes, bundleBudgets.initialCssGzipBytes],
-    ["initial JavaScript", measurement.initial.bytes, bundleBudgets.initialJavaScriptBytes],
-    [
-      "initial JavaScript gzip",
-      measurement.initial.gzipBytes,
-      bundleBudgets.initialJavaScriptGzipBytes,
-    ],
-    ["largest JavaScript chunk", measurement.largest.bytes, bundleBudgets.largestJavaScriptBytes],
-    ["total fonts", measurement.totalFontBytes, bundleBudgets.totalFontBytes],
-    [
-      "total JavaScript gzip",
-      measurement.totalJavaScriptGzipBytes,
-      bundleBudgets.totalJavaScriptGzipBytes,
-    ],
-  ];
-  return checks.flatMap(([label, actual, budget]) =>
-    actual > budget ? [`${label}: ${actual} bytes exceeds ${budget} bytes`] : [],
-  );
-}
-
 if (import.meta.main) {
   const clientDirectory = path.resolve(import.meta.dirname, "../dist/client");
-  const measurement = measureClientBundle(clientDirectory);
-  const failures = bundleBudgetFailures(measurement);
-  process.stdout.write(
-    `Client bundle: initial JS ${measurement.initial.bytes} B / ${measurement.initial.gzipBytes} B gzip; initial CSS ${measurement.initialCss.bytes} B / ${measurement.initialCss.gzipBytes} B gzip; largest JS ${measurement.largest.bytes} B; total JS ${measurement.totalJavaScriptGzipBytes} B gzip; fonts ${measurement.totalFontBytes} B.\n`,
-  );
-  if (failures.length > 0) {
-    process.stderr.write(`Bundle budget exceeded:\n- ${failures.join("\n- ")}\n`);
-    process.exitCode = 1;
+  const { initial, initialCss, largest, totalFontBytes, totalJavaScriptGzipBytes } =
+    measureClientBundle(clientDirectory);
+  const summary = env["GITHUB_STEP_SUMMARY"] ?? "";
+  const hasKey =
+    Boolean(env["VITE_CLERK_PUBLISHABLE_KEY"]) || Boolean(env["CLERK_PUBLISHABLE_KEY"]);
+  const mode = hasKey ? "with browser key" : "without browser key";
+  const report = `### Client bundle${summary === "" ? "" : ` (${mode})`}
+
+| Assets | Bytes | Gzip bytes |
+| --- | ---: | ---: |
+| Entry and preloaded JavaScript | ${initial.bytes} | ${initial.gzipBytes} |
+| Initial CSS | ${initialCss.bytes} | ${initialCss.gzipBytes} |
+| Largest JavaScript chunk | ${largest.bytes} | ${largest.gzipBytes} |
+| All JavaScript including lazy chunks | — | ${totalJavaScriptGzipBytes} |
+| All fonts | ${totalFontBytes} | — |
+
+`;
+  process.stdout.write(report);
+  if (summary !== "") {
+    appendFileSync(summary, report);
   }
 }

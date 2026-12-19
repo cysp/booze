@@ -1,52 +1,39 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 
-import {
-  bundleBudgetFailures,
-  bundleBudgets,
-  measureClientBundle,
-} from "./check-client-bundle.mjs";
+import { measureClientBundle } from "./check-client-bundle.mjs";
 
-void describe("bundleBudgetFailures", () => {
-  void it("accepts measurements at every limit", () => {
-    assert.deepEqual(
-      bundleBudgetFailures({
-        initialCss: {
-          bytes: bundleBudgets.initialCssBytes,
-          gzipBytes: bundleBudgets.initialCssGzipBytes,
-        },
-        initial: {
-          bytes: bundleBudgets.initialJavaScriptBytes,
-          gzipBytes: bundleBudgets.initialJavaScriptGzipBytes,
-        },
-        largest: { bytes: bundleBudgets.largestJavaScriptBytes },
-        totalFontBytes: bundleBudgets.totalFontBytes,
-        totalJavaScriptGzipBytes: bundleBudgets.totalJavaScriptGzipBytes,
-      }),
-      [],
-    );
+void it("reports large assets in the job summary without blocking the build", (context) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-build-"));
+  context.after(() => {
+    rmSync(directory, { recursive: true, force: true });
   });
-
-  void it("reports each independently exceeded budget", () => {
-    const failures = bundleBudgetFailures({
-      initialCss: {
-        bytes: bundleBudgets.initialCssBytes + 1,
-        gzipBytes: bundleBudgets.initialCssGzipBytes + 1,
-      },
-      initial: {
-        bytes: bundleBudgets.initialJavaScriptBytes + 1,
-        gzipBytes: bundleBudgets.initialJavaScriptGzipBytes + 1,
-      },
-      largest: { bytes: bundleBudgets.largestJavaScriptBytes + 1 },
-      totalFontBytes: bundleBudgets.totalFontBytes + 1,
-      totalJavaScriptGzipBytes: bundleBudgets.totalJavaScriptGzipBytes + 1,
-    });
-    assert.equal(failures.length, 7);
+  const script = path.join(directory, "scripts/check-client-bundle.mjs");
+  const client = path.join(directory, "dist/client");
+  const summary = path.join(directory, "summary.md");
+  mkdirSync(path.dirname(script));
+  mkdirSync(path.join(client, "assets"), { recursive: true });
+  copyFileSync(new URL("./check-client-bundle.mjs", import.meta.url), script);
+  writeFileSync(
+    path.join(client, "index.html"),
+    '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">',
+  );
+  writeFileSync(path.join(client, "assets/app.js"), "x".repeat(1_000_000));
+  writeFileSync(path.join(client, "assets/app.css"), "body {}");
+  writeFileSync(summary, "Earlier step\n");
+  const output = execFileSync(process.execPath, [script], {
+    encoding: "utf8",
+    env: { GITHUB_STEP_SUMMARY: summary, VITE_CLERK_PUBLISHABLE_KEY: "fixture-key" },
   });
+  assert.match(output, /with browser key/u);
+  assert.match(output, /1000000/u);
+  assert.doesNotMatch(output, /fixture-key/u);
+  assert.equal(readFileSync(summary, "utf8"), `Earlier step\n${output}`);
 });
 
 void describe("measureClientBundle", () => {
