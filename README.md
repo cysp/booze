@@ -34,7 +34,9 @@ Fetch current `origin/main` before running checks: the local D1 migration test u
 
 The checks include migrated SQLite and D1 upgrade tests, React interaction tests, generated-theme validation, and Chrome browser tests in light and dark modes. Browser tests require Google Chrome and reserve port 4174. Playwright keeps screenshots and failure traces in the current checkout’s ignored `apps/web/test-results/` directory until the next browser run. Their server creates and migrates temporary local D1/R2 state, excludes hosted credentials and remote bindings, and removes its state on shutdown. Its D1 and R2 data are separate from `apps/web/.wrangler`. Most browser tests isolate interaction behavior with response fixtures; a small real-Worker suite verifies persisted additions, physical-bottle movement, consumption/restoration, and retries after a lost acknowledgement. The [production build](docs/deployment.md#client-bundle-checks) checks asset references and reports bundle sizes.
 
-Run only the real browser-to-Worker scenarios with:
+CI runs Chrome on a separate runner from the database and web core tests. Locally, `pnpm check` still runs both groups in sequence. To run the Worker, recovery, React and theme checks without Chrome, use `pnpm --filter @chikachow/booze-web test:core`.
+
+The following command runs only the real browser-to-Worker scenarios.
 
 ```sh
 pnpm --filter @chikachow/booze-web test:browser catalogue-real.spec.ts

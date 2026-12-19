@@ -10,6 +10,10 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, browser]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +26,10 @@ jobs:
           cache: true
           require-lockfile: true
 
-      - run: node --run test
+      - name: Test other workspaces
+        if: matrix.suite == 'core'
+        run: pnpm --recursive --filter '!@chikachow/booze-web' --if-present test
+
+      - run: pnpm --filter @chikachow/booze-web --fail-if-no-match run test:${{ matrix.suite }}
         env:
           BOOZE_MIGRATION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
