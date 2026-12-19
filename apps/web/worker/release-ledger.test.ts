@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { it } from "node:test";
-import { applyRelease } from "../scripts/apply-d1-migrations.ts";
+import { applyRelease, releaseHistory } from "../scripts/apply-d1-migrations.ts";
 
 const first = "0000_initial.sql";
 const a = "20260602000000_a/migration.sql";
@@ -119,4 +123,40 @@ void it("accepts an established production sequence that starts above one", () =
       },
     ]);
   });
+});
+
+void it("allows corrections within a rebased addition but never rewrites the deployed baseline", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "booze-release-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  function commit(name: string, sql: string) {
+    const file = path.join(root, "packages/db/migrations", name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, sql);
+    git("add", "--", file);
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "fixture",
+    );
+  }
+  try {
+    git("init", "-q");
+    commit(first, "SELECT 1;");
+    const baseline = git("rev-parse", "HEAD");
+    commit(b, "SELECT 2;");
+    commit(a, "SELECT 3;");
+    commit(b, "SELECT 4;");
+    // The intermediate B was never releasable with its final contents.
+    assert.deepEqual(releaseHistory(root, baseline), [[first], [first, a, b]]);
+    commit(first, "SELECT 5;");
+    assert.throws(() => releaseHistory(root, baseline), /Accepted migration changed/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

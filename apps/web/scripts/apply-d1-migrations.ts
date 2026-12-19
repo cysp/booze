@@ -6,11 +6,11 @@ import process from "node:process";
 import { z } from "zod";
 
 const web = path.resolve(import.meta.dirname, "..");
-const root = path.resolve(web, "../..");
+const repository = path.resolve(web, "../..");
 const folder = "packages/db/migrations/";
 // The first release with both durable addition receipts and upload manifests.
 // Production must already have this entire lineage before automatic upgrades.
-const baseline = "1ebc333b6a5f84aad9196a98ae607ce6b6ac903a";
+const deployed = "1ebc333b6a5f84aad9196a98ae607ce6b6ac903a";
 const ledger = z.tuple([
   z.object({
     success: z.literal(true),
@@ -25,11 +25,11 @@ const ledger = z.tuple([
   }),
 ]);
 
-function git(...args: string[]) {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8" });
-}
+export function releaseHistory(root = repository, baseline = deployed): string[][] {
+  function git(...args: string[]) {
+    return execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  }
 
-export function releaseHistory(): string[][] {
   git("merge-base", "--is-ancestor", baseline, "HEAD");
   const revisions = git(
     "log",
@@ -42,29 +42,37 @@ export function releaseHistory(): string[][] {
   )
     .split("\n")
     .filter(Boolean);
-  const history = [baseline, ...revisions].map((revision) =>
-    git("ls-tree", "-r", "-z", "--name-only", revision, "--", folder)
+  // A rebased PR can contain edits to SQL introduced in that same push.
+  // CI checks immutability against the accepted target. Only complete trees
+  // whose SQL paths and blob IDs survive can explain an applied batch.
+  function tree(revision: string) {
+    return git("ls-tree", "-r", "-z", revision, "--", folder)
       .split("\0")
-      .filter((name) => name.endsWith(".sql"))
-      .map((name) => name.slice(folder.length))
-      .toSorted(),
-  );
-  assert.equal(
-    git(
-      "log",
-      "--first-parent",
-      "--no-renames",
-      "--diff-filter=a",
-      "--format=%H",
-      baseline + "..HEAD",
-      "--",
-      folder + "*.sql",
-    ),
-    "",
+      .filter((entry) => entry.endsWith(".sql"));
+  }
+  function names(entries: string[]) {
+    return entries.map((entry) => entry.slice(entry.indexOf("\t") + 1 + folder.length)).toSorted();
+  }
+  let previous = tree(baseline);
+  const latest = tree("HEAD");
+  assert.ok(
+    previous.every((entry) => latest.includes(entry)),
     "Accepted migration changed or disappeared",
   );
+  const history = [names(previous)];
+  for (const revision of revisions) {
+    const entries = tree(revision);
+    if (
+      entries.length <= previous.length ||
+      !previous.every((entry) => entries.includes(entry)) ||
+      !entries.every((entry) => latest.includes(entry))
+    )
+      continue;
+    history.push(names(entries));
+    previous = entries;
+  }
   const candidate = history.at(-1);
-  assert.ok(candidate);
+  assert.deepEqual(candidate, names(latest), "Incomplete migration history");
   const files = readdirSync(path.join(root, folder), { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".sql"))
     .toSorted();
