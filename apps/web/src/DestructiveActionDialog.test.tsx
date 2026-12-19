@@ -14,9 +14,7 @@ describe("DestructiveActionDialog", () => {
         isOpen={false}
         title="Delete this location?"
         onAction={async () => true}
-        onOpenChange={(isOpen) => {
-          void isOpen;
-        }}
+        onOpenChange={vi.fn<(isOpen: boolean) => void>()}
       />,
     );
 
@@ -153,9 +151,7 @@ describe("DestructiveActionDialog", () => {
         isOpen
         title="Delete this capture?"
         onAction={async () => false}
-        onOpenChange={(isOpen) => {
-          void isOpen;
-        }}
+        onOpenChange={vi.fn<(isOpen: boolean) => void>()}
       />,
     );
 

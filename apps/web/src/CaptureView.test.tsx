@@ -128,9 +128,7 @@ function captureElement({
       onRetry={onRetry}
       onSubmit={onSubmit}
       {...(onCancelAddition === undefined ? {} : { onCancelAddition })}
-      setForm={vi.fn((nextForm: CaptureFormState): void => {
-        void nextForm;
-      })}
+      setForm={vi.fn<(nextForm: CaptureFormState) => void>()}
     />
   );
 }
