@@ -674,7 +674,7 @@ export function useLocationController({
       setStatus("Location was not saved.");
       return false;
     }
-    setForm((current) => ({ ...current, location: "" }));
+    setForm((current) => (current === form ? { ...current, location: "" } : current));
     await completeMutation({ refresh: "catalogue", successMessage: "Location saved." });
     return true;
   }
@@ -716,7 +716,7 @@ export function useSiteController({
       setStatus("Site was not saved.");
       return false;
     }
-    setForm(initialSiteFormState);
+    setForm((current) => (current === form ? initialSiteFormState : current));
     await completeMutation({ refresh: "catalogue", successMessage: "Site saved." });
     return true;
   }

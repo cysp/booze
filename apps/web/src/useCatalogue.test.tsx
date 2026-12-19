@@ -1,8 +1,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bottles, captures, locations, sites } from "../e2e/catalogue-fixtures.ts";
+import { sitesFixture } from "./test/catalogue-fixtures.ts";
 import { useCatalogue } from "./useCatalogue.ts";
-import { useBottleController, useCaptureController } from "./useCatalogueControllers.ts";
+import {
+  useBottleController,
+  useCaptureController,
+  useSiteController,
+  useLocationController,
+} from "./useCatalogueControllers.ts";
 import { initialCaptureFormState, initialFormState } from "./inventory-model.ts";
 import { catalogueStateFromUrl, inventoryQueryPath } from "./useCatalogueUrlState.ts";
 
@@ -310,6 +316,84 @@ describe("page-scoped catalogue ownership", () => {
       expect(result.current.status).toBe("Capture deleted.");
     },
   );
+  it("an abandoned detail read leaves earlier mutation feedback intact", async () => {
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => fixture(input));
+    const { result } = renderHook(() => useCatalogue(auth));
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    const earlier = result.current.beginOperation();
+    act(() => {
+      earlier.setStatus("Submitting capture...");
+    });
+    result.current.beginOperation();
+    await act(async () =>
+      earlier.completeMutation({ refresh: "catalogue", successMessage: "Capture submitted." }),
+    );
+    expect(result.current.status).toBe("Capture submitted.");
+  });
+
+  it("removes a deleted site even when the directory refresh fails", async () => {
+    let deleted = false;
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      if (pathOf(input) === "/api/sites/delete") {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      if (deleted && pathOf(input) === "/api/sites") return new Response(null, { status: 503 });
+      return fixture(input);
+    });
+    const { result } = renderHook(() => {
+      const catalogue = useCatalogue(auth);
+      return { catalogue, site: useSiteController({ ...catalogue, getAuthHeaders: auth }) };
+    });
+    await waitFor(() => {
+      expect(result.current.catalogue.sites).toHaveLength(1);
+    });
+    await act(async () => {
+      expect(await result.current.site.resourceActions.remove("site-owner")).toBe(true);
+    });
+    expect(result.current.catalogue.refreshIssues.map((issue) => issue.collection)).toContain(
+      "sites",
+    );
+    expect(result.current.catalogue.sites).toEqual([]);
+  });
+
+  it.each(["site", "location"] as const)(
+    "preserves a new %s name while an earlier create settles",
+    async (kind) => {
+      const pending = Promise.withResolvers<Response>();
+      vi.stubGlobal("fetch", async () => pending.promise);
+      const { result } = renderHook(() => {
+        const shared = {
+          writableSites: sitesFixture,
+          getAuthHeaders: auth,
+          beginOperation: () => ({
+            setStatus: vi.fn<(message: string) => void>(),
+            completeMutation: vi.fn<() => Promise<void>>(),
+          }),
+        };
+        return { site: useSiteController(shared), location: useLocationController(shared) };
+      });
+      function typeName(name: string) {
+        if (kind === "site") result.current.site.updateField("site", name);
+        else result.current.location.updateField("location", name);
+      }
+      act(() => {
+        typeName("First");
+      });
+      const save = result.current[kind].save();
+      act(() => {
+        typeName("Second");
+      });
+      await act(async () => {
+        pending.resolve(response({}));
+        expect(await save).toBe(true);
+      });
+      expect(result.current[kind].form).toMatchObject({ [kind]: "Second" });
+    },
+  );
+
   it("ignores completions from a previous actor before refreshing", async () => {
     const request = vi.fn(async (input: string | URL | Request) => fixture(input));
     vi.stubGlobal("fetch", request);

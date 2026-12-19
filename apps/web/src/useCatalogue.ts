@@ -40,6 +40,7 @@ type CollectionName =
 export type MutationCompletion = {
   readonly refresh: "captures" | "catalogue";
   readonly successMessage: string;
+  readonly deletedSiteId?: string;
 };
 export type RefreshIssue = { readonly collection: CollectionName; readonly message: string };
 type Options = {
@@ -94,7 +95,8 @@ export function useCatalogue(
   const [status, setStatusValue] = useState("Loading cellar data...");
   const [issues, setIssues] = useState<Partial<Record<CollectionName, string>>>({});
   const versions = useRef({ locations: 0, sites: 0, summary: 0, statuses: 0 });
-  const statusVersion = useRef(0);
+  const nextOperation = useRef(0);
+  const displayedOperation = useRef(0);
   const auth = useRef(getAuthHeaders);
   auth.current = getAuthHeaders;
   const inventory = useReadPage({
@@ -206,19 +208,24 @@ export function useCatalogue(
     if (options.area === "captures" && previousArea.current !== "captures") void refreshSites();
     previousArea.current = options.area;
   }, [options.area, refreshSites]);
-  // A write owns feedback from the moment it starts. Even a superseded
-  // operation must refresh the committed query if its write succeeds.
+  // Order messages by when the operation started. A cancelled read that
+  // never posts a message must not suppress a pending write's final status.
   const beginOperation = useCallback((): CatalogueOperation => {
     const active = () => mounted.current && auth.current === getAuthHeaders;
-    if (active()) statusVersion.current += 1;
-    const version = statusVersion.current;
+    nextOperation.current += 1;
+    const version = nextOperation.current;
     const setStatus = (message: string) => {
-      if (active() && version === statusVersion.current) setStatusValue(message);
+      if (!active() || version < displayedOperation.current) return;
+      displayedOperation.current = version;
+      setStatusValue(message);
     };
     return {
       setStatus,
-      async completeMutation({ refresh, successMessage }) {
+      async completeMutation({ refresh, successMessage, deletedSiteId }) {
         if (!active()) return;
+        // A confirmed deletion supersedes cached write access even if the next read fails.
+        if (deletedSiteId !== undefined)
+          setSites((current) => current.filter((site) => site.id !== deletedSiteId));
         // Inactive page controllers skip their reads.
         const requests: Promise<unknown>[] = [loadLight("summary"), latestCaptureRefresh.current()];
         if (refresh === "catalogue")
