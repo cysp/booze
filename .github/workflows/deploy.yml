@@ -37,6 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
 
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
@@ -66,9 +67,9 @@ jobs:
             echo "::notice::Skipping superseded commit $tested. The tip of main is $main."
           fi
 
-      - name: Apply D1 migrations
+      - name: Verify D1 history and apply pending migrations
         if: steps.release.outputs.current == 'true'
-        run: pnpm --filter @chikachow/booze-web exec wrangler d1 migrations apply booze --remote
+        run: node apps/web/scripts/apply-d1-migrations.ts --remote
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -10,6 +10,7 @@ import { fileURLToPath, URL } from "node:url";
 import { z } from "zod";
 
 // oxlint-disable-next-line import/max-dependencies -- This integration test coordinates Node fixtures, Wrangler, and schema validation.
+import { applyRelease, releaseHistory } from "../scripts/apply-d1-migrations.ts";
 import { schemaQueries } from "../../../packages/db/src/schema-test-support.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -134,7 +135,11 @@ function verifyUpgrade(
       assert.deepEqual(query("candidate", "existing", "PRAGMA foreign_key_check"), [[]]);
       return;
     }
-    apply("candidate", "existing");
+    applyRelease(
+      [Object.keys(base).toSorted(), Object.keys(candidate).toSorted()],
+      (args) => run("candidate", "existing", args),
+      database,
+    );
     for (const check of afterUpgradeChecks)
       assert.deepEqual(query("candidate", "existing", check.sql), check.expected);
     const [afterLedger = []] = query("candidate", "existing", ledger);
@@ -308,26 +313,26 @@ void it("the application Wrangler config applies every checked-in SQL migration"
   const config = fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
   try {
     localD1(config, state, ["migrations", "apply", "DB"]);
-    const result = z
-      .tuple([z.object({ results: z.array(z.object({ name: z.string() })) })])
-      .parse(
-        JSON.parse(
-          localD1(config, state, [
-            "execute",
-            "DB",
-            "--command",
-            "SELECT name FROM d1_migrations",
-            "--json",
-          ]),
-        ),
-      );
-    assert.deepEqual(
-      result[0].results.map((row) => row.name).toSorted(),
-      readdirSync(path.join(root, migrationPath), { recursive: true, encoding: "utf8" })
-        .filter((name) => name.endsWith(".sql"))
-        .toSorted(),
-      "Application migration discovery differs from the SQL history tested in CI",
-    );
+    const files = Object.keys(readCandidateMigrations()).toSorted();
+    // Check the actual Wrangler result shape, sequence and fresh order. Local
+    // development can include SQL that isn't committed to Git yet.
+    const run = (args: string[]) => {
+      assert.equal(args[0], "execute", "Fresh application should have no pending SQL");
+      return localD1(config, state, args);
+    };
+    applyRelease([files], run);
+    if (env["CI"] === "true") assert.deepEqual(releaseHistory().at(-1), files);
+    // Simulate a dropped last ledger entry, where the remaining names alone
+    // could look like a legitimate older release.
+    localD1(config, state, [
+      "execute",
+      "DB",
+      "--command",
+      "DELETE FROM d1_migrations WHERE id=(SELECT max(id) FROM d1_migrations)",
+    ]);
+    assert.throws(() => {
+      applyRelease([files.slice(0, -1), files], run);
+    }, /Missing entries in D1 ledger/u);
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
