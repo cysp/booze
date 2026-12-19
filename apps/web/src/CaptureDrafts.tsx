@@ -26,7 +26,6 @@ import {
 
 type PhotoSelection = {
   readonly message?: string | null;
-  readonly expectedOperationId?: string | undefined;
   readonly reselect?: boolean;
   readonly files: readonly File[];
   readonly result: CaptureSubmitResult | null;
@@ -113,13 +112,13 @@ export function CaptureDrafts({
           setPhotos({
             files: selection.files,
             submittedSiteId: selection.form.siteId,
-            expectedOperationId: selection.operationId,
-            reselect: selection.files.length === 0,
+            reselect: selection.reselect,
             result:
               selection.operationId === undefined
                 ? null
                 : {
                     kind: "pending",
+                    retryOperationId: selection.operationId,
                     message:
                       "The last upload was not confirmed. Retry with the same photos and details.",
                   },
@@ -156,7 +155,13 @@ export function CaptureDrafts({
     )
       return;
     void (async () => {
-      const saved = await persistPhotos(scope, form, photos.files);
+      const saved = await persistPhotos(
+        scope,
+        form,
+        photos.files,
+        retryId(photos.result),
+        photos.reselect,
+      );
       if (!saved)
         setPhotos((current) =>
           current.files === photos.files
@@ -168,7 +173,16 @@ export function CaptureDrafts({
             : current,
         );
     })();
-  }, [form, photos.files, photos.pending, restoring, scope, sitesReady]);
+  }, [
+    form,
+    photos.files,
+    photos.pending,
+    photos.result,
+    photos.reselect,
+    restoring,
+    scope,
+    sitesReady,
+  ]);
 
   const recoveryMessage = photos.message ?? null;
   const hasEdits = photos.files.length > 0 || [...reviews.values()].some((edit) => dirty(edit));
@@ -191,6 +205,12 @@ export function CaptureDrafts({
   );
 }
 
+function retryId(result: CaptureSubmitResult | null): string | undefined {
+  return result?.kind === "pending" || result?.kind === "failed"
+    ? result.retryOperationId
+    : undefined;
+}
+
 export function useCapturePhotos(siteId: string): {
   readonly expectedOperationId: string | undefined;
   readonly retryUnchanged: boolean;
@@ -207,9 +227,9 @@ export function useCapturePhotos(siteId: string): {
   ) => Promise<void>;
 } {
   const { photos, setPhotos, restoring, recoveryMessage } = useDraftState();
-  const { files, result, pending, expectedOperationId } = photos;
-  const retryUnchanged =
-    result?.kind === "pending" || (result?.kind === "failed" && result.retryUnchanged === true);
+  const { files, result, pending } = photos;
+  const expectedOperationId = retryId(result);
+  const retryUnchanged = result?.kind === "pending" || expectedOperationId !== undefined;
   return {
     files,
     retryUnchanged,
@@ -232,7 +252,6 @@ export function useCapturePhotos(siteId: string): {
       setPhotos((current) => ({
         ...current,
         result: null,
-        expectedOperationId: undefined,
         reselect: false,
         files: [...current.files],
         message: null,
@@ -247,6 +266,7 @@ export function useCapturePhotos(siteId: string): {
       } catch {
         submitted = {
           kind: "failed",
+          retryOperationId: expectedOperationId,
           message: "The submission could not be confirmed. Retry with the same photos and details.",
         };
       }
@@ -255,12 +275,10 @@ export function useCapturePhotos(siteId: string): {
         const saved = submitted.kind === "submitted" || submitted.kind === "saved_with_error";
         return {
           files: saved ? current.files.filter((file) => !files.includes(file)) : current.files,
-          expectedOperationId: saved ? undefined : expectedOperationId,
           reselect:
-            !saved &&
             photos.reselect === true &&
             submitted.kind === "failed" &&
-            submitted.retryUnchanged !== true,
+            retryId(submitted) !== undefined,
           result: submitted,
           submittedSiteId: siteId,
         };

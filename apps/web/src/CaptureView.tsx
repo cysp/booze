@@ -76,7 +76,11 @@ type CaptureAreaProps = {
 };
 
 export type CaptureSubmitResult =
-  | { readonly kind: "pending"; readonly message: string }
+  | {
+      readonly kind: "pending";
+      readonly retryOperationId?: string | undefined;
+      readonly message: string;
+    }
   | {
       readonly kind: "submitted";
       readonly message: string;
@@ -87,7 +91,7 @@ export type CaptureSubmitResult =
     }
   | {
       readonly kind: "failed";
-      readonly retryUnchanged?: boolean;
+      readonly retryOperationId?: string | undefined;
       readonly message: string;
     };
 

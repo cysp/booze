@@ -369,3 +369,30 @@ it("does not resend a resumed addition if its receipt identity disappears while 
   expect(await screen.findByRole("alert")).toHaveTextContent(/unconfirmed/u);
   expect(posts).toHaveLength(1);
 });
+
+it("retries the corrected addition after definitive rejection of an earlier resumed request", async () => {
+  const user = userEvent.setup();
+  const first = render(<Workspace />);
+  await user.click(await button("New"));
+  fireEvent.change(field("Winery"), { target: { value: "Estate" } });
+  loseResponse = true;
+  const save = async () => user.click(await button("Save as unidentified wine"));
+  await save();
+  await screen.findByRole("alert");
+  first.unmount();
+  render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  invalid = true;
+  await save();
+  expect(field("Winery")).toBeEnabled();
+  invalid = false;
+  fireEvent.change(field("Winery"), { target: { value: "Estate II" } });
+  await save();
+  await screen.findByRole("alert");
+  loseResponse = false;
+  await save();
+  expect(posts).toHaveLength(4);
+  expect(posts[1]).toBe(posts[0]);
+  expect(posts[3]).toBe(posts[2]);
+});
