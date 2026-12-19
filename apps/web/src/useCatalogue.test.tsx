@@ -215,6 +215,79 @@ describe("page-scoped catalogue ownership", () => {
     expect(result.current.captures[0]).not.toHaveProperty("latestRun");
     expect(result.current.captures[0]).not.toHaveProperty("reviewCandidate");
   });
+  it.each(["captures", "inventory"] as const)(
+    "refreshes only the current %s page after navigating during a capture mutation",
+    async (area) => {
+      const requests: URL[] = [];
+      vi.stubGlobal("fetch", async (input: string | Request | URL) => {
+        requests.push(
+          new URL(input instanceof Request ? input.url : String(input), window.location.origin),
+        );
+        return fixture(input);
+      });
+      const { result, rerender } = renderHook(
+        ({ view }: { readonly view: "inventory" | "captures" }) =>
+          useCatalogue(auth, {
+            ...captureOptions,
+            area: view,
+            inventoryPath: "/api/bottles?query=now",
+          }),
+        { initialProps: { view: "captures" } },
+      );
+      await waitFor(() => {
+        expect(result.current.captures).toHaveLength(1);
+      });
+      act(() => {
+        result.current.setStatus("Adding bottles from capture...");
+      });
+      const finish = result.current.completeMutation;
+      rerender({ view: "inventory" });
+      await waitFor(() => {
+        expect(result.current.items).toHaveLength(1);
+      });
+      act(() => {
+        result.current.setStatus("A newer operation");
+      });
+      if (area === "captures") rerender({ view: "captures" });
+      await waitFor(() => {
+        expect(result.current.capturePage.isRefreshing).toBe(false);
+      });
+      requests.length = 0;
+      await act(async () =>
+        finish({ refresh: "catalogue", successMessage: "Bottles added from capture." }),
+      );
+      expect(
+        requests
+          .filter(
+            (url) => url.pathname === "/api/bottles" || url.pathname === "/api/bottle-captures",
+          )
+          .map((url) => url.pathname + url.search),
+      ).toEqual([
+        area === "captures"
+          ? "/api/bottle-captures?view=action&limit=50"
+          : "/api/bottles?query=now",
+      ]);
+      expect(result.current.status).toBe("A newer operation");
+    },
+  );
+  it("ignores completions from a previous actor before refreshing", async () => {
+    const request = vi.fn(async (input: string | URL | Request) => fixture(input));
+    vi.stubGlobal("fetch", request);
+    const { result, rerender } = renderHook(({ actor }) => useCatalogue(actor, captureOptions), {
+      initialProps: { actor: auth },
+    });
+    await waitFor(() => {
+      expect(result.current.captures).toHaveLength(1);
+    });
+    const finish = result.current.completeMutation;
+    rerender({ actor: async () => ({ authorization: "next actor" }) });
+    await waitFor(() => {
+      expect(result.current.captures).toHaveLength(1);
+    });
+    request.mockClear();
+    await act(async () => finish({ refresh: "catalogue", successMessage: "Previous actor" }));
+    expect(request).not.toHaveBeenCalled();
+  });
   it("keeps committed feedback and stale data on refresh failure, and retries only the failed read", async () => {
     let failed = false;
     const requests: string[] = [];
