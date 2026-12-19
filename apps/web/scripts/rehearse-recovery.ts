@@ -1,5 +1,8 @@
 // oxlint-disable import/max-dependencies, node/no-top-level-await -- This local rehearsal is invoked directly with Node.
 import { z } from "zod";
+import { createD1Client } from "@chikachow/booze-db";
+import { additionFingerprint } from "../shared/addition-operation.ts";
+import { createBottleCapture } from "../worker/capture-intake.ts";
 import { captureResourceSchema } from "../shared/capture-resources.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -61,6 +64,8 @@ const owner = "user_dev-drill";
 const site = "site-drill";
 const capture = "capture-drill";
 const oldCapture = "capture-legacy";
+const interrupted = "capture-interrupted";
+const operationId = crypto.randomUUID();
 function imageBytes(base64: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(base64), (character) => character.codePointAt(0) ?? 0);
 }
@@ -73,6 +78,10 @@ const legacyPhoto = imageBytes(
 const thumbnail = imageBytes(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOo5OcBAAGZAJUegQ5nAAAAAElFTkSuQmCC",
 );
+const uploads = [
+  { id: "completed", key: "pending/completed", bytes: photo },
+  { id: "partial", key: "pending/partial", bytes: legacyPhoto },
+] as const;
 const evidence = {
   captureId: capture,
   runId: "run-new",
@@ -236,6 +245,53 @@ async function seed({ DB: db, IMAGE_BUCKET: bucket }: DrillBindings) {
     storage_location_id: "rack",
   });
   add("bottle_captures", { id: oldCapture, site_id: site, user_id: owner, status: "failed" });
+  // Freeze intake after R2 completion of one image and before completion of
+  // another. Neither has its D1 image link yet. Multipart parts aren't objects.
+  add("bottle_captures", {
+    id: interrupted,
+    site_id: site,
+    user_id: owner,
+    status: "uploading",
+    workflow_instance_id: interrupted,
+  });
+  add("addition_receipts", {
+    user_id: owner,
+    site_id: site,
+    kind: "capture",
+    operation_id: operationId,
+    fingerprint: await additionFingerprint({
+      siteId: site,
+      storageLocationId: null,
+      positionHint: null,
+      quantity: 1,
+      images: uploads.map(({ id, bytes }) => ({
+        name: id + ".png",
+        contentType: "image/png",
+        size: bytes.length,
+        digest: sha(bytes),
+      })),
+    }),
+    result_json: JSON.stringify({ captureId: interrupted }),
+  });
+  for (const [index, { id, key, bytes }] of uploads.entries()) {
+    const upload = await bucket.createMultipartUpload(key, {
+      httpMetadata: { contentType: "image/png" },
+      customMetadata: { captureWriteId: id },
+    });
+    const part = await upload.uploadPart(1, bytes);
+    if (id === "completed") await upload.complete([part]);
+    add("capture_image_uploads", {
+      capture_id: interrupted,
+      sort_order: index,
+      write_id: id,
+      r2_key: key,
+      upload_id: upload.uploadId,
+      sha256: sha(bytes),
+      size_bytes: bytes.length,
+      content_type: "image/png",
+      original_filename: id + ".png",
+    });
+  }
   for (const [asset, key] of [
     ["modern", objects.modern],
     ["legacy", objects.legacy],
@@ -336,11 +392,14 @@ async function seed({ DB: db, IMAGE_BUCKET: bucket }: DrillBindings) {
     after_json: "{}",
     affected_record_count: 1,
   });
+  const abandoned = await bucket.createMultipartUpload(objects.queued);
+  await abandoned.uploadPart(1, photo);
   for (const key of [objects.legacy, objects.queued])
     add("r2_object_deletion_queue", {
       r2_key: key,
       source_kind: "fixture",
       source_id: "old-owner",
+      ...(key === objects.queued ? { multipart_upload_id: abandoned.uploadId } : {}),
     });
   await db.batch(values);
 }
@@ -359,7 +418,7 @@ async function snapshot(db: D1Database) {
   assert.deepEqual(await rows(db, "PRAGMA foreign_key_check"), []);
   return { schema, tables };
 }
-async function classify(db: D1Database) {
+async function classify({ DB: db, IMAGE_BUCKET: bucket }: DrillBindings) {
   const refs = new Map<string, string[]>();
   function record(key: string | null, kind: string) {
     if (key !== null) refs.set(key, [...(refs.get(key) ?? []), kind]);
@@ -378,29 +437,40 @@ async function classify(db: D1Database) {
     record(row.extraction_r2_key, "extraction");
     record(row.error_detail_r2_key, "error");
   }
-  // A settled fixture. Unlinked manifests may have no object or an outstanding multipart write.
-  for (const row of await rows<{ id: string | null; r2_key: string }>(
+  const awaitingOriginal: string[] = [];
+  for (const row of await rows<{ r2_key: string; status: string }>(
     db,
-    "SELECT u.r2_key,i.id FROM capture_image_uploads u LEFT JOIN image_assets i ON i.id=u.write_id AND i.r2_key=u.r2_key",
-  ))
-    assert.ok(row.id !== null, "unsettled upload " + row.r2_key);
+    `SELECT u.r2_key, c.status FROM capture_image_uploads u
+     JOIN bottle_captures c ON c.id=u.capture_id
+     LEFT JOIN image_assets i ON i.id=u.write_id AND i.r2_key=u.r2_key
+     WHERE i.id IS NULL ORDER BY u.r2_key`,
+  )) {
+    assert.ok(row.status === "uploading" || row.status === "upload_failed");
+    assert.ok(!refs.has(row.r2_key));
+    if (await bucket.head(row.r2_key)) record(row.r2_key, "unlinked");
+    else awaitingOriginal.push(row.r2_key);
+  }
   const queue = (
     await rows<{ r2_key: string; multipart_upload_id: string | null }>(
       db,
       "SELECT r2_key,multipart_upload_id FROM r2_object_deletion_queue",
     )
   ).map((row) => {
-    assert.equal(row.multipart_upload_id, null);
+    if (row.multipart_upload_id !== null) assert.ok(!refs.has(row.r2_key));
+    assert.ok(
+      !awaitingOriginal.includes(row.r2_key) && refs.get(row.r2_key)?.includes("unlinked") !== true,
+    );
     return row.r2_key;
   });
   return {
+    awaitingOriginal,
     live: [...refs].toSorted(([a], [b]) => a.localeCompare(b)),
     queueOnly: queue.filter((k) => !refs.has(k)).toSorted(),
     queueLive: queue.filter((k) => refs.has(k)).toSorted(),
   };
 }
 // Check recorded claims independently before accepting the source manifest.
-async function checkReferences(db: D1Database, inventory: Entry[]) {
+async function checkReferences(db: D1Database, inventory: Entry[], awaitingOriginal: string[]) {
   const byKey = new Map(inventory.map((item) => [item.key, item]));
   const references = await rows<{
     key: string;
@@ -418,6 +488,7 @@ async function checkReferences(db: D1Database, inventory: Entry[]) {
     UNION ALL SELECT r2_key, size_bytes, content_type, sha256, write_id FROM capture_image_uploads`,
   );
   for (const row of references) {
+    if (row.write_id !== null && awaitingOriginal.includes(row.key)) continue;
     const item = byKey.get(row.key);
     assert.ok(item, row.key);
     assert.equal(item.bytes, row.bytes, row.key);
@@ -516,6 +587,84 @@ async function checkApp(env: DrillBindings) {
     assert.equal(bottle.wineVintageId, "wine");
   }
 }
+
+async function retryIntake({ DB, IMAGE_BUCKET: bucket }: DrillBindings) {
+  const completed = await bucket.head(uploads[0].key);
+  assert.ok(completed);
+  const input = {
+    database: createD1Client(DB),
+    bucket,
+    operationId,
+    userId: owner,
+    siteId: site,
+    storageLocationId: null,
+    positionHint: null,
+    quantity: 1,
+    files: uploads.map(({ id, bytes }) => new File([bytes], id + ".png", { type: "image/png" })),
+  };
+  assert.deepEqual(await createBottleCapture(input), { captureId: interrupted, status: "queued" });
+  assert.deepEqual(await createBottleCapture(input), {
+    captureId: interrupted,
+    status: "replayed",
+  });
+  const images = await rows<{ id: string; r2_key: string }>(
+    DB,
+    "SELECT i.id, i.r2_key FROM image_assets i JOIN bottle_capture_images c ON c.image_asset_id=i.id WHERE c.capture_id=? ORDER BY c.sort_order",
+    interrupted,
+  );
+  assert.equal(images.length, 2);
+  assert.equal(images[0]?.r2_key, uploads[0].key);
+  assert.notEqual(images[1]?.r2_key, uploads[1].key);
+  assert.equal((await bucket.head(uploads[0].key))?.version, completed.version);
+  for (const [index, image] of images.entries()) {
+    const object = await bucket.get(image.r2_key);
+    assert.ok(object);
+    assert.equal(object.customMetadata?.["captureWriteId"], image.id);
+    assert.deepEqual(new Uint8Array(await object.arrayBuffer()), uploads[index]?.bytes);
+  }
+  controls.push(
+    "Same receipt recovered an unlinked original, replaced the expired multipart upload and replayed without duplicate images",
+  );
+}
+async function reconcileUploads(env: DrillBindings, inventory: Entry[]) {
+  const { DB: db, IMAGE_BUCKET: bucket } = env;
+  // These IDs refer exclusively to the source bucket. Keep them through
+  // intake replay so a completed original is recognised, never overwritten.
+  const sourceUploads = await rows<{ r2_key: string; upload_id: string }>(
+    db,
+    `SELECT r2_key,upload_id FROM capture_image_uploads WHERE upload_id IS NOT NULL
+       UNION ALL SELECT r2_key,multipart_upload_id FROM r2_object_deletion_queue WHERE multipart_upload_id IS NOT NULL`,
+  );
+  await retryIntake(env);
+  // Only on this new, isolated bucket: never abort a source upload here.
+  // A replaced upload's ID moved to the queue. A recovered one's stayed put.
+  for (const { r2_key, upload_id } of sourceUploads) {
+    const results = await db.batch([
+      db
+        .prepare("UPDATE capture_image_uploads SET upload_id=NULL WHERE r2_key=? AND upload_id=?")
+        .bind(r2_key, upload_id),
+      db
+        .prepare(
+          "UPDATE r2_object_deletion_queue SET multipart_upload_id=NULL WHERE r2_key=? AND multipart_upload_id=?",
+        )
+        .bind(r2_key, upload_id),
+    ]);
+    assert.equal(
+      results.reduce((sum, r) => sum + r.meta.changes, 0),
+      1,
+    );
+  }
+  assert.equal(await drainR2ObjectDeletionQueue({ bucket, database: db }), 2);
+  assert.deepEqual(await rows(db, "SELECT * FROM r2_object_deletion_queue"), []);
+  const current = await classify(env);
+  assert.deepEqual(current.awaitingOriginal, []);
+  const restored = await manifest(bucket, current);
+  await checkReferences(db, restored, []);
+  assert.equal(restored.length, inventory.length + 1);
+  await verify(bucket, inventory);
+  await checkApp(env);
+}
+
 async function restore(db: D1Database, sql: string) {
   // Read only the portable export, not the source database. Preserve the raw file.
   const staging = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
@@ -576,12 +725,13 @@ try {
     await seed(proxy.env);
     await checkApp(proxy.env);
     baseline = await snapshot(proxy.env.DB);
-    const cls = await classify(proxy.env.DB);
+    const cls = await classify(proxy.env);
+    assert.deepEqual(cls.awaitingOriginal, [uploads[1].key]);
     assert.deepEqual(cls.queueOnly, [objects.queued]);
     assert.deepEqual(cls.queueLive, [objects.legacy]);
     report["classification"] = cls;
     const inventory = await manifest(proxy.env.IMAGE_BUCKET, cls);
-    await checkReferences(proxy.env.DB, inventory);
+    await checkReferences(proxy.env.DB, inventory, cls.awaitingOriginal);
     for (const [i, item] of inventory.entries()) {
       const obj: R2ObjectBody | null = await proxy.env.IMAGE_BUCKET.get(item.key);
       assert.ok(obj);
@@ -605,6 +755,13 @@ try {
     assert.deepEqual(await rows<SchemaRow>(db, schemaQuery), []);
     assert.equal((await bucket.list()).objects.length, 0);
     await restore(db, sql);
+    assert.ok(byteLength(rawText) > 100_000);
+    assert.equal(
+      await db
+        .prepare("SELECT raw_text_json FROM label_extractions WHERE id='extraction'")
+        .first("raw_text_json"),
+      rawText,
+    );
     assert.deepEqual(
       await snapshot(db),
       baseline,
@@ -621,7 +778,7 @@ try {
       await bucket.put(meta.key, body, options(meta));
     };
     for (const [i] of inventory.entries()) await putItem(i);
-    const cls = await classify(db);
+    const cls = await classify(proxy.env);
     assert.deepEqual(cls, report["classification"]);
     await verify(bucket, inventory);
     assert.deepEqual(
@@ -638,6 +795,11 @@ try {
     };
     report["restoreAndVerifyMs"] = Math.round(performance.now() - restoreStart);
     const ix = (key: string) => inventory.findIndex((i) => i.key === key);
+    await bucket.delete(uploads[0].key);
+    await assert.rejects(verify(bucket, inventory), /missing unlinked object pending\/completed/u);
+    await putItem(ix(uploads[0].key));
+    await verify(bucket, inventory);
+    controls.push("Completed original missing before D1 attachment rejected and restored");
     await bucket.delete(objects.thumbnail);
     await assert.rejects(
       verify(bucket, inventory),
@@ -674,13 +836,9 @@ try {
       "Original bytes and MIME with captureWriteId removed rejected; metadata restored and passed",
     );
     assert.equal(await bucket.head(objects.queued), null);
-    // Replay queue on this disposable copy only, after reconciliation and verification.
-    assert.equal(await drainR2ObjectDeletionQueue({ bucket, database: db }), 1);
-    assert.deepEqual(await rows(db, "SELECT * FROM r2_object_deletion_queue"), []);
-    await verify(bucket, inventory);
-    await checkApp(proxy.env);
+    await reconcileUploads(proxy.env, inventory);
     report["queueCheck"] =
-      "queue-only payload excluded; drain cleared both queue rows; shared original and all live objects verified again";
+      "Shared original retained, queued and superseded keys drained, restored objects verified again";
   } finally {
     await proxy?.dispose();
   }
