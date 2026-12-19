@@ -246,3 +246,24 @@ it("late acknowledgement for a replaced selection cannot clear the newer one", a
   vi.spyOn(storage, "loadPhotos").mockResolvedValue(next);
   expect((await openTab().restored()).photos.files).toEqual(next);
 });
+
+it("releases a resumed retry identity only on definitive rejection", async () => {
+  vi.spyOn(storage, "savePhotos").mockResolvedValue();
+  vi.spyOn(storage, "loadPhotos").mockResolvedValue([...files]);
+  const selected = [...files];
+  const receipt = "booze:addition:v1:capture:person:site-owner";
+  const operationId = crypto.randomUUID();
+  const tab = openTab();
+  act(() => {
+    tab.result.current.photos.select(selected);
+  });
+  sessionStorage.setItem(receipt, JSON.stringify({ operationId, fingerprint: "0".repeat(64) }));
+  markCapturePending("person", selected, operationId);
+  tab.unmount();
+  const retry = openTab();
+  const { photos } = await retry.restored();
+  sessionStorage.removeItem(receipt);
+  await act(async () => photos.submit(async () => ({ kind: "failed", message: "Rejected" })));
+  expect(retry.result.current.photos.expectedOperationId).toBeUndefined();
+  expect(retry.result.current.photos.retryUnchanged).toBe(false);
+});

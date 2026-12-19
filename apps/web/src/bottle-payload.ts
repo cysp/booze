@@ -52,7 +52,11 @@ export type BottleEditSubmit =
 export type BottleModalSubmit = BottleAddSubmit | BottleEditSubmit;
 export type BottleModalSubmitResult =
   | { readonly ok: true }
-  | { readonly message: string; readonly ok: false; readonly retryUnchanged?: boolean };
+  | {
+      readonly message: string;
+      readonly ok: false;
+      readonly retryOperationId?: string | undefined;
+    };
 
 export function bottleCreatePayload(submission: BottleAddSubmit): BottlePatch {
   const { form } = submission;

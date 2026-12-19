@@ -190,7 +190,7 @@ export function useBottleController({
     }
     setIsSaving(true);
     setStatus("Saving bottle...");
-    let sent = false;
+    let retryOperationId = submission.expectedOperationId;
     try {
       const { bottleCreatePayload } = await import("./bottle-payload.ts");
       const payload = {
@@ -208,7 +208,7 @@ export function useBottleController({
         submission.expectedOperationId,
       );
       markBottleDraftSent(additionScope, form.siteId, operationId);
-      sent = true;
+      retryOperationId = operationId;
       const response = await writeCatalogueJson("/api/additions/bottles", "POST", headers, {
         ...payload,
         operationId,
@@ -223,7 +223,7 @@ export function useBottleController({
             : ((await responseErrorMessage(response)) ??
               "Bottle was not saved. Check the entered details.");
         setStatus(message);
-        return { message, ok: false, retryUnchanged: !invalid };
+        return { message, ok: false, retryOperationId: invalid ? undefined : operationId };
       }
       setAddFormDefaults({
         ...initialFormState,
@@ -244,7 +244,7 @@ export function useBottleController({
           ? error.message
           : "The bottle save could not be confirmed. Your details are still here; retry without changing them to check the same addition.";
       setStatus(message);
-      return { message, ok: false, ...(sent ? { retryUnchanged: true } : {}) };
+      return { message, ok: false, retryOperationId };
     } finally {
       setIsSaving(false);
     }
@@ -448,7 +448,7 @@ export function useCaptureController({
     }
     setIsSaving(true);
     setStatus("Submitting capture...");
-    let sent = false;
+    let retryOperationId = expectedOperationId;
     try {
       const operationId = await addition.operationId(
         form.siteId,
@@ -483,7 +483,7 @@ export function useCaptureController({
       for (const file of files) {
         formData.append("images", file);
       }
-      sent = true;
+      retryOperationId = operationId;
       const response = await fetch("/api/additions/bottle-captures", {
         method: "POST",
         headers: await getAuthHeaders(),
@@ -501,7 +501,11 @@ export function useCaptureController({
               ? "Capture was not submitted."
               : `Capture failed: ${message}`;
         setStatus(statusMessage);
-        return { kind: "failed", message: statusMessage, retryUnchanged: !invalid };
+        return {
+          kind: "failed",
+          message: statusMessage,
+          retryOperationId: invalid ? undefined : operationId,
+        };
       }
       let responsePayload: unknown;
       try {
@@ -511,7 +515,7 @@ export function useCaptureController({
           "Capture is saved, but upload completion could not be confirmed. Keep these photos and retry the same capture.";
         setStatus(message);
         void completeMutation({ refresh: "captures", successMessage: message });
-        return { kind: "pending", message };
+        return { kind: "pending", message, retryOperationId };
       }
       const data = objectProperty(responsePayload, "data");
       const captureId = objectProperty(data, "captureId");
@@ -522,7 +526,7 @@ export function useCaptureController({
           "Capture is saved, but its image upload is incomplete. Keep these photos and retry the same capture.";
         setStatus(message);
         void completeMutation({ refresh: "captures", successMessage: message });
-        return { kind: "pending", message };
+        return { kind: "pending", message, retryOperationId };
       }
       addition.clear(form.siteId, () => {
         clearCapturePhotos(additionScope, files);
@@ -547,7 +551,7 @@ export function useCaptureController({
           ? error.message
           : "The capture submission could not be confirmed. Your photos are still here; retry without changing them to check the same capture.";
       setStatus(message);
-      return { kind: "failed", message, retryUnchanged: sent };
+      return { kind: "failed", message, retryOperationId };
     } finally {
       setIsSaving(false);
     }

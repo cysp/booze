@@ -225,7 +225,8 @@ function useBottleDraft({
   readonly onDismiss: (() => void) | undefined;
 }) {
   const scope = action.kind === "add" ? action.scope : undefined;
-  const [retryUnchanged, setRetryUnchanged] = useState(recovery?.operationId !== undefined);
+  const [retryOperationId, setRetryOperationId] = useState(recovery?.operationId);
+  const retryUnchanged = retryOperationId !== undefined;
   const [storageFailed, setStorageFailed] = useState(false);
   const { siteId } = draft.form;
   const previousSite = useRef(siteId);
@@ -267,7 +268,8 @@ function useBottleDraft({
   return {
     hasUnsavedChanges,
     retryUnchanged,
-    setRetryUnchanged,
+    retryOperationId,
+    setRetryOperationId,
     storageFailed,
     lostAccess,
     persistCurrent,
@@ -357,7 +359,8 @@ function BottleForm({
   const {
     hasUnsavedChanges,
     retryUnchanged,
-    setRetryUnchanged,
+    retryOperationId,
+    setRetryOperationId,
     storageFailed,
     lostAccess,
     persistCurrent,
@@ -420,13 +423,13 @@ function BottleForm({
       wine?.wineVintageId ?? "",
     );
     const result = await onSubmit(
-      retryUnchanged && submission.kind === "add" && recovery?.operationId !== undefined
-        ? { ...submission, expectedOperationId: recovery.operationId }
+      submission.kind === "add" && retryOperationId !== undefined
+        ? { ...submission, expectedOperationId: retryOperationId }
         : submission,
     );
     if (!result.ok) {
       setSubmitError(result.message);
-      if (result.retryUnchanged !== undefined) setRetryUnchanged(result.retryUnchanged);
+      setRetryOperationId(result.retryOperationId);
     } else if (draftAction.kind !== "add") onClose(current.siteId);
   }, revealErrors);
 

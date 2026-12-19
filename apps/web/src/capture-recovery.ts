@@ -17,6 +17,7 @@ const text = z.string();
 const selection = z.object({
   id: z.uuid(),
   operationId: text.optional(),
+  reselect: z.boolean().optional(),
   form: z.object({
     siteId: text,
     site: text,
@@ -141,6 +142,8 @@ export async function persistPhotos(
   scope: string,
   form: CaptureFormState,
   files: readonly File[],
+  operationId?: string,
+  reselect?: boolean,
 ): Promise<boolean> {
   const handle = handles.get(files);
   if (handle === null) return false;
@@ -151,8 +154,7 @@ export async function persistPhotos(
   if (handle === undefined) clearCapturePhotos(scope);
   else if (readSelection(scope)?.id !== handle) return false;
   const id = handle ?? crypto.randomUUID();
-  const operationId = storedAdditionId("capture", scope, form.siteId);
-  if (!write(photoKey(scope), { id, form, operationId })) {
+  if (!write(photoKey(scope), { id, form, operationId, reselect })) {
     clearCapturePhotos(scope, files);
     return false;
   }
@@ -174,6 +176,7 @@ export async function recoverPhotos(
   files: readonly File[];
   form: CaptureFormState;
   operationId: string | undefined;
+  reselect: boolean;
 } | null> {
   const saved = readSelection(scope);
   if (!saved) return null;
@@ -187,10 +190,15 @@ export async function recoverPhotos(
     const files = await loadPhotos(saved.id);
     if (readSelection(scope)?.id !== saved.id) return null;
     handles.set(files, saved.id);
-    return { files, form: saved.form, operationId: saved.operationId };
+    return {
+      files,
+      form: saved.form,
+      operationId: saved.operationId,
+      reselect: saved.reselect === true,
+    };
   } catch {
     // Only the active workspace may clear an unusable handle, after restore.
-    return { files: [], form: saved.form, operationId: saved.operationId };
+    return { files: [], form: saved.form, operationId: saved.operationId, reselect: true };
   }
 }
 
