@@ -314,8 +314,22 @@ void it("the application Wrangler config applies every checked-in SQL migration"
   try {
     localD1(config, state, ["migrations", "apply", "DB"]);
     const files = Object.keys(readCandidateMigrations()).toSorted();
-    // Check the actual Wrangler result shape, sequence and fresh order. Local
-    // development can include SQL that isn't committed to Git yet.
+    // Check Wrangler's discovery and ordering independently of the release gate.
+    const ledger = localD1(config, state, [
+      "execute",
+      "DB",
+      "--command",
+      "SELECT name FROM d1_migrations ORDER BY id",
+      "--json",
+    ]);
+    const [applied] = z
+      .tuple([z.object({ results: z.array(z.object({ name: z.string() })) })])
+      .parse(JSON.parse(ledger));
+    assert.deepEqual(
+      applied.results.map((row) => row.name),
+      files,
+    );
+    // Local development can include SQL that isn't committed to Git yet.
     const run = (args: string[]) => {
       assert.equal(args[0], "execute", "Fresh application should have no pending SQL");
       return localD1(config, state, args);
