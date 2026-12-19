@@ -8,6 +8,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Thumbnail } from "@astryxdesign/core/Thumbnail";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -353,6 +354,93 @@ async function loadCapture(
   return capture;
 }
 
+type CaptureDetailLoad =
+  | { readonly status: "ready"; readonly data: CaptureResource }
+  | { readonly status: "loading" | "failed"; readonly data: CaptureResource | null }
+  | { readonly status: "unavailable"; readonly data: null };
+
+// The visible review owns its read, even when another view began the write.
+function useCaptureDetail(
+  id: string,
+  getAuthHeaders: AuthHeadersProvider,
+  {
+    summary,
+    listed,
+    opened = true,
+    linkRevision,
+  }: {
+    readonly summary?: CaptureSummary;
+    readonly listed?: boolean;
+    readonly opened?: boolean;
+    readonly linkRevision?: number;
+  },
+) {
+  const { reviewStatus, forgetReview } = useCaptureReviews();
+  const { pending, dirty } = reviewStatus(id);
+  const [version, setVersion] = useState(0);
+  const [state, setState] = useState<{ auth: AuthHeadersProvider; load: CaptureDetailLoad } | null>(
+    null,
+  );
+  const load = state?.auth === getAuthHeaders ? state.load : null;
+  const refresh = () => {
+    setVersion((current) => current + 1);
+  };
+  const currentDetail = useEffectEvent(() => load?.data ?? null);
+  useLayoutEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const setLoad = (next: CaptureDetailLoad) => {
+      setState({ auth: getAuthHeaders, load: next });
+    };
+    void (async () => {
+      if (!opened) {
+        setState(null);
+        return;
+      }
+      // A remounted view can show locked details. Otherwise wait for settlement.
+      const previous = currentDetail();
+      if (pending && previous !== null) return;
+      setLoad({ status: "loading", data: previous });
+      try {
+        const data = await loadCapture(id, getAuthHeaders);
+        if (!active) return;
+        setLoad({ status: "ready", data });
+        if (linkRevision !== undefined && isProcessingCaptureStatus(data.status))
+          timer = setTimeout(refresh, 5000);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof UnavailableCaptureError) {
+          forgetReview(id);
+          setLoad({ status: "unavailable", data: null });
+        } else setLoad({ status: "failed", data: previous });
+      }
+    })();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    id,
+    getAuthHeaders,
+    linkRevision,
+    summary?.status,
+    summary?.updatedAt,
+    summary?.errorMessage,
+    listed,
+    opened,
+    pending,
+    version,
+    forgetReview,
+  ]);
+  const message =
+    load?.status === "unavailable"
+      ? "This capture is unavailable."
+      : load?.status === "failed"
+        ? "Capture details could not be refreshed."
+        : "";
+  return { load, refresh, pending, dirty, message };
+}
+
 function LinkedCaptureReview({
   link,
   onShowAll,
@@ -368,48 +456,19 @@ function LinkedCaptureReview({
   readonly link: CaptureLink;
   readonly onShowAll: (() => void) | undefined;
 }): ReactElement {
-  const [loaded, setLoaded] = useState<{ data: CaptureResource; auth: AuthHeadersProvider } | null>(
-    null,
-  );
-  const capture = loaded?.auth === getAuthHeaders ? loaded.data : null;
-  const [message, setMessage] = useState("");
-  const [version, setVersion] = useState(0);
-  const { reviewStatus, forgetReview } = useCaptureReviews();
-  const { pending: busy, dirty } = reviewStatus(link.id);
-  const refresh = () => {
-    setVersion((current) => current + 1);
-  };
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    void (async () => {
-      try {
-        const data = await loadCapture(link.id, getAuthHeaders);
-        if (!active) return;
-        setLoaded({ data, auth: getAuthHeaders });
-        setMessage("");
-        if (isProcessingCaptureStatus(data.status)) timer = setTimeout(refresh, 5000);
-      } catch (error) {
-        if (!active) return;
-        const unavailable = error instanceof UnavailableCaptureError;
-        if (unavailable) {
-          setLoaded(null);
-          forgetReview(link.id);
-        }
-        setMessage(
-          unavailable ? "This capture is unavailable." : "Capture details could not be refreshed.",
-        );
-      }
-    })();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [link.id, link.revision, getAuthHeaders, version, forgetReview]);
+  const {
+    load,
+    refresh,
+    pending: busy,
+    dirty,
+    message,
+  } = useCaptureDetail(link.id, getAuthHeaders, { linkRevision: link.revision });
+  const capture = load?.data;
+  const canReview = capture?.status === "needs_review" || capture?.status === "failed";
   return (
     <section className="workspace linked-capture" aria-label="Linked photo capture">
       <h2>{capture ? captureTitle(capture) : "Photo capture"}</h2>
-      {capture === null && !message ? <p role="status">Loading capture details…</p> : null}
+      {!capture && !message ? <p role="status">Loading capture details…</p> : null}
       {message ? <p role="alert">{message}</p> : null}
       {capture ? (
         <>
@@ -434,25 +493,14 @@ function LinkedCaptureReview({
             ))}
           </div>
           <AddedBottles capture={capture} onOpenBottle={onOpenBottle} />
-          {capture.status === "needs_review" || capture.status === "failed" || dirty ? (
+          {canReview || dirty ? (
             <CaptureReview
               capture={capture}
               getAuthHeaders={getAuthHeaders}
               canWrite={writableSiteIds.has(capture.siteId)}
-              disabled={
-                Boolean(message) ||
-                !(capture.status === "needs_review" || capture.status === "failed")
-              }
-              onImport={async (...args) => {
-                const result = await onImport(...args);
-                refresh();
-                return result;
-              }}
-              onSaveReview={async (...args) => {
-                const result = await onSaveReview(...args);
-                refresh();
-                return result;
-              }}
+              disabled={load?.status !== "ready" || !canReview}
+              onImport={onImport}
+              onSaveReview={onSaveReview}
             />
           ) : null}
         </>
@@ -673,10 +721,6 @@ function CaptureDashboard({
   );
 }
 
-type CaptureDetailLoad =
-  | { readonly status: "ready"; readonly data: CaptureResource }
-  | { readonly status: "loading" | "failed"; readonly data: CaptureResource | null };
-
 // oxlint-disable-next-line complexity -- The card keeps selected detail, review drafts, pending actions, and their accessibility feedback together.
 function CaptureCard({
   canWrite,
@@ -707,44 +751,13 @@ function CaptureCard({
 }): ReactElement {
   const [retryState, setRetryState] = useState<"idle" | "pending" | "failed">("idle");
   const retryPendingRef = useRef(false);
-  const { reviewStatus, forgetReview } = useCaptureReviews();
-  const { dirty: hasUnsavedReview, pending: isReviewBusy } = reviewStatus(capture.id);
-  const [detailLoad, setDetailLoad] = useState<CaptureDetailLoad | null>(null);
-  const [detailRetry, setDetailRetry] = useState(0);
-  // Apply the new summary's action eligibility before painting. Retain the draft while refreshing.
-  useLayoutEffect(() => {
-    let current = true;
-    if (opened) {
-      setDetailLoad((last) => ({ status: "loading", data: last?.data ?? null }));
-      void (async () => {
-        try {
-          const data = await loadCapture(capture.id, getAuthHeaders);
-          if (current) setDetailLoad({ status: "ready", data });
-        } catch (error) {
-          if (!current) return;
-          if (error instanceof UnavailableCaptureError) {
-            forgetReview(capture.id);
-            setDetailLoad({ status: "failed", data: null });
-          } else setDetailLoad((last) => ({ status: "failed", data: last?.data ?? null }));
-        }
-      })();
-    } else {
-      setDetailLoad(null);
-    }
-    return () => {
-      current = false;
-    };
-  }, [
-    capture.id,
-    capture.status,
-    capture.errorMessage,
-    capture.updatedAt,
-    detailRetry,
-    forgetReview,
-    getAuthHeaders,
-    listed,
-    opened,
-  ]);
+  const {
+    load: detailLoad,
+    refresh,
+    dirty: hasUnsavedReview,
+    pending: isReviewBusy,
+    message,
+  } = useCaptureDetail(capture.id, getAuthHeaders, { summary: capture, listed, opened });
   const detail = detailLoad?.data ?? null;
   const detailIsCurrent = detailLoad?.status === "ready";
   const currentCapture = detailIsCurrent ? detailLoad.data : listed ? capture : (detail ?? capture);
@@ -838,18 +851,11 @@ function CaptureCard({
       {detailLoad?.status === "loading" && detail === null ? (
         <p role="status">Loading capture details…</p>
       ) : null}
-      {detailLoad?.status === "failed" ? (
+      {message ? (
         <Banner
           status="warning"
-          title="Capture details could not be refreshed."
-          endContent={
-            <Button
-              label="Retry capture details"
-              onClick={() => {
-                setDetailRetry((value) => value + 1);
-              }}
-            />
-          }
+          title={message}
+          endContent={<Button label="Retry capture details" onClick={refresh} />}
         />
       ) : null}
       {detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
