@@ -1,3 +1,4 @@
+import type { WineOption } from "../shared/wine-options.ts";
 import type { BottleInput, WineInput, WinePatchInput } from "../shared/catalogue-inputs.ts";
 import {
   formStateForItem,
@@ -12,8 +13,14 @@ import {
 } from "./inventory-model.ts";
 
 export type BottleActionKind = "move" | "edit-bottle" | "correct-wine" | "reassign";
+export type BottleAddAction = {
+  readonly kind: "add";
+  readonly form: FormState;
+  readonly scope?: string;
+  readonly wine?: WineOption | undefined;
+};
 export type BottleFormAction =
-  | { readonly kind: "add"; readonly form: FormState }
+  | BottleAddAction
   | { readonly kind: BottleActionKind; readonly item: InventoryItem };
 
 type WineEvidence = {
@@ -44,7 +51,7 @@ export type BottleEditSubmit =
 export type BottleModalSubmit = BottleAddSubmit | BottleEditSubmit;
 export type BottleModalSubmitResult =
   | { readonly ok: true }
-  | { readonly message: string; readonly ok: false };
+  | { readonly message: string; readonly ok: false; readonly retryUnchanged?: boolean };
 
 export function bottleCreatePayload(submission: BottleAddSubmit): BottlePatch {
   const { form } = submission;

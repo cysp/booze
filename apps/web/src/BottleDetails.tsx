@@ -26,6 +26,7 @@ type BottleDetailsProps = {
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
   readonly onClose: () => void;
+  readonly onAddMore: (item: InventoryItem) => void;
   readonly onDelete: () => Promise<boolean>;
   readonly onStatusChange: (status: "in_stock" | "consumed") => Promise<boolean>;
   readonly onSubmit: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
@@ -39,6 +40,7 @@ export function BottleDetails({
   locations,
   sites,
   onClose,
+  onAddMore,
   onDelete,
   onStatusChange,
   onSubmit,
@@ -117,6 +119,12 @@ export function BottleDetails({
       <div className="form-stack bottle-details">
         {canEdit ? (
           <div className="dialog-actions" aria-label="Bottle actions">
+            <Button
+              label="Add more of this wine"
+              onClick={() => {
+                onAddMore(item);
+              }}
+            />
             {item.status === "in_stock" ? (
               <Button
                 data-bottle-action="move"

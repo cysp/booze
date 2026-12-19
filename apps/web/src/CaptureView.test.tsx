@@ -49,7 +49,7 @@ const detailFixtures = new Map<string, CaptureResource>();
 
 async function openReview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Review capture" }));
-  await screen.findByRole("textbox", { name: "Bottle notes" });
+  await user.click(await screen.findByText("Bottle identifiers and notes"));
 }
 
 function captureElement({
@@ -624,6 +624,7 @@ it.each([
   expect(
     screen.queryByRole("button", { name: "Add bottles to Existing Shiraz" }),
   ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Choose an existing wine" }));
   expect(screen.getByRole("button", { name: "Add bottles to selected wine" })).toHaveAttribute(
     "aria-disabled",
     "true",
@@ -716,6 +717,7 @@ it("can reuse a depleted wine after saving capture corrections", async () => {
   await openReview(user);
   await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "Manual bottle note");
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  await user.click(screen.getByRole("button", { name: "Choose an existing wine" }));
   await user.click(screen.getByRole("combobox", { name: "Existing wine in this site" }));
   await user.click(screen.getByRole("option", { name: /depleted-wine/u }));
   await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
@@ -866,7 +868,8 @@ it("keeps the return link available with unsaved corrections after an external i
   const user = userEvent.setup();
   const target = captureFixture();
   renderCapture({ captures: [target], linkedCapture: { id: target.id, revision: 0 } });
-  const notes = await screen.findByRole("textbox", { name: "Bottle notes" });
+  await user.click(await screen.findByText("Bottle identifiers and notes"));
+  const notes = screen.getByRole("textbox", { name: "Bottle notes" });
   await user.type(notes, "Unsubmitted correction");
   detailFixtures.set(target.id, { ...target, status: "imported" });
   await user.click(screen.getByRole("button", { name: "Refresh capture details" }));
@@ -897,7 +900,8 @@ it("resumes an off-page correction against fresh authorised details after anothe
   expect(fetch).not.toHaveBeenCalled();
   detailFixtures.set(capture.id, { ...capture, status: "imported" });
   rerender(captureElement({ captures: [] }));
-  const notes = await screen.findByRole("textbox", { name: "Bottle notes" });
+  await user.click(await screen.findByText("Bottle identifiers and notes"));
+  const notes = screen.getByRole("textbox", { name: "Bottle notes" });
   expect(notes).toHaveValue("off-page draft");
   expect(notes).toHaveAttribute("readonly");
   await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));

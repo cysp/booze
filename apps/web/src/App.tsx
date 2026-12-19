@@ -3,7 +3,6 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
@@ -131,6 +130,7 @@ function CatalogueWorkspace({
     refreshSites,
     retryRefresh,
     sites,
+    sitesLoaded,
     summary,
     status,
     trackPendingCapture,
@@ -170,6 +170,7 @@ function CatalogueWorkspace({
     beginOperation,
     getAuthHeaders,
     writableSites,
+    refreshSites,
   });
   const captureController = useCaptureController({
     additionScope,
@@ -194,6 +195,11 @@ function CatalogueWorkspace({
   function openBottle(item: { readonly id: string }): void {
     captureBottleDialogTrigger();
     void bottleController.openBottleDetails(item);
+  }
+
+  function addBottle(): void {
+    captureBottleDialogTrigger();
+    bottleController.openAddBottle();
   }
 
   const varietalOptions = inventory.page?.facets.grapeVarieties ?? [];
@@ -247,14 +253,12 @@ function CatalogueWorkspace({
       }
     >
       <div className="app-content">
-        <Card padding={5}>
+        <h1 className="visually-hidden">Wine cellar</h1>
+        <p className="cellar-status" aria-live="polite" role="status">
+          {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
+        </p>
+        {area === "inventory" ? (
           <section className="hero-band" aria-label="Cellar summary">
-            <div className="hero-copy">
-              <p aria-live="polite" role="status">
-                {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
-              </p>
-              <h1>Find the right bottle without digging through boxes.</h1>
-            </div>
             <dl>
               <div>
                 <dt>In stock bottles</dt>
@@ -277,7 +281,7 @@ function CatalogueWorkspace({
               </div>
             </dl>
           </section>
-        </Card>
+        ) : null}
 
         {refreshIssues.map((issue) => (
           <Banner
@@ -352,14 +356,12 @@ function CatalogueWorkspace({
                 setInventoryStatus={setInventoryStatus}
                 setStorageLocationIdFilter={setStorageLocationIdFilter}
                 setVarietalFilter={setVarietalFilter}
-                onAddBottle={() => {
-                  captureBottleDialogTrigger();
-                  bottleController.openAddBottle();
-                }}
+                onAddBottle={addBottle}
                 onOpenBottle={openBottle}
               />
             ) : area === "captures" ? (
               <CaptureArea
+                onAddBottle={addBottle}
                 onShowAll={() => {
                   setArea("captures");
                 }}
@@ -405,7 +407,8 @@ function CatalogueWorkspace({
             {bottleDialog.kind === "add" ? (
               <BottleModal
                 getAuthHeaders={getAuthHeaders}
-                action={{ kind: "add", form: bottleController.addFormDefaults }}
+                action={bottleController.addAction}
+                onDismiss={bottleController.closeBottleDialog}
                 isSaving={bottleController.isSaving}
                 locations={locations}
                 sites={writableSites}
@@ -416,6 +419,7 @@ function CatalogueWorkspace({
               <BottleDetails
                 key={bottleDialog.item.id}
                 item={bottleDialog.item}
+                onAddMore={bottleController.openAddMore}
                 canEdit={writableSiteIds.has(bottleDialog.item.siteId)}
                 getAuthHeaders={getAuthHeaders}
                 isSaving={bottleController.isSaving}
@@ -438,7 +442,16 @@ function CatalogueWorkspace({
     </AppShell>
   );
   return (
-    <CaptureDrafts siteId={captureController.captureForm.siteId} writableSiteIds={writableSiteIds}>
+    <CaptureDrafts
+      recovery={{
+        scope: additionScope,
+        form: captureController.captureForm,
+        setForm: captureController.setCaptureForm,
+        sitesReady: sitesLoaded,
+      }}
+      siteId={captureController.captureForm.siteId}
+      writableSiteIds={writableSiteIds}
+    >
       {shell}
     </CaptureDrafts>
   );

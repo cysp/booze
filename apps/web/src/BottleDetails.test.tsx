@@ -15,6 +15,7 @@ function props() {
     locations: locationsFixture,
     sites: sitesFixture,
     onClose: vi.fn(),
+    onAddMore: vi.fn(),
     onDelete: vi.fn(async () => true),
     onStatusChange: vi.fn(async () => true),
     onSubmit: vi.fn(async (): Promise<BottleModalSubmitResult> => ({ ok: true })),
@@ -96,6 +97,7 @@ describe("read-only bottle details", () => {
     );
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add more of this wine" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Move" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete bottle" })).not.toBeInTheDocument();
     await user.click(screen.getByText("Record details"));

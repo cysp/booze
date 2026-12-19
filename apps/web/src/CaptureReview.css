@@ -1,0 +1,49 @@
+@layer product {
+  .capture-review,
+  .review-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-3);
+  }
+
+  .capture-review p,
+  .capture-review ul {
+    margin: 0;
+  }
+
+  .capture-review .review-warning {
+    border-inline-start: 4px solid var(--color-border-warning);
+    padding-inline-start: var(--spacing-6);
+  }
+
+  .capture-review details {
+    border-block: 1px solid var(--color-border);
+  }
+
+  .capture-review details + details {
+    border-block-start: none;
+  }
+
+  .capture-review details[open] {
+    padding-block-end: var(--spacing-3);
+  }
+
+  .capture-review summary .field-hint {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .capture-review .review-measurements {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  }
+
+  .review-actions {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  }
+
+  .review-actions > .form-stack {
+    grid-column: 1 / -1;
+  }
+}

@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type Dispatch,
   type ReactElement,
@@ -12,23 +13,28 @@ import {
 import type { CaptureSummary } from "../shared/capture-read-resources.ts";
 import type { ReviewDraft } from "./CaptureReview.tsx";
 import type { CaptureSubmitResult } from "./CaptureView.tsx";
+import type { CaptureFormState } from "./inventory-model.ts";
+import { purgeExpiredPhotos } from "./capture-photo-store.ts";
+import {
+  hasCaptureDraft,
+  recoverPhotos,
+  recoverReviews,
+  persistPhotos,
+  persistReviews,
+  type ReviewEdit,
+} from "./capture-recovery.ts";
 
 type PhotoSelection = {
+  readonly message?: string | null;
   readonly files: readonly File[];
   readonly result: CaptureSubmitResult | null;
   readonly submittedSiteId?: string;
   readonly pending?: readonly File[];
 };
 
-type ReviewEdit = {
-  readonly summary: CaptureSummary;
-  readonly draft: ReviewDraft;
-  readonly savedDraft: ReviewDraft;
-  readonly revision: number;
-  readonly pending: boolean;
-};
-
 type CaptureDraftState = {
+  readonly restoring: boolean;
+  readonly recoveryMessage: string | null;
   readonly photos: PhotoSelection;
   readonly setPhotos: Dispatch<SetStateAction<PhotoSelection>>;
   readonly reviews: ReadonlyMap<string, ReviewEdit>;
@@ -48,16 +54,27 @@ function dirty(edit: ReviewEdit): boolean {
 }
 
 // One owner per signed-in workspace. Object URLs and authorised detail reads
-// still belong to the visible view. No photo or correction goes into storage.
+// still belong to the visible view. Restore only after a successful site read.
 export function CaptureDrafts({
+  recovery,
   siteId,
   writableSiteIds,
   children,
 }: {
+  readonly recovery?: {
+    readonly scope: string;
+    readonly form: CaptureFormState;
+    readonly setForm: (form: CaptureFormState) => void;
+    readonly sitesReady: boolean;
+  };
   readonly siteId: string;
   readonly writableSiteIds: ReadonlySet<string>;
   readonly children: ReactElement;
 }): ReactElement {
+  const { scope, form, setForm, sitesReady } = recovery ?? {};
+  const [restoring, setRestoring] = useState(() => scope !== undefined && hasCaptureDraft(scope));
+  const reviewsUnavailable = useRef(false);
+  const [reviewWarning, setReviewWarning] = useState<string | null>(null);
   const [photos, setPhotos] = useState<PhotoSelection>({ files: [], result: null });
   const [reviews, setReviews] = useState<ReadonlyMap<string, ReviewEdit>>(new Map());
   useLayoutEffect(() => {
@@ -70,6 +87,85 @@ export function CaptureDrafts({
     });
   }, [siteId, writableSiteIds]);
 
+  useEffect(() => {
+    if (scope !== undefined) void purgeExpiredPhotos();
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    let active = true;
+    if (restoring && sitesReady === true && scope !== undefined && setForm)
+      void (async () => {
+        const selection = await recoverPhotos(scope, writableSiteIds);
+        try {
+          const edits = await recoverReviews(scope, writableSiteIds);
+          if (active) setReviews(edits);
+        } catch {
+          if (active) {
+            reviewsUnavailable.current = true;
+            setReviewWarning("Corrections could not be restored. Reload to retry.");
+          }
+        }
+        if (!active) return;
+        if (selection) {
+          setForm(selection.form);
+          setPhotos({
+            files: selection.files,
+            submittedSiteId: selection.form.siteId,
+            result: selection.pending
+              ? {
+                  kind: "pending",
+                  message:
+                    "The last upload was not confirmed. Retry with the same photos and details.",
+                }
+              : null,
+            message:
+              selection.files.length > 0
+                ? "Photos and details restored. Check the details before submitting."
+                : "Photos could not be restored. Reselect the original photos to retry.",
+          });
+        }
+        setRestoring(false);
+      })();
+    return () => {
+      active = false;
+    };
+  }, [restoring, scope, setForm, sitesReady, writableSiteIds]);
+
+  useLayoutEffect(() => {
+    if (restoring || scope === undefined || sitesReady !== true || reviewsUnavailable.current)
+      return;
+    setReviewWarning(
+      persistReviews(scope, reviews)
+        ? null
+        : "Corrections are only in memory. Save them before reloading.",
+    );
+  }, [restoring, reviews, scope, sitesReady]);
+
+  useLayoutEffect(() => {
+    if (
+      restoring ||
+      scope === undefined ||
+      sitesReady !== true ||
+      !form ||
+      photos.pending !== undefined
+    )
+      return;
+    void (async () => {
+      const saved = await persistPhotos(scope, form, photos.files);
+      if (!saved)
+        setPhotos((current) =>
+          current.files === photos.files
+            ? {
+                ...current,
+                message:
+                  "Photos are only in memory. Keep this page open until the upload is confirmed.",
+              }
+            : current,
+        );
+    })();
+  }, [form, photos.files, photos.pending, restoring, scope, sitesReady]);
+
+  const recoveryMessage = reviewWarning ?? photos.message ?? null;
   const hasEdits = photos.files.length > 0 || [...reviews.values()].some((edit) => dirty(edit));
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -81,7 +177,9 @@ export function CaptureDrafts({
     };
   }, [hasEdits]);
   return (
-    <CaptureDraftContext value={{ photos, setPhotos, reviews, setReviews }}>
+    <CaptureDraftContext
+      value={{ photos, setPhotos, reviews, setReviews, restoring, recoveryMessage }}
+    >
       {children}
     </CaptureDraftContext>
   );
@@ -90,6 +188,8 @@ export function CaptureDrafts({
 export function useCapturePhotos(siteId: string): {
   readonly files: readonly File[];
   readonly result: CaptureSubmitResult | null;
+  readonly restoring: boolean;
+  readonly recoveryMessage: string | null;
   readonly select: (files: readonly File[]) => void;
   readonly remove: (file: File) => void;
   readonly clearResult: () => void;
@@ -97,22 +197,30 @@ export function useCapturePhotos(siteId: string): {
     upload: (files: readonly File[]) => Promise<CaptureSubmitResult>,
   ) => Promise<void>;
 } {
-  const { photos, setPhotos } = useDraftState();
+  const { photos, setPhotos, restoring, recoveryMessage } = useDraftState();
   const { files, result, pending } = photos;
   return {
     files,
+    restoring,
+    recoveryMessage,
     result: photos.submittedSiteId === siteId ? result : null,
     select(next: readonly File[]) {
-      setPhotos((current) => ({ ...current, files: next }));
+      setPhotos((current) => ({ ...current, message: null, files: next }));
     },
     remove(file: File) {
       setPhotos((current) => ({
         ...current,
+        message: null,
         files: current.files.filter((candidate) => candidate !== file),
       }));
     },
     clearResult() {
-      setPhotos((current) => ({ ...current, result: null }));
+      setPhotos((current) => ({
+        ...current,
+        result: null,
+        files: [...current.files],
+        message: null,
+      }));
     },
     async submit(upload: (files: readonly File[]) => Promise<CaptureSubmitResult>) {
       if (pending !== undefined) return;

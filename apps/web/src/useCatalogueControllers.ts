@@ -1,7 +1,11 @@
 // oxlint-disable import/max-dependencies -- Catalogue controllers coordinate domain payloads, durable addition identity, and mutation feedback.
+import { clearBottleDraft, markBottleDraftSent } from "./bottle-draft.ts";
+import type { BottleAddAction } from "./bottle-payload.ts";
+import { wineOptionSchema } from "../shared/wine-options.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
+import { clearCapturePhotos, markCapturePending } from "./capture-recovery.ts";
 import { contentDigest } from "../shared/addition-operation.ts";
 import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
 import {
@@ -49,11 +53,13 @@ type SharedControllerContext = {
 };
 
 type BottleDialog =
-  | { readonly kind: "closed" | "loading" | "add" }
+  | { readonly kind: "closed" | "loading" }
+  | { readonly kind: "add"; readonly repeat?: InventoryItem }
   | { readonly kind: "details"; readonly item: InventoryItem };
 
 export type BottleController = {
-  readonly addFormDefaults: FormState;
+  readonly addAction: BottleAddAction;
+  readonly openAddMore: (item: InventoryItem) => void;
   readonly cancelAddition: (siteId: string) => void;
   readonly deleteBottle: (bottleId: string) => Promise<boolean>;
   readonly dialog: BottleDialog;
@@ -103,13 +109,16 @@ export function useBottleController({
   beginOperation,
   getAuthHeaders,
   writableSites,
+  refreshSites,
 }: SharedControllerContext & {
   readonly writableSites: readonly SiteItem[];
+  readonly refreshSites?: () => Promise<void>;
 }): BottleController {
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
   const [dialog, setDialog] = useState<BottleDialog>({ kind: "closed" });
   const addition = useAdditionOperation("bottles", additionScope);
   function cancelAddition(siteId: string): void {
+    clearBottleDraft(additionScope, siteId);
     addition.clear(siteId);
     closeBottleDialog();
   }
@@ -171,6 +180,7 @@ export function useBottleController({
     }
     setIsSaving(true);
     setStatus("Saving bottle...");
+    let sent = false;
     try {
       const { bottleCreatePayload } = await import("./bottle-payload.ts");
       const payload = {
@@ -178,25 +188,27 @@ export function useBottleController({
         siteId: form.siteId,
         quantity: quantity.value,
       };
-      const operationId = await addition.operationId(form.siteId, payload);
-      const response = await writeCatalogueJson(
-        "/api/additions/bottles",
-        "POST",
-        await getAuthHeaders(),
-        {
-          ...payload,
-          operationId,
-        },
-      );
+      const headers = await getAuthHeaders();
+      const operationId = await addition.operationId(form.siteId, payload, () => {
+        clearBottleDraft(additionScope, form.siteId);
+      });
+      markBottleDraftSent(additionScope, form.siteId, operationId);
+      sent = true;
+      const response = await writeCatalogueJson("/api/additions/bottles", "POST", headers, {
+        ...payload,
+        operationId,
+      });
       if (!response.ok) {
-        if ([400, 413, 415, 422].includes(response.status)) addition.clear(form.siteId);
+        if (response.status === 403 || response.status === 404) void refreshSites?.();
+        const invalid = [400, 413, 415, 422].includes(response.status);
+        if (invalid) addition.clear(form.siteId);
         const message =
           response.status >= 500
             ? "The bottle save could not be confirmed. Your details are still here; retry without changing them to check the same addition."
             : ((await responseErrorMessage(response)) ??
               "Bottle was not saved. Check the entered details.");
         setStatus(message);
-        return { message, ok: false };
+        return { message, ok: false, retryUnchanged: !invalid };
       }
       setAddFormDefaults({
         ...initialFormState,
@@ -204,8 +216,8 @@ export function useBottleController({
         site: form.site,
         storageLocationId: form.storageLocationId,
         location: form.location,
-        position: form.position,
       });
+      clearBottleDraft(additionScope, form.siteId);
       addition.clear(form.siteId);
       setDialog((current) =>
         current === dialog && current.kind === "add" ? { kind: "closed" } : current,
@@ -216,7 +228,7 @@ export function useBottleController({
           ? error.message
           : "The bottle save could not be confirmed. Your details are still here; retry without changing them to check the same addition.";
       setStatus(message);
-      return { message, ok: false };
+      return { message, ok: false, ...(sent ? { retryUnchanged: true } : {}) };
     } finally {
       setIsSaving(false);
     }
@@ -339,8 +351,27 @@ export function useBottleController({
     showDialog({ kind: "add" });
   }
 
+  const repeat = dialog.kind === "add" ? dialog.repeat : undefined;
   return {
-    addFormDefaults,
+    addAction: {
+      kind: "add",
+      scope: additionScope,
+      form:
+        repeat === undefined
+          ? addFormDefaults
+          : {
+              ...initialFormState,
+              siteId: repeat.siteId,
+              site: repeat.siteName,
+              storageLocationId: repeat.storageLocationId ?? "",
+              location: repeat.storageLocationName ?? "",
+              bottleVolumeMl: String(repeat.volumeMl),
+            },
+      wine: repeat === undefined ? undefined : wineOptionSchema.parse(repeat),
+    },
+    openAddMore(item) {
+      showDialog({ kind: "add", repeat: item });
+    },
     cancelAddition,
     deleteBottle,
     dialog,
@@ -401,20 +432,27 @@ export function useCaptureController({
     setIsSaving(true);
     setStatus("Submitting capture...");
     try {
-      const operationId = await addition.operationId(form.siteId, {
-        siteId: form.siteId,
-        storageLocationId: form.storageLocationId || null,
-        positionHint: form.position,
-        quantity: quantity.value,
-        images: await Promise.all(
-          files.map(async (file) => ({
-            name: file.name,
-            contentType: file.type,
-            size: file.size,
-            digest: await contentDigest(await file.arrayBuffer()),
-          })),
-        ),
-      });
+      const operationId = await addition.operationId(
+        form.siteId,
+        {
+          siteId: form.siteId,
+          storageLocationId: form.storageLocationId || null,
+          positionHint: form.position,
+          quantity: quantity.value,
+          images: await Promise.all(
+            files.map(async (file) => ({
+              name: file.name,
+              contentType: file.type,
+              size: file.size,
+              digest: await contentDigest(await file.arrayBuffer()),
+            })),
+          ),
+        },
+        () => {
+          clearCapturePhotos(additionScope, files);
+        },
+      );
+      markCapturePending(additionScope, files, operationId);
       const formData = new FormData();
       formData.append("operationId", operationId);
       formData.append("siteId", form.siteId);
@@ -463,8 +501,11 @@ export function useCaptureController({
         await completeMutation({ refresh: "captures", successMessage: message });
         return { kind: "pending", message };
       }
+      clearCapturePhotos(additionScope, files);
       addition.clear(form.siteId);
-      setCaptureForm((current) => (current === form ? { ...current, quantity: "1" } : current));
+      setCaptureForm((current) =>
+        current === form ? { ...current, quantity: "1", position: "" } : current,
+      );
       const message = captureSubmitErrorMessage(responsePayload);
       if (message !== null) {
         const statusMessage = `Capture saved: ${message}`;

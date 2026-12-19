@@ -2,7 +2,14 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
-import { useEffect, useRef, useState, type ReactElement, type SubmitEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type SubmitEvent,
+} from "react";
 import { useForm } from "react-hook-form";
 import { formatWineLabel, hasWineIdentity } from "../shared/wine-identity.ts";
 import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
@@ -14,6 +21,12 @@ import {
 } from "./BottleActionFields.tsx";
 import { AwardFields, CriticReviewFields } from "./BottleMetadataFields.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
+import {
+  clearBottleDraft,
+  recoverBottleDraft,
+  storeBottleDraft,
+  type BottleDraft,
+} from "./bottle-draft.ts";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import {
   awardInputsForItem,
@@ -49,6 +62,7 @@ type BottleModalProps = {
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
+  readonly onDismiss?: () => void;
   readonly onClose: (siteId: string) => void;
   readonly onSubmit: (input: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
 };
@@ -109,28 +123,199 @@ function fieldsForAction(kind: BottleFormAction["kind"]) {
   };
 }
 
-export function BottleModal({
+export function BottleModal(props: BottleModalProps): ReactElement {
+  const { action, sites, onClose, onDismiss } = props;
+  const [recovery] = useState(() =>
+    action.kind === "add" && action.scope !== undefined
+      ? recoverBottleDraft(action.scope, sites)
+      : undefined,
+  );
+  const [resumed, setResumed] = useState(false);
+  const site = sites.find(({ id }) => id === recovery?.form.siteId);
+  if (recovery !== undefined && site !== undefined && !resumed) {
+    const dismiss = (open: boolean) => {
+      if (!open) onDismiss?.();
+    };
+    return (
+      <Dialog
+        aria-label="Resume bottle draft?"
+        isOpen
+        width="min(440px, calc(100vw - 32px))"
+        onOpenChange={dismiss}
+      >
+        <DialogHeader title="Resume bottle draft?" onOpenChange={dismiss} />
+        <p>You have an unfinished addition for {site.name} in this tab.</p>
+        {recovery.operationId === undefined ? null : (
+          <p>
+            The last save was unconfirmed. Resume and save again to check the same addition.
+            Discarding ends this retry without removing any saved bottles.
+          </p>
+        )}
+        <div className="dialog-actions">
+          <Button
+            label="Resume draft"
+            variant="primary"
+            onClick={() => {
+              setResumed(true);
+            }}
+          />
+          <Button
+            label="Discard draft"
+            variant="destructive"
+            onClick={() => {
+              onClose(site.id);
+            }}
+          />
+        </div>
+      </Dialog>
+    );
+  }
+  return <BottleForm {...props} recovery={resumed ? recovery : undefined} />;
+}
+
+function initialDraft(action: BottleFormAction, recovery: BottleDraft | undefined) {
+  const sharedItem = action.kind === "correct-wine" ? action.item : undefined;
+  const originalReviews = criticReviewInputsForItem(sharedItem);
+  const originalAwards = awardInputsForItem(sharedItem);
+  return {
+    draftAction: action,
+    defaults: recovery?.form ?? actionDefaults(action),
+    originalReviews,
+    originalAwards,
+    criticReviews: recovery?.criticReviews ?? originalReviews,
+    awards: recovery?.awards ?? originalAwards,
+    wine: recovery === undefined && action.kind === "add" ? action.wine : recovery?.wine,
+  };
+}
+
+function useBottleDraft({
   action,
+  draft,
+  sites,
+  recovery,
+  dirty,
+  isBusy,
+  onDismiss,
+}: {
+  readonly action: BottleFormAction;
+  readonly draft: BottleDraft;
+  readonly sites: readonly SiteItem[];
+  readonly recovery: BottleDraft | undefined;
+  readonly dirty: boolean;
+  readonly isBusy: boolean;
+  readonly onDismiss: (() => void) | undefined;
+}) {
+  const scope = action.kind === "add" ? action.scope : undefined;
+  const [retryUnchanged, setRetryUnchanged] = useState(recovery?.operationId !== undefined);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const { siteId } = draft.form;
+  const previousSite = useRef(siteId);
+  const hasUnsavedChanges = recovery !== undefined || retryUnchanged || dirty;
+
+  useEffect(() => {
+    function warnBeforeUnload(event: BeforeUnloadEvent): void {
+      event.preventDefault();
+    }
+    if (hasUnsavedChanges) window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+    };
+  }, [hasUnsavedChanges]);
+
+  function persistCurrent(form: FormState): void {
+    if (scope !== undefined && !retryUnchanged)
+      setStorageFailed(!storeBottleDraft(scope, { ...draft, form }));
+  }
+
+  const lostAccess =
+    scope !== undefined &&
+    siteId !== "" &&
+    !sites.some((site) => site.id === siteId && site.role !== "viewer");
+  useLayoutEffect(() => {
+    if (scope === undefined) return;
+    if (previousSite.current !== siteId) {
+      clearBottleDraft(scope, previousSite.current);
+      previousSite.current = siteId;
+    }
+    if (lostAccess) {
+      clearBottleDraft(scope, siteId);
+      onDismiss?.();
+    } else if (!isBusy) {
+      if (hasUnsavedChanges) persistCurrent(draft.form);
+      else clearBottleDraft(scope, siteId);
+    }
+  });
+
+  return {
+    hasUnsavedChanges,
+    retryUnchanged,
+    setRetryUnchanged,
+    storageFailed,
+    lostAccess,
+    persistCurrent,
+  };
+}
+
+function WineChoice({
+  action,
+  siteId,
+  wine,
+  getAuthHeaders,
+  onChange,
+}: {
+  readonly action: BottleFormAction;
+  readonly siteId: string;
+  readonly wine: WineOption | undefined;
+  readonly getAuthHeaders: AuthHeadersProvider;
+  readonly onChange: (wine?: WineOption) => void;
+}): ReactElement {
+  if (wine !== undefined)
+    return (
+      <section aria-label="Selected wine details">
+        <h3>{wineOptionLabel(wine)}</h3>
+        <p>Shared wine facts stay unchanged.</p>
+        <Button
+          label="Change wine"
+          onClick={() => {
+            onChange();
+          }}
+        />
+      </section>
+    );
+  return (
+    <WineRecordPicker
+      siteId={siteId}
+      selected=""
+      getAuthHeaders={getAuthHeaders}
+      excludedId={action.kind === "reassign" ? action.item.wineVintageId : undefined}
+      label="Wine record"
+      allowNew
+      onChange={(_id, option) => {
+        onChange(option);
+      }}
+    />
+  );
+}
+
+function BottleForm({
+  action,
+  recovery,
+  onDismiss,
   isSaving,
   getAuthHeaders,
   locations,
   sites,
   onClose,
   onSubmit,
-}: BottleModalProps): ReactElement {
+}: BottleModalProps & { readonly recovery: BottleDraft | undefined }): ReactElement {
   // A fixed action is a draft's lifetime; callers mount a new key to choose another action.
-  const [draftAction] = useState(action);
-  const fields = fieldsForAction(draftAction.kind);
-  const [defaults] = useState(() => actionDefaults(draftAction));
-  const sharedItem = draftAction.kind === "correct-wine" ? draftAction.item : undefined;
-  const [originalReviews] = useState(() => criticReviewInputsForItem(sharedItem));
-  const [originalAwards] = useState(() => awardInputsForItem(sharedItem));
-  const [criticReviews, setCriticReviews] = useState<readonly CriticReviewInput[]>(originalReviews);
-  const [awards, setAwards] = useState<readonly AwardDraft[]>(originalAwards);
-  const [wineSelection, setWineSelection] = useState<{
-    readonly id: string;
-    readonly option: WineOption | undefined;
-  }>({ id: "", option: undefined });
+  const [initial] = useState(() => initialDraft(action, recovery));
+  const { draftAction, defaults, originalReviews, originalAwards } = initial;
+  const [criticReviews, setCriticReviews] = useState<readonly CriticReviewInput[]>(
+    initial.criticReviews,
+  );
+  const [awards, setAwards] = useState<readonly AwardDraft[]>(initial.awards);
+  const [wine, setWine] = useState(initial.wine);
   const [reviewErrors, setReviewErrors] = useState<readonly ReviewErrors[]>([]);
   const [awardErrors, setAwardErrors] = useState<readonly AwardErrors[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -138,6 +323,7 @@ export function BottleModal({
   const [isPending, setIsPending] = useState(false);
   const pendingRef = useRef(false);
   const advancedRef = useRef<HTMLDetailsElement>(null);
+  const isBusy = isSaving || isPending;
   const {
     control,
     handleSubmit,
@@ -146,11 +332,28 @@ export function BottleModal({
     formState: { isDirty },
   } = useForm<FormState>({ defaultValues: defaults });
   const values = watch();
-  const isBusy = isSaving || isPending;
+
   const reviewsChanged = JSON.stringify(criticReviews) !== JSON.stringify(originalReviews);
   const awardsChanged = JSON.stringify(awards) !== JSON.stringify(originalAwards);
-  const hasUnsavedChanges = isDirty || wineSelection.id !== "" || reviewsChanged || awardsChanged;
-  const wineEditable = fields.wine && wineSelection.id === "";
+
+  const {
+    hasUnsavedChanges,
+    retryUnchanged,
+    setRetryUnchanged,
+    storageFailed,
+    lostAccess,
+    persistCurrent,
+  } = useBottleDraft({
+    action: draftAction,
+    draft: { form: values, wine, criticReviews, awards },
+    sites,
+    recovery,
+    dirty: isDirty || wine !== undefined || reviewsChanged || awardsChanged,
+    isBusy,
+    onDismiss,
+  });
+  const fields = fieldsForAction(draftAction.kind);
+  const wineEditable = fields.wine && wine === undefined;
   const wineFacts = {
     wineryName: values.wineryName,
     brandName: values.brandName,
@@ -162,16 +365,6 @@ export function BottleModal({
   };
   const unidentified = wineEditable && !hasWineIdentity(wineFacts);
   const originalForm = fields.editsStoredFacts ? defaults : undefined;
-
-  useEffect(() => {
-    function warnBeforeUnload(event: BeforeUnloadEvent): void {
-      event.preventDefault();
-    }
-    if (hasUnsavedChanges) window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", warnBeforeUnload);
-    };
-  }, [hasUnsavedChanges]);
 
   function revealErrors(): void {
     if (advancedRef.current !== null) advancedRef.current.open = true;
@@ -199,15 +392,18 @@ export function BottleModal({
       ...(validateReviews ? { criticReviews: reviewsResult.values } : {}),
       ...(validateAwardRows ? { awards: awardsResult.values } : {}),
     };
+    persistCurrent(current);
     const result = await onSubmit(
-      bottleFormSubmission(draftAction, current, evidence, wineSelection.id),
+      bottleFormSubmission(draftAction, current, evidence, wine?.wineVintageId ?? ""),
     );
-    if (!result.ok) setSubmitError(result.message);
-    else if (draftAction.kind !== "add") onClose(current.siteId);
+    if (!result.ok) {
+      setSubmitError(result.message);
+      if (result.retryUnchanged !== undefined) setRetryUnchanged(result.retryUnchanged);
+    } else if (draftAction.kind !== "add") onClose(current.siteId);
   }, revealErrors);
 
   async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
-    if (pendingRef.current || isSaving || isDiscardOpen) return;
+    if (pendingRef.current || isSaving || isDiscardOpen || lostAccess) return;
     pendingRef.current = true;
     setIsPending(true);
     setSubmitError(null);
@@ -229,6 +425,7 @@ export function BottleModal({
     else onClose(values.siteId);
   }
 
+  if (lostAccess) return <></>;
   return (
     <>
       <Dialog
@@ -247,7 +444,16 @@ export function BottleModal({
             void save(event);
           }}
         >
-          <fieldset className="form-stack bottle-form-fields" disabled={isBusy || isDiscardOpen}>
+          {retryUnchanged ? (
+            <p>Save again to check the same addition. Discarding the draft ends this retry.</p>
+          ) : null}
+          {storageFailed ? (
+            <p role="status">This draft is only available until the page reloads.</p>
+          ) : null}
+          <fieldset
+            className="form-stack bottle-form-fields"
+            disabled={isBusy || isDiscardOpen || retryUnchanged}
+          >
             <ActionExplanation action={draftAction} />
             {fields.storage ? (
               <BottleStorageFields
@@ -258,31 +464,19 @@ export function BottleModal({
                 sites={sites}
                 adding={draftAction.kind === "add"}
                 onSiteChange={() => {
-                  setWineSelection({ id: "", option: undefined });
+                  setWine(undefined);
                 }}
               />
             ) : null}
             {fields.picker ? (
-              <WineRecordPicker
+              <WineChoice
+                action={draftAction}
                 siteId={values.siteId}
-                selected={wineSelection.id}
+                wine={wine}
                 getAuthHeaders={getAuthHeaders}
-                excludedId={
-                  draftAction.kind === "reassign" ? draftAction.item.wineVintageId : undefined
-                }
-                label="Wine record"
-                allowNew
-                onChange={(id, option) => {
-                  setWineSelection({ id, option });
-                }}
+                onChange={setWine}
               />
             ) : null}
-            {wineSelection.option === undefined ? null : (
-              <section aria-label="Selected wine details">
-                <h3>{wineOptionLabel(wineSelection.option)}</h3>
-                <p>Existing wine facts and evidence will be used without changing that wine.</p>
-              </section>
-            )}
             {wineEditable ? (
               <>
                 <WineIdentityFields

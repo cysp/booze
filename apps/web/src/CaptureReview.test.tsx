@@ -287,6 +287,7 @@ it("preserves literal grape names while saving other capture corrections", async
       onSaveReview={onSaveReview}
     />,
   );
+  await user.click(screen.getByText("Brand, grapes and origin"));
   expect(screen.getByRole("textbox", { name: "Grape variety 1" })).toHaveValue(grapeVarieties[0]);
   await user.type(screen.getByRole("textbox", { name: "Producer / winery" }), " corrected");
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
@@ -369,9 +370,12 @@ it("keeps invalid raw bottle size visible and blocks unrelated saves and stock c
     "aria-disabled",
     "true",
   );
+  await user.click(screen.getByText("Bottle identifiers and notes"));
   await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "Check cork");
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
-  expect(screen.getByText("Bottle size (ml) must be a finite number.")).toBeVisible();
+  expect(
+    screen.getByText("Check the photo and re-enter the bottle size in mL.", { selector: "span" }),
+  ).toBeVisible();
   expect(actions.onSaveReview).not.toHaveBeenCalled();
   expect(actions.onImport).not.toHaveBeenCalled();
 });
@@ -429,6 +433,7 @@ it("does not acknowledge a parsable raw size through an unrelated edit, but acce
       capture={captureFixture({ latestRun: reviewWithIssue("bottle.volumeMl", "750") })}
     />,
   );
+  await user.click(screen.getByText("Bottle identifiers and notes"));
   await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "Check cork");
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
   expect(actions.onSaveReview).not.toHaveBeenCalled();
@@ -461,7 +466,7 @@ it.each([
     const add = screen.getByRole("button", { name: "Add bottles to Existing Rowlee" });
     if (blocked) {
       expect(add).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByRole("combobox", { name: "Existing wine in this site" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Choose an existing wine" })).toHaveAttribute(
         "aria-disabled",
         "true",
       );
@@ -486,6 +491,7 @@ it("requires deliberate clearing of invalid ABV and retains the unknown value af
     <CaptureReview {...actions} capture={captureFixture({ latestRun })} />,
   );
   expect(screen.getByRole("textbox", { name: "Alcohol (%)" })).toHaveValue("about 14%");
+  await user.click(screen.getByText("Wine notes, drinking window and sources"));
   await user.type(
     screen.getByRole("textbox", { name: "Wine notes and extraction disagreements" }),
     "Back label unclear",
@@ -661,4 +667,95 @@ it("distinguishes grape names containing commas when a later reading splits them
   expect(
     screen.getByRole("list", { name: "Differences from the latest extraction" }),
   ).toHaveTextContent('saved ["A, B"], latest reading ["A","B"]');
+});
+
+it("keeps the destination and identity in view and loads existing wine choices only on demand", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({ latestRun: run, quantity: 2, positionHint: "Top" })}
+    />,
+  );
+  expect(screen.getByText("Home cellar / Left rack / Top")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toBeVisible();
+  expect(screen.getByLabelText("Country")).not.toBeVisible();
+  expect(screen.getByText(/Lot code · L42/u)).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Choose an existing wine"));
+  expect(await screen.findByRole("combobox", { name: "Existing wine in this site" })).toBeVisible();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(actions.onImport).not.toHaveBeenCalled();
+});
+
+it("reveals conflicting secondary facts before save, then keeps them editable while correcting", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  const wine = { ...run.importCandidate.wine, drinkFromYear: 2030, drinkToYear: 2028 };
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({ latestRun: { ...run, importCandidate: { wine, bottle: {} } } })}
+    />,
+  );
+  const end = screen.getByRole("textbox", { name: "Drink to" });
+  expect(end).toBeVisible();
+  expect(end).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText(/Drink window must end/u, { selector: "span" })).toBeVisible();
+  await user.clear(end);
+  expect(end).toBeVisible();
+  await user.type(end, "2035");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview.mock.calls[0]?.[2].wine.drinkToYear).toBe(2035);
+  expect(actions.onImport).not.toHaveBeenCalled();
+});
+
+it("accepts manual entry units and rejects ambiguous numeric notation in corrections", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  render(<CaptureReview {...actions} capture={captureFixture({ latestRun: run })} />);
+  const size = screen.getByRole("textbox", { name: "Bottle size (ml)" });
+  await user.clear(size);
+  await user.type(size, "15e2");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview).not.toHaveBeenCalled();
+  await user.clear(size);
+  await user.type(size, "1500 ml");
+  const alcohol = screen.getByRole("textbox", { name: "Alcohol (%)" });
+  await user.clear(alcohol);
+  await user.type(alcohol, "14.5%");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview.mock.calls[0]?.[2]).toMatchObject({
+    wine: { alcoholPercent: 14.5 },
+    bottle: { volumeMl: 1500 },
+  });
+  expect(actions.onImport).not.toHaveBeenCalled();
+});
+
+it("does not present a stale size as saved after acknowledging a newer correction", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  render(
+    <CaptureReview
+      {...actions}
+      capture={captureFixture({
+        latestRun: run,
+        reviewRevision: 1,
+        reviewCandidate: {
+          wine: { wineryName: "Maker", designation: "Reserve" },
+          bottle: { volumeMl: 1500 },
+        },
+      })}
+    />,
+  );
+  expect(screen.getByText(/saved 1500/u)).toBeVisible();
+  const size = screen.getByRole("textbox", { name: "Bottle size (ml)" });
+  await user.clear(size);
+  await user.type(size, "375");
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onSaveReview.mock.calls[0]?.[2].bottle.volumeMl).toBe(375);
+  expect(screen.queryByText(/saved 1500/u)).toBeNull();
+  expect(size).toHaveValue("375");
+  expect(actions.onImport).not.toHaveBeenCalled();
 });

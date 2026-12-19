@@ -5,6 +5,11 @@ import { z } from "zod";
 
 import { expect, nativeRows, test } from "./local-worker-fixtures.ts";
 
+const labelPhoto = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAUsApUYk4oFAAAAAElFTkSuQmCC",
+  "base64",
+);
+
 const additionSchema = z.object({
   data: z.object({ bottleIds: z.array(z.string()), wineVintageId: z.string() }),
 });
@@ -246,10 +251,6 @@ test("reviews a photo capture before committing the corrected bottles through th
   localCatalogue,
 }) => {
   const { firstLocationId, siteId, siteName } = localCatalogue;
-  const photo = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAUsApUYk4oFAAAAAElFTkSuQmCC",
-    "base64",
-  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Capture" }).click();
@@ -257,7 +258,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   await page.getByRole("option", { exact: true, name: `${siteName} / First rack` }).click();
   await page.locator("input[name='quantity']").fill("2");
   await page.locator("#capture-bottle-photos").setInputFiles({
-    buffer: photo,
+    buffer: labelPhoto,
     mimeType: "image/png",
     name: "label.png",
   });
@@ -280,7 +281,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   const originalUrl = z.string().parse(await link.getAttribute("href"));
   const original = await page.request.get(originalUrl);
   expect(original.status()).toBe(200);
-  expect(await original.body()).toEqual(photo);
+  expect(await original.body()).toEqual(labelPhoto);
   expect(bottleRows(siteId)).toEqual([]);
 
   const designation = page.getByRole("textbox", { name: /Wine name \/ designation/u });
@@ -378,4 +379,102 @@ test("reviews a photo capture before committing the corrected bottles through th
   await page.getByRole("button", { name: "Show all 1" }).click();
   await page.getByRole("button", { name: "View capture details" }).click();
   await openAddedBottle(0);
+});
+
+test("replays interrupted photo intake after reload and restores review edits without adding stock", async ({
+  page,
+  localCatalogue,
+}) => {
+  const { siteId } = localCatalogue;
+  const capturesInD1 = () =>
+    nativeRows("SELECT id, quantity FROM bottle_captures WHERE site_id = ?", siteId);
+  const received: string[] = [];
+  await page.route("**/api/additions/bottle-captures", async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    received.push(
+      z.object({ data: z.object({ captureId: z.string() }) }).parse(await response.json()).data
+        .captureId,
+    );
+    if (received.length === 1) await route.abort("failed");
+    else await route.fulfill({ response });
+  });
+  await page.goto("/?area=captures");
+  await page.locator("input[name=quantity]").fill("4");
+  await page
+    .locator("#capture-bottle-photos")
+    .setInputFiles({ buffer: labelPhoto, mimeType: "image/png", name: "label.png" });
+  const submit = page.getByRole("button", { exact: true, name: "Submit capture" });
+  await submit.click();
+  await expect(page.getByRole("button", { name: "Start another capture" })).toBeVisible();
+  expect(capturesInD1()).toEqual([{ id: received[0], quantity: 4 }]);
+  await page.reload();
+  await expect(page.getByRole("list", { name: "Selected bottle photos" })).toContainText(
+    "label.png",
+  );
+  await expect(page.locator("input[name=quantity]")).toHaveValue("4");
+  expect(received).toHaveLength(1);
+  await submit.click();
+  await expect(page.getByRole("list", { name: "Selected bottle photos" })).toHaveCount(0);
+  expect(received).toEqual([received[0], received[0]]);
+  expect(capturesInD1()).toEqual([{ id: received[0], quantity: 4 }]);
+  const review = page.getByRole("button", { name: "Review capture", exact: true });
+  await expect(review).toBeVisible({ timeout: 15000 });
+  await review.click();
+  const producer = page.getByRole("textbox", { name: "Producer / winery", exact: true });
+  await producer.fill("Local correction");
+  await page.reload();
+  await expect(producer).toHaveValue("Local correction");
+  await expect(page.getByRole("list", { name: "Selected bottle photos" })).toHaveCount(0);
+  expect(bottleRows(siteId)).toEqual([]);
+  await page.getByRole("button", { name: "Discard unsaved corrections" }).click();
+  await page.reload();
+  await review.click();
+  await expect(producer).toHaveValue("Producer");
+});
+
+test("resumes a lost manual addition then repeats the wine in three taps, preserving physical identity", async ({
+  page,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, siteName } = localCatalogue;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(
+    "**/api/additions/bottles",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status(), await response.text()).toBe(201);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await fillAddition(page, siteName, 1);
+  const save = page.getByRole("button", { exact: true, name: "Save bottle" });
+  await save.click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  const first = bottleRows(siteId);
+  expect(first).toHaveLength(1);
+  await page.reload();
+  await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
+  await page.getByRole("button", { exact: true, name: "Resume draft" }).click();
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(bottleRows(siteId)).toEqual(first);
+  await page.getByRole("button", { name: "View details", exact: true }).click();
+  await page.getByRole("button", { name: "Add more of this wine" }).click();
+  await expect(save).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("phone-repeat.png") });
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const after = bottleRows(siteId);
+  expect(after).toHaveLength(2);
+  const added = after.find((row) => row["id"] !== first[0]?.["id"]);
+  expect(added).toMatchObject({
+    position_hint: null,
+    storage_location_id: localCatalogue.firstLocationId,
+    wine_vintage_id: first[0]?.["wine_vintage_id"],
+  });
+  expect(nativeRows("SELECT notes FROM bottles WHERE id = ?", String(added?.["id"]))).toEqual([
+    { notes: null },
+  ]);
 });
