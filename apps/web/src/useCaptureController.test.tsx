@@ -26,9 +26,8 @@ it("shows the API's actionable problem detail when a capture cannot be imported"
   });
   const { result } = renderHook(() =>
     useCaptureController({
-      completeMutation,
+      beginOperation: () => ({ completeMutation, setStatus }),
       getAuthHeaders: async () => ({}),
-      setStatus,
       writableSites: sitesFixture,
     }),
   );
@@ -53,9 +52,8 @@ it("persists the review snapshot with its revision and returns the confirmed ser
   });
   const { result } = renderHook(() =>
     useCaptureController({
-      completeMutation,
+      beginOperation: () => ({ completeMutation, setStatus: vi.fn() }),
       getAuthHeaders: async () => ({}),
-      setStatus: vi.fn<(status: string) => void>(),
       writableSites: sitesFixture,
     }),
   );
@@ -90,9 +88,8 @@ it("tracks the canonical submitted capture ID before refreshing its page", async
   const { result } = renderHook(() =>
     useCaptureController({
       additionScope: "pending-tracking",
-      completeMutation,
+      beginOperation: () => ({ completeMutation, setStatus: vi.fn() }),
       getAuthHeaders: async () => ({}),
-      setStatus: vi.fn<(status: string) => void>(),
       writableSites: sitesFixture,
       trackPendingCapture,
     }),
@@ -121,11 +118,8 @@ it("keeps dot segments and long capture IDs in the body for review, confirmation
   vi.stubGlobal("fetch", fetchMock);
   const { result } = renderHook(() =>
     useCaptureController({
-      completeMutation: async () => {
-        /* The fetch assertions observe the mutation request. */
-      },
+      beginOperation: () => ({ completeMutation: vi.fn(), setStatus: vi.fn() }),
       getAuthHeaders: async () => ({}),
-      setStatus: vi.fn<(message: string) => void>(),
       writableSites: sitesFixture,
     }),
   );

@@ -158,7 +158,9 @@ describe("page-scoped catalogue ownership", () => {
     requests.length = 0;
     restored = true;
     await act(async () =>
-      result.current.completeMutation({ refresh: "catalogue", successMessage: "Bottle restored." }),
+      result.current
+        .beginOperation()
+        .completeMutation({ refresh: "catalogue", successMessage: "Bottle restored." }),
     );
     expect(result.current.items.map((item) => item.id)).toEqual(["still-consumed"]);
     expect(result.current.inventory.page?.totalCount).toBe(1);
@@ -237,16 +239,16 @@ describe("page-scoped catalogue ownership", () => {
       await waitFor(() => {
         expect(result.current.captures).toHaveLength(1);
       });
+      const { setStatus, completeMutation: finish } = result.current.beginOperation();
       act(() => {
-        result.current.setStatus("Adding bottles from capture...");
+        setStatus("Adding bottles from capture...");
       });
-      const finish = result.current.completeMutation;
       rerender({ view: "inventory" });
       await waitFor(() => {
         expect(result.current.items).toHaveLength(1);
       });
       act(() => {
-        result.current.setStatus("A newer operation");
+        result.current.beginOperation().setStatus("A newer operation");
       });
       if (area === "captures") rerender({ view: "captures" });
       await waitFor(() => {
@@ -270,6 +272,44 @@ describe("page-scoped catalogue ownership", () => {
       expect(result.current.status).toBe("A newer operation");
     },
   );
+  it.each([200, 503])(
+    "keeps newer feedback when a write on the same page finishes with %i",
+    async (status) => {
+      const earlier = Promise.withResolvers<Response>();
+      let reads = 0;
+      vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+        const path = pathOf(input);
+        if (path === "/api/bottle-captures/retry") return earlier.promise;
+        if (path === "/api/bottle-captures/delete") return response({});
+        if (path === "/api/bottle-captures") reads += 1;
+        return fixture(input);
+      });
+      const { result } = renderHook(() => {
+        const catalogue = useCatalogue(auth, captureOptions);
+        const controller = useCaptureController({
+          ...catalogue,
+          getAuthHeaders: auth,
+          writableSites: catalogue.sites,
+        });
+        return { controller, status: catalogue.status };
+      });
+      await waitFor(() => {
+        expect(result.current.status).toBe("Cellar data loaded.");
+      });
+      let retry = Promise.resolve(false);
+      await act(async () => {
+        retry = result.current.controller.retryCapture("a");
+        await result.current.controller.deleteCapture("b");
+      });
+      expect(result.current.status).toBe("Capture deleted.");
+      await act(async () => {
+        earlier.resolve(new Response(null, { status }));
+        expect(await retry).toBe(status === 200);
+      });
+      expect(reads).toBe(status === 200 ? 3 : 2);
+      expect(result.current.status).toBe("Capture deleted.");
+    },
+  );
   it("ignores completions from a previous actor before refreshing", async () => {
     const request = vi.fn(async (input: string | URL | Request) => fixture(input));
     vi.stubGlobal("fetch", request);
@@ -279,7 +319,7 @@ describe("page-scoped catalogue ownership", () => {
     await waitFor(() => {
       expect(result.current.captures).toHaveLength(1);
     });
-    const finish = result.current.completeMutation;
+    const finish = result.current.beginOperation().completeMutation;
     rerender({ actor: async () => ({ authorization: "next actor" }) });
     await waitFor(() => {
       expect(result.current.captures).toHaveLength(1);
@@ -307,7 +347,9 @@ describe("page-scoped catalogue ownership", () => {
     });
     failed = true;
     await act(async () =>
-      result.current.completeMutation({ refresh: "catalogue", successMessage: "Bottle saved." }),
+      result.current
+        .beginOperation()
+        .completeMutation({ refresh: "catalogue", successMessage: "Bottle saved." }),
     );
     expect(result.current.status).toBe("Bottle saved. Latest data could not be refreshed.");
     expect(result.current.sites).toEqual(sites);
@@ -339,11 +381,15 @@ describe("page-scoped catalogue ownership", () => {
     });
     failed = true;
     await act(async () =>
-      result.current.completeMutation({ refresh: "catalogue", successMessage: "Saved." }),
+      result.current
+        .beginOperation()
+        .completeMutation({ refresh: "catalogue", successMessage: "Saved." }),
     );
     requests.length = 0;
     await act(async () =>
-      result.current.completeMutation({ refresh: "captures", successMessage: "Capture deleted." }),
+      result.current
+        .beginOperation()
+        .completeMutation({ refresh: "captures", successMessage: "Capture deleted." }),
     );
     expect(requests.toSorted()).toEqual(
       ["/api/catalogue-summary", "/api/bottle-captures"].toSorted(),
@@ -376,7 +422,7 @@ describe("page-scoped catalogue ownership", () => {
       pending = result.current.retryRefresh("sites");
     });
     act(() => {
-      result.current.setStatus("Saving another bottle...");
+      result.current.beginOperation().setStatus("Saving another bottle...");
     });
     await act(async () => {
       resolve?.(response({ data: sites }));
@@ -439,14 +485,16 @@ describe("page-scoped catalogue ownership", () => {
     slow = true;
     let older = Promise.resolve();
     await act(async () => {
-      older = result.current.completeMutation({
+      older = result.current.beginOperation().completeMutation({
         refresh: "catalogue",
         successMessage: "Older save.",
       });
     });
     failCapture = true;
     await act(async () =>
-      result.current.completeMutation({ refresh: "captures", successMessage: "Capture deleted." }),
+      result.current
+        .beginOperation()
+        .completeMutation({ refresh: "captures", successMessage: "Capture deleted." }),
     );
     await act(async () => {
       resolve?.(response({ data: sites }));
@@ -668,9 +716,8 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       const catalogue = useCatalogue(auth);
       const shared = {
         additionScope: `refresh-failure-${action}`,
-        completeMutation: catalogue.completeMutation,
+        beginOperation: catalogue.beginOperation,
         getAuthHeaders: auth,
-        setStatus: catalogue.setStatus,
         writableSites: catalogue.sites,
       };
       return {

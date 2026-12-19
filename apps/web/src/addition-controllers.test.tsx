@@ -11,7 +11,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 function context() {
-  return {
+  const shared = {
     completeMutation: vi.fn(async (): Promise<void> => {
       await Promise.resolve();
     }),
@@ -19,6 +19,7 @@ function context() {
     setStatus: vi.fn<(status: string) => void>(),
     writableSites: sitesFixture,
   };
+  return { ...shared, beginOperation: () => shared };
 }
 it("retains an uncertain bottle operation across retries and remount, blocks edited retry and rotates on confirmed success", async () => {
   const requests: Record<string, unknown>[] = [];

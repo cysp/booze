@@ -4,7 +4,7 @@ import { inventoryItemFixture, locationsFixture, sitesFixture } from "./test/cat
 import { useBottleController } from "./useCatalogueControllers.ts";
 
 function context() {
-  return {
+  const shared = {
     completeMutation: vi.fn(async (): Promise<void> => {
       await Promise.resolve();
     }),
@@ -12,6 +12,7 @@ function context() {
     setStatus: vi.fn<(status: string) => void>(),
     writableSites: sitesFixture,
   };
+  return { ...shared, beginOperation: () => shared };
 }
 function deferred<T>() {
   return Promise.withResolvers<T>();

@@ -1,7 +1,7 @@
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { useRef, useState } from "react";
 
-import type { MutationCompletion } from "./useCatalogue.ts";
+import type { CatalogueOperation } from "./useCatalogue.ts";
 
 type NamedResourceKind = "location" | "site";
 
@@ -49,15 +49,13 @@ export type NamedResourceActions = {
 };
 
 export function useNamedResourceActions({
-  completeMutation,
+  beginOperation,
   getAuthHeaders,
   kind,
-  setStatus,
 }: {
-  readonly completeMutation: (completion: MutationCompletion) => Promise<void>;
+  readonly beginOperation: () => CatalogueOperation;
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
   readonly kind: NamedResourceKind;
-  readonly setStatus: (status: string) => void;
 }): NamedResourceActions {
   const [rename, renderRename] = useState<RenameState>({ phase: "ready", editor: null });
   // Event handlers can run again before React commits the updated editor.
@@ -89,6 +87,7 @@ export function useNamedResourceActions({
   async function saveRename(): Promise<boolean> {
     const { editor, phase } = current.current;
     if (editor === null || phase === "saving") return false;
+    const { setStatus, completeMutation } = beginOperation();
     if (editor.name.trim() === "") {
       setStatus(`Enter a ${definition.label} name before saving.`);
       setEditor({ ...editor, error: `${definition.title} name is required.` });
@@ -98,7 +97,7 @@ export function useNamedResourceActions({
     setRenameState({ phase: "saving", submitted, editor: submitted });
     setStatus(`Updating ${definition.label}...`);
     try {
-      const error = await patchName(submitted);
+      const error = await patchName(submitted, setStatus);
       if (current.current.editor === submitted) {
         setEditor(error === null ? null : { ...submitted, error });
       }
@@ -113,7 +112,10 @@ export function useNamedResourceActions({
     }
   }
 
-  async function patchName(editor: NamedResourceEditor): Promise<string | null> {
+  async function patchName(
+    editor: NamedResourceEditor,
+    setStatus: CatalogueOperation["setStatus"],
+  ): Promise<string | null> {
     try {
       const response = await writeCatalogueJson(
         definition.collectionPath,
@@ -130,6 +132,7 @@ export function useNamedResourceActions({
   }
 
   async function remove(id: string): Promise<boolean> {
+    const { setStatus, completeMutation } = beginOperation();
     setStatus(`Deleting ${definition.label}...`);
     const response = await writeCatalogueJson(
       definition.collectionPath + "/delete",
