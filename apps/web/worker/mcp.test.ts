@@ -1,5 +1,6 @@
 // oxlint-disable import/max-dependencies -- MCP contract test intentionally covers the complete public tool surface.
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -10,6 +11,7 @@ import { z } from "zod";
 
 import { problemResponseForError } from "./api/http.ts";
 import { calculateDrinkStatus } from "./api/inventory.ts";
+import { asD1 } from "./d1-support.ts";
 import { mcpToolAuditEventInputSchema } from "./mcp/audit.ts";
 import { decodePageCursor, pageFromRows } from "./read-pagination.ts";
 import { toolJson } from "./mcp/pagination.ts";
@@ -36,83 +38,8 @@ import { boozeMcpToolNames, createBoozeMcpServer } from "./mcp/server.ts";
 import { clerkOAuthScopes, clerkOAuthSubject, mcpRoutes } from "./routes/mcp.ts";
 import type { Bindings } from "./api/types.ts";
 
-function rawD1Rows<T = unknown[]>(options: {
-  readonly columnNames: true;
-}): Promise<[string[], ...T[]]>;
-function rawD1Rows<T = unknown[]>(options?: { readonly columnNames?: false }): Promise<T[]>;
-async function rawD1Rows(): Promise<never> {
-  throw new Error("unexpected D1 raw");
-}
-
-function fakeD1PreparedStatement({
-  runErrorMessage,
-}: {
-  readonly runErrorMessage?: string;
-}): D1PreparedStatement {
-  const statement: D1PreparedStatement = {
-    bind(): D1PreparedStatement {
-      return statement;
-    },
-    async all(): Promise<never> {
-      throw new Error("unexpected D1 all");
-    },
-    async first(): Promise<never> {
-      throw new Error("unexpected D1 first");
-    },
-    raw: rawD1Rows,
-    async run(): Promise<never> {
-      throw new Error(runErrorMessage ?? "unexpected D1 run");
-    },
-  };
-  return statement;
-}
-
-function fakeD1Session(options: { readonly runErrorMessage?: string }): D1DatabaseSession {
-  return {
-    async batch<T = unknown>(): Promise<D1Result<T>[]> {
-      throw new Error("unexpected D1 session batch");
-    },
-    getBookmark(): D1SessionBookmark | null {
-      return null;
-    },
-    prepare(): D1PreparedStatement {
-      return fakeD1PreparedStatement(options);
-    },
-  };
-}
-
-function fakeD1Database(options: { readonly runErrorMessage?: string } = {}): D1Database {
-  return {
-    async batch<T = unknown>(): Promise<D1Result<T>[]> {
-      throw new Error("unexpected D1 batch");
-    },
-    async dump(): Promise<ArrayBuffer> {
-      throw new Error("unexpected D1 dump");
-    },
-    async exec(): Promise<D1ExecResult> {
-      throw new Error("unexpected D1 exec");
-    },
-    prepare(): D1PreparedStatement {
-      return fakeD1PreparedStatement(options);
-    },
-    withSession(): D1DatabaseSession {
-      return fakeD1Session(options);
-    },
-  };
-}
-
-function testBindings(overrides: Partial<Bindings> = {}): Bindings {
-  return {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- MCP tests never invoke the workflow binding.
-    BOTTLE_CAPTURE_WORKFLOW: {} as Workflow,
-    DB: fakeD1Database(),
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- MCP tests never invoke the R2 binding.
-    IMAGE_BUCKET: {} as R2Bucket,
-    CLERK_OAUTH_ISSUER: "https://clerk.example",
-    CLERK_SECRET_KEY: "sk_test_placeholder",
-    ...overrides,
-  };
-}
+// Tool discovery and unauthenticated requests must not execute SQL.
+const unopenedDatabase = asD1(new DatabaseSync(":memory:", { open: false }));
 
 async function listRegisteredMcpTools(): Promise<
   Awaited<ReturnType<Client["listTools"]>>["tools"]
@@ -121,7 +48,7 @@ async function listRegisteredMcpTools(): Promise<
   const client = new Client({ name: "booze-test-client", version: "0.0.0" });
   const server = createBoozeMcpServer({
     requestUrl: new URL("http://localhost/mcp"),
-    database: createD1Client(fakeD1Database()),
+    database: createD1Client(unopenedDatabase),
     userId: "user_test",
   });
 
@@ -493,7 +420,10 @@ await test("Clerk OAuth verification response maps scopes", () => {
 });
 
 await test("MCP endpoint advertises protected resource metadata on missing auth", async () => {
-  const response = await testApp().fetch(new Request("https://booze.example/mcp"), testBindings());
+  const response = await testApp().fetch(new Request("https://booze.example/mcp"), {
+    DB: unopenedDatabase,
+    CLERK_SECRET_KEY: "sk_test_placeholder",
+  });
 
   assert.equal(response.status, 401);
   assert.equal(
@@ -505,7 +435,7 @@ await test("MCP endpoint advertises protected resource metadata on missing auth"
 await test("MCP protected resource metadata fails closed without Clerk OAuth issuer", async () => {
   const response = await testApp().fetch(
     new Request("https://booze.example/.well-known/oauth-protected-resource"),
-    testBindings({ CLERK_OAUTH_ISSUER: "" }),
+    { CLERK_OAUTH_ISSUER: "" },
   );
 
   assert.equal(response.status, 503);
@@ -514,7 +444,7 @@ await test("MCP protected resource metadata fails closed without Clerk OAuth iss
 await test("MCP protected resource metadata advertises the configured Clerk issuer", async () => {
   const response = await testApp().fetch(
     new Request("https://booze.example/.well-known/oauth-protected-resource"),
-    testBindings({ CLERK_OAUTH_ISSUER: "https://clerk.example/" }),
+    { CLERK_OAUTH_ISSUER: "https://clerk.example/" },
   );
   const body = await response.json();
 

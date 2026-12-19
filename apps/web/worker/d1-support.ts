@@ -72,6 +72,10 @@ class SqliteD1Statement {
 
 export function asD1(database: DatabaseSync): D1Database {
   const adapter = {
+    // The single SQLite connection already sees every write in this session.
+    withSession() {
+      return this;
+    },
     prepare(query: string): D1PreparedStatement {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Test adapter implements used D1 methods.
       return new SqliteD1Statement(database, query) as unknown as D1PreparedStatement;

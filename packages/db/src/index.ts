@@ -1,5 +1,5 @@
 export type { BoozeDatabase } from "./client.ts";
-export { createD1Client, createD1SessionClient } from "./client.ts";
+export { createD1Client } from "./client.ts";
 export {
   additionReceipts,
   bottleCaptureImages,
