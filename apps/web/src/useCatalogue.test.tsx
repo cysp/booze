@@ -189,7 +189,7 @@ describe("page-scoped catalogue ownership", () => {
     expect(result.current.inventory.page?.facets.grapeVarieties).toEqual(["Shiraz", "Riesling"]);
     expect(result.current.captures).toEqual([]);
   });
-  it("loads capture summaries on visiting capture and no native lists in storage", async () => {
+  it("refreshes site roles with capture summaries on entry and loads no native lists in storage", async () => {
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -213,7 +213,7 @@ describe("page-scoped catalogue ownership", () => {
     await waitFor(() => {
       expect(result.current.captures).toHaveLength(1);
     });
-    expect(requests).toEqual(["/api/bottle-captures"]);
+    expect(requests.toSorted()).toEqual(["/api/bottle-captures", "/api/sites"]);
     expect(result.current.captures[0]).not.toHaveProperty("latestRun");
     expect(result.current.captures[0]).not.toHaveProperty("reviewCandidate");
   });
@@ -717,6 +717,7 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       const shared = {
         additionScope: `refresh-failure-${action}`,
         beginOperation: catalogue.beginOperation,
+        refreshSites: catalogue.refreshSites,
         getAuthHeaders: auth,
         writableSites: catalogue.sites,
       };

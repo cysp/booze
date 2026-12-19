@@ -359,9 +359,11 @@ export function useCaptureController({
   beginOperation,
   getAuthHeaders,
   writableSites,
+  refreshSites,
   trackPendingCapture,
 }: SharedControllerContext & {
   readonly writableSites: readonly SiteItem[];
+  readonly refreshSites: () => Promise<void>;
   readonly trackPendingCapture?: (captureId: string) => void;
 }): CaptureController {
   const [captureForm, setCaptureForm] = useState<CaptureFormState>(initialCaptureFormState);
@@ -376,6 +378,10 @@ export function useCaptureController({
         : { ...initialCaptureFormState, siteId: site.id, site: site.name };
     });
   }, [writableSites]);
+
+  function checkCaptureAccess(response: Response) {
+    if (response.status === 403 || response.status === 404) void refreshSites();
+  }
 
   async function submitCapture(
     form: CaptureFormState,
@@ -426,6 +432,7 @@ export function useCaptureController({
         body: formData,
       });
       if (!response.ok) {
+        checkCaptureAccess(response);
         if ([400, 413, 415, 422].includes(response.status)) addition.clear(form.siteId);
         const message = await responseErrorMessage(response);
         const statusMessage =
@@ -489,6 +496,7 @@ export function useCaptureController({
       { id: captureId },
     );
     if (!response.ok) {
+      checkCaptureAccess(response);
       setStatus("Capture was not retried.");
       return false;
     }
@@ -519,6 +527,7 @@ export function useCaptureController({
         },
       );
       if (!response.ok) {
+        checkCaptureAccess(response);
         const message =
           (await responseErrorMessage(response)) ??
           "The server could not complete the import. Refresh capture status before trying again.";
@@ -555,6 +564,7 @@ export function useCaptureController({
         },
       );
       if (!response.ok) {
+        checkCaptureAccess(response);
         const message =
           (await responseErrorMessage(response)) ??
           "Corrections were not saved. Refresh the capture and try again.";
@@ -598,6 +608,7 @@ export function useCaptureController({
       { id: captureId },
     );
     if (!response.ok) {
+      checkCaptureAccess(response);
       const message = await responseErrorMessage(response);
       setStatus(message === null ? "Capture was not deleted." : `Delete failed: ${message}`);
       return false;

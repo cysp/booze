@@ -17,6 +17,7 @@ function context() {
     }),
     getAuthHeaders: async () => ({}),
     setStatus: vi.fn<(status: string) => void>(),
+    refreshSites: vi.fn(),
     writableSites: sitesFixture,
   };
   return { ...shared, beginOperation: () => shared };

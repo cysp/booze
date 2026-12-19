@@ -128,6 +128,7 @@ function CatalogueWorkspace({
     isLoading,
     locations,
     refreshIssues,
+    refreshSites,
     retryRefresh,
     sites,
     summary,
@@ -175,6 +176,7 @@ function CatalogueWorkspace({
     beginOperation,
     getAuthHeaders,
     writableSites,
+    refreshSites,
     trackPendingCapture,
   });
   const locationController = useLocationController({

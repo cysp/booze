@@ -794,6 +794,39 @@ test("shares unsaved corrections across linked reviews, tabs and history until d
   await expect(producer).toHaveValue("");
 });
 
+for (const trigger of ["returning to Capture", "a denied save"]) {
+  test(`clears drafts after a downgrade to viewer on ${trigger}`, async ({ page }) => {
+    await page.getByRole("button", { name: "Capture" }).click();
+    await page.locator("#capture-bottle-photos").setInputFiles({
+      buffer: Buffer.from("draft image"),
+      mimeType: "image/jpeg",
+      name: "draft.jpg",
+    });
+    await page.getByRole("button", { name: "Review capture" }).click();
+    const producer = page.getByRole("textbox", { name: "Producer / winery", exact: true });
+    await producer.fill("Private correction");
+    await page.route("**/api/sites", async (route) => {
+      await route.fulfill({ json: { data: sites.map((site) => ({ ...site, role: "viewer" })) } });
+    });
+    if (trigger === "a denied save") {
+      await page.route("**/api/bottle-captures/review", async (route) => {
+        await route.fulfill({ status: 403 });
+      });
+      await page.getByRole("button", { name: "Save corrections" }).click();
+    } else {
+      await page.getByRole("button", { name: "Inventory", exact: true }).click();
+      await page.getByRole("button", { name: "Capture" }).click();
+    }
+    await expect(page.getByText("You have read-only access to these captures.")).toBeVisible();
+    await expect(page.getByText("Unsaved corrections.")).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+      ),
+    ).toBe(true);
+  });
+}
+
 test("clears submitted capture files without duplicating a committed capture", async ({ page }) => {
   await page.unroute("**/api/**");
   const scenario: StaleRefreshScenario = {
