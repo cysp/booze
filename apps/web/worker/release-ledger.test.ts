@@ -43,6 +43,23 @@ void it("stops before any write on missing, unknown, duplicate, or inexplicably 
   }
 });
 
+void it("rejects a reordered baseline before applying pending SQL", () => {
+  const calls: string[] = [];
+  assert.throws(() => {
+    applyRelease(
+      [
+        [first, a, b],
+        [first, a, b, c],
+      ],
+      ([command]) => {
+        calls.push(String(command));
+        return response([first, b, a]);
+      },
+    );
+  }, /reordered D1 ledger baseline/u);
+  assert.deepEqual(calls, ["execute"]);
+});
+
 void it("accepts deployed or skipped intermediate releases, applying only after verification", () => {
   for (const prior of [[first], [first, b], [first, a, b], [first, b, a], [first, a, b, c]]) {
     const pending = [first, a, b, c].filter((name) => !prior.includes(name));
