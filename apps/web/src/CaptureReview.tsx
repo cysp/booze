@@ -4,7 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Selector } from "@astryxdesign/core/Selector";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useMemo, useRef, useState, type ReactElement } from "react";
 
 import type {
   CaptureImportAction,
@@ -17,6 +17,8 @@ import {
   captureReviewCandidateSchema,
   savedReviewResolvesIssue,
 } from "../shared/capture-review.ts";
+import { captureSummarySchema } from "../shared/capture-read-resources.ts";
+import { useReviewDraft } from "./CaptureDrafts.tsx";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
@@ -58,7 +60,7 @@ const numericFields: ReadonlySet<string> = new Set([
   "drinkToYear",
   "volumeMl",
 ]);
-type ReviewDraft = {
+export type ReviewDraft = {
   readonly grapeVarieties: readonly string[];
   readonly wine: Readonly<Record<string, string>>;
   readonly bottle: Readonly<Record<string, string>>;
@@ -71,8 +73,6 @@ export function CaptureReview({
   getAuthHeaders,
   canWrite,
   disabled,
-  onDirtyChange,
-  onBusyChange,
   onImport,
   onSaveReview,
 }: {
@@ -80,22 +80,31 @@ export function CaptureReview({
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly canWrite: boolean;
   readonly disabled: boolean;
-  readonly onDirtyChange: (dirty: boolean) => void;
-  readonly onBusyChange: (busy: boolean) => void;
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
 }): ReactElement {
   const initial = capture.reviewCandidate ?? capture.latestRun?.importCandidate;
   const original = capture.latestRun?.importCandidate;
-  const [draft, setDraft] = useState(() => reviewDraft(capture.reviewCandidate, original));
-  const [savedDraft, setSavedDraft] = useState(draft);
-  const [revision, setRevision] = useState(capture.reviewRevision);
-  const [pending, setPending] = useState(false);
+  const reasons = stringValues(objectField(capture.latestRun?.importResult, "reviewReasons"));
+  const summary = useMemo(
+    () =>
+      captureSummarySchema.parse({
+        ...capture,
+        imageCount: capture.images.length,
+        previewImage: null,
+      }),
+    [capture],
+  );
+  const saved = useMemo(
+    () => reviewDraft(capture.reviewCandidate, original),
+    [capture.reviewCandidate, original],
+  );
+  const review = useReviewDraft(summary, { draft: saved, revision: capture.reviewRevision });
+  const { draft, revision, dirty, pending } = review;
   const pendingRef = useRef(false);
   const [message, setMessage] = useState<{ readonly text: string; readonly error: boolean } | null>(
     null,
   );
-  const dirty = JSON.stringify(draft) !== JSON.stringify(savedDraft);
   const blocked = disabled || pending || !canWrite;
   const canLoadNewerCorrections = capture.reviewRevision > revision && !blocked;
   const needsSavedCandidate = requiresDraftSave(capture, revision, draft, initial, original);
@@ -109,22 +118,10 @@ export function CaptureReview({
     ...draft.wine,
     grapeVarieties: draft.grapeVarieties,
   });
-  const sourceVersion = JSON.stringify([
-    capture.latestRun?.id ?? "manual",
-    capture.reviewRevision,
-    initial,
-  ]);
-  const observedSourceVersion = useRef(sourceVersion);
-  useEffect(() => {
-    if (observedSourceVersion.current === sourceVersion) return;
-    if (dirty || capture.reviewRevision < revision) return;
-    observedSourceVersion.current = sourceVersion;
-    const refreshed = reviewDraft(capture.reviewCandidate, original);
-    setDraft(refreshed);
-    setSavedDraft(refreshed);
-    setRevision(capture.reviewRevision);
-  }, [capture.reviewCandidate, capture.reviewRevision, dirty, revision, sourceVersion, original]);
-  const reasons = stringValues(objectField(capture.latestRun?.importResult, "reviewReasons"));
+  function changeDraft(next: ReviewDraft): void {
+    review.change(next);
+    setMessage(null);
+  }
 
   function update(section: "wine" | "bottle", key: string, value: string): void {
     const changesVintageStatus = section === "wine" && key === "vintageStatus";
@@ -143,9 +140,7 @@ export function CaptureReview({
           path !== `${section}.${key}` && !(changesVintageStatus && path === "wine.vintageYear"),
       ),
     };
-    setDraft(next);
-    onDirtyChange(JSON.stringify(next) !== JSON.stringify(savedDraft));
-    setMessage(null);
+    changeDraft(next);
   }
 
   async function save(): Promise<void> {
@@ -157,32 +152,30 @@ export function CaptureReview({
     }
     const candidate = draftCandidate(draft);
     pendingRef.current = true;
-    setPending(true);
-    onBusyChange(true);
+    const request = review.begin();
     try {
       const result = await onSaveReview(capture.id, revision, candidate);
       if (!result.ok) {
+        request.failed();
         setMessage({ error: true, text: result.message });
         return;
       }
-      const saved = reviewDraft(result.reviewCandidate, original);
-      setDraft(saved);
-      setSavedDraft(saved);
-      setRevision(result.reviewRevision);
-      onDirtyChange(false);
+      request.saved({
+        draft: reviewDraft(result.reviewCandidate, original),
+        revision: result.reviewRevision,
+      });
       setMessage({
         error: false,
         text: "Corrections saved. Confirm adding the bottles when ready.",
       });
     } catch {
+      request.failed();
       setMessage({
         error: true,
         text: "Corrections could not be confirmed saved. Your edits are still here; refresh capture status before trying again.",
       });
     } finally {
       pendingRef.current = false;
-      setPending(false);
-      onBusyChange(false);
     }
   }
 
@@ -197,24 +190,26 @@ export function CaptureReview({
     )
       return;
     pendingRef.current = true;
-    setPending(true);
-    onBusyChange(true);
+    const request = review.begin();
     setMessage(null);
     try {
       const result = await onImport(capture.id, wineVintageId, {
         expectedReviewRevision: revision,
         ...(allowUnidentified ? { allowUnidentified: true } : {}),
       });
-      if (!result.ok) setMessage({ error: true, text: result.message });
+      if (result.ok) request.imported();
+      else {
+        request.failed();
+        setMessage({ error: true, text: result.message });
+      }
     } catch {
+      request.failed();
       setMessage({
         error: true,
         text: "The import result could not be confirmed. Refresh capture status before trying again.",
       });
     } finally {
       pendingRef.current = false;
-      setPending(false);
-      onBusyChange(false);
     }
   }
 
@@ -281,10 +276,7 @@ export function CaptureReview({
             name={`${capture.id}.wine.grapeVarieties`}
             value={draft.grapeVarieties}
             onChange={(grapeVarieties) => {
-              const next = { ...draft, grapeVarieties };
-              setDraft(next);
-              onDirtyChange(JSON.stringify(next) !== JSON.stringify(savedDraft));
-              setMessage(null);
+              changeDraft({ ...draft, grapeVarieties });
             }}
           />
           {bottleFields.map(([key, label]) => (
@@ -322,8 +314,7 @@ export function CaptureReview({
               }
               isDisabled={pending}
               onClick={() => {
-                setDraft(savedDraft);
-                onDirtyChange(false);
+                review.discard();
                 setMessage(null);
               }}
             />

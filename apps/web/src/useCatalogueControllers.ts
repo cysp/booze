@@ -359,7 +359,15 @@ export function useCaptureController({
   const [captureForm, setCaptureForm] = useState<CaptureFormState>(initialCaptureFormState);
   const addition = useAdditionOperation("capture", additionScope);
   const [isSaving, setIsSaving] = useState(false);
-  useDefaultSite(writableSites, setCaptureForm);
+  useLayoutEffect(() => {
+    setCaptureForm((current) => {
+      if (writableSites.some((site) => site.id === current.siteId)) return current;
+      const site = writableSites[0];
+      return site === undefined
+        ? initialCaptureFormState
+        : { ...initialCaptureFormState, siteId: site.id, site: site.name };
+    });
+  }, [writableSites]);
 
   async function submitCapture(
     form: CaptureFormState,
@@ -699,7 +707,7 @@ export function useSiteController({
   };
 }
 
-function useDefaultSite<T extends FormState | CaptureFormState | LocationFormState>(
+function useDefaultSite<T extends FormState | LocationFormState>(
   writableSites: readonly SiteItem[],
   setForm: Dispatch<SetStateAction<T>>,
 ): void {

@@ -37,9 +37,11 @@ import { BottleLocationPicker } from "./BottleLocationPicker.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import { MAX_CAPTURE_FILES, mergeCaptureFiles } from "./capture-files.ts";
 import { captureStatus } from "./capture-status.ts";
+import { useCapturePhotos, useCaptureReviews } from "./CaptureDrafts.tsx";
 import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
+  readonly onShowAll?: () => void;
   readonly linkedCapture?: CaptureLink | undefined;
   readonly captures: readonly CaptureSummary[];
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -86,6 +88,7 @@ export type CaptureSubmitResult =
 
 export function CaptureArea({
   linkedCapture,
+  onShowAll,
   captures,
   getAuthHeaders,
   counts,
@@ -112,43 +115,21 @@ export function CaptureArea({
   onRetry,
   onSubmit,
 }: CaptureAreaProps): ReactElement {
-  const [files, setFiles] = useState<readonly File[]>([]);
+  const photos = useCapturePhotos(form.siteId);
+  const { files, result: submitResult } = photos;
   const [fileSelectionMessage, setFileSelectionMessage] = useState<string | null>(null);
   const [isQuantityTouched, setIsQuantityTouched] = useState(false);
-  const [submitResult, setSubmitResult] = useState<CaptureSubmitResult | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const quantityValidation = validateBottleQuantity(form.quantity);
 
-  useEffect(() => {
-    if (form.siteId !== "" || sites.length === 0) {
-      return;
-    }
-    const site = sites[0];
-    if (site === undefined) {
-      return;
-    }
-    setForm({
-      ...form,
-      siteId: site.id,
-      site: site.name,
-      storageLocationId: "",
-      location: "",
-    });
-  }, [form, setForm, sites]);
-
   async function submitCapture(): Promise<void> {
-    setSubmitResult(null);
-    const quantity = validateBottleQuantity(form.quantity);
-    if (!quantity.ok) {
+    if (isSaving) return;
+    if (!quantityValidation.ok) {
       setIsQuantityTouched(true);
-      setSubmitResult({ kind: "failed", message: quantity.message });
       return;
     }
-    const result = await onSubmit(form, files);
-    setSubmitResult(result);
-    if (result.kind === "submitted" || result.kind === "saved_with_error") {
-      setFiles((current) => current.filter((file) => !files.includes(file)));
-    }
+    await photos.submit(async (selected) => onSubmit(form, selected));
   }
 
   if (linkedCapture)
@@ -156,6 +137,7 @@ export function CaptureArea({
       <LinkedCaptureReview
         key={linkedCapture.id}
         link={linkedCapture}
+        onShowAll={onShowAll}
         getAuthHeaders={getAuthHeaders}
         writableSiteIds={writableSiteIds}
         onOpenBottle={onOpenBottle}
@@ -274,7 +256,7 @@ export function CaptureArea({
                         ? `Only ${MAX_CAPTURE_FILES} photos can be attached. 1 extra file was not added.`
                         : `Only ${MAX_CAPTURE_FILES} photos can be attached. ${result.rejectedCount} extra files were not added.`,
                   );
-                  setFiles(result.files);
+                  photos.select(result.files);
                   event.currentTarget.value = "";
                 }}
               />
@@ -284,12 +266,12 @@ export function CaptureArea({
             )}
             {files.length === 0 ? null : (
               <ul className="photo-list" aria-label="Selected bottle photos">
-                {files.map((file, index) => (
+                {files.map((file) => (
                   <SelectedPhoto
                     file={file}
                     key={`${file.name}-${file.size}-${file.type}-${file.lastModified}`}
                     onRemove={() => {
-                      setFiles(files.filter((_, fileIndex) => fileIndex !== index));
+                      photos.remove(file);
                     }}
                   />
                 ))}
@@ -311,7 +293,7 @@ export function CaptureArea({
                 type="button"
                 onClick={() => {
                   onCancelAddition(form.siteId);
-                  setSubmitResult(null);
+                  photos.clearResult();
                 }}
               />
             )}
@@ -355,17 +337,16 @@ export function CaptureArea({
   );
 }
 
+class UnavailableCaptureError extends Error {}
+
 async function loadCapture(
   id: string,
   getAuthHeaders: AuthHeadersProvider,
 ): Promise<CaptureResource> {
   const response = await fetchCatalogueDetail("/api/bottle-captures", id, await getAuthHeaders());
-  if (!response.ok)
-    throw new Error(
-      response.status === 404 || response.status === 403
-        ? "This capture is unavailable."
-        : "Capture details could not be refreshed.",
-    );
+  if (response.status === 404 || response.status === 403)
+    throw new UnavailableCaptureError("This capture is unavailable.");
+  if (!response.ok) throw new Error("Capture details could not be refreshed.");
   const payload: unknown = await response.json();
   const capture = captureResourceSchema.parse(candidateProperty(payload, "data"));
   if (capture.id !== id) throw new Error("The requested capture could not be loaded.");
@@ -374,6 +355,7 @@ async function loadCapture(
 
 function LinkedCaptureReview({
   link,
+  onShowAll,
   getAuthHeaders,
   writableSiteIds,
   onOpenBottle,
@@ -384,6 +366,7 @@ function LinkedCaptureReview({
   "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
 > & {
   readonly link: CaptureLink;
+  readonly onShowAll: (() => void) | undefined;
 }): ReactElement {
   const [loaded, setLoaded] = useState<{ data: CaptureResource; auth: AuthHeadersProvider } | null>(
     null,
@@ -391,8 +374,8 @@ function LinkedCaptureReview({
   const capture = loaded?.auth === getAuthHeaders ? loaded.data : null;
   const [message, setMessage] = useState("");
   const [version, setVersion] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const { reviewStatus, forgetReview } = useCaptureReviews();
+  const { pending: busy, dirty } = reviewStatus(link.id);
   const refresh = () => {
     setVersion((current) => current + 1);
   };
@@ -408,9 +391,11 @@ function LinkedCaptureReview({
         if (isProcessingCaptureStatus(data.status)) timer = setTimeout(refresh, 5000);
       } catch (error) {
         if (!active) return;
-        const unavailable =
-          error instanceof Error && error.message === "This capture is unavailable.";
-        if (unavailable) setLoaded(null);
+        const unavailable = error instanceof UnavailableCaptureError;
+        if (unavailable) {
+          setLoaded(null);
+          forgetReview(link.id);
+        }
         setMessage(
           unavailable ? "This capture is unavailable." : "Capture details could not be refreshed.",
         );
@@ -420,7 +405,7 @@ function LinkedCaptureReview({
       active = false;
       clearTimeout(timer);
     };
-  }, [link.id, link.revision, getAuthHeaders, version]);
+  }, [link.id, link.revision, getAuthHeaders, version, forgetReview]);
   return (
     <section className="workspace linked-capture" aria-label="Linked photo capture">
       <h2>{capture ? captureTitle(capture) : "Photo capture"}</h2>
@@ -458,8 +443,6 @@ function LinkedCaptureReview({
                 Boolean(message) ||
                 !(capture.status === "needs_review" || capture.status === "failed")
               }
-              onBusyChange={setBusy}
-              onDirtyChange={setDirty}
               onImport={async (...args) => {
                 const result = await onImport(...args);
                 refresh();
@@ -475,7 +458,19 @@ function LinkedCaptureReview({
         </>
       ) : null}
       <Button label="Refresh capture details" isDisabled={busy} onClick={refresh} />
-      {busy || dirty ? null : <a href="?area=captures">All captures</a>}
+      {busy || dirty ? null : (
+        <a
+          href="?area=captures"
+          onClick={(event) => {
+            if (!onShowAll || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+              return;
+            event.preventDefault();
+            onShowAll();
+          }}
+        >
+          All captures
+        </a>
+      )}
     </section>
   );
 }
@@ -551,7 +546,8 @@ function CaptureDashboard({
 }): ReactElement {
   const [localView, setLocalView] = useState(view);
   const actualView = onViewChange === undefined ? localView : view;
-  const [opened, setOpened] = useState<ReadonlyMap<string, CaptureSummary>>(new Map());
+  const { resumeReviews, forgetReview } = useCaptureReviews();
+  const [opened, setOpened] = useState<ReadonlyMap<string, CaptureSummary>>(resumeReviews);
   const [deletingCapture, setDeletingCapture] = useState<CaptureSummary | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -621,6 +617,7 @@ function CaptureDashboard({
                 setDeletingCapture(target);
               }}
               onOpenedChange={(isOpen) => {
+                if (!isOpen) forgetReview(capture.id);
                 setOpened((current) => {
                   const next = new Map(current);
                   if (isOpen) next.set(capture.id, capture);
@@ -657,12 +654,14 @@ function CaptureDashboard({
           onAction={async () => {
             const deletedId = deletingCapture.id;
             const deleted = await onDelete(deletedId);
-            if (deleted)
+            if (deleted) {
+              forgetReview(deletedId);
               setOpened((current) => {
                 const next = new Map(current);
                 next.delete(deletedId);
                 return next;
               });
+            }
             return deleted;
           }}
           onOpenChange={(isOpen) => {
@@ -708,8 +707,8 @@ function CaptureCard({
 }): ReactElement {
   const [retryState, setRetryState] = useState<"idle" | "pending" | "failed">("idle");
   const retryPendingRef = useRef(false);
-  const [hasUnsavedReview, setHasUnsavedReview] = useState(false);
-  const [isReviewBusy, setIsReviewBusy] = useState(false);
+  const { reviewStatus, forgetReview } = useCaptureReviews();
+  const { dirty: hasUnsavedReview, pending: isReviewBusy } = reviewStatus(capture.id);
   const [detailLoad, setDetailLoad] = useState<CaptureDetailLoad | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
   // Apply the new summary's action eligibility before painting. Retain the draft while refreshing.
@@ -721,8 +720,12 @@ function CaptureCard({
         try {
           const data = await loadCapture(capture.id, getAuthHeaders);
           if (current) setDetailLoad({ status: "ready", data });
-        } catch {
-          if (current) setDetailLoad((last) => ({ status: "failed", data: last?.data ?? null }));
+        } catch (error) {
+          if (!current) return;
+          if (error instanceof UnavailableCaptureError) {
+            forgetReview(capture.id);
+            setDetailLoad({ status: "failed", data: null });
+          } else setDetailLoad((last) => ({ status: "failed", data: last?.data ?? null }));
         }
       })();
     } else {
@@ -737,6 +740,7 @@ function CaptureCard({
     capture.errorMessage,
     capture.updatedAt,
     detailRetry,
+    forgetReview,
     getAuthHeaders,
     listed,
     opened,
@@ -854,8 +858,6 @@ function CaptureCard({
           getAuthHeaders={getAuthHeaders}
           canWrite={canWrite}
           disabled={retryState === "pending" || !canReview || !detailIsCurrent}
-          onDirtyChange={setHasUnsavedReview}
-          onBusyChange={setIsReviewBusy}
           onImport={onImport}
           onSaveReview={onSaveReview}
         />
