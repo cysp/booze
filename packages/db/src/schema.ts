@@ -318,6 +318,11 @@ export const bottles = sqliteTable(
     acquiredAt: text("acquired_at"),
     purchasePrice: real("purchase_price"),
     purchaseCurrency: text("purchase_currency"),
+    supplier: text("supplier"),
+    deliveryId: text("delivery_id"),
+    reservedFor: text("reserved_for"),
+    needsPutAway: integer("needs_put_away", { mode: "boolean" }).notNull().default(false),
+    stockRevision: integer("stock_revision").notNull().default(0),
     notes: text("notes"),
     ...timestampColumns,
   },
@@ -329,6 +334,27 @@ export const bottles = sqliteTable(
       foreignColumns: [wineVintages.siteId, wineVintages.id],
       name: "bottles_site_id_wine_vintage_id_vintages_fk",
     }),
+  ],
+);
+
+// Keep replay receipts even when a selected bottle or site is later deleted.
+// Replaying a confirmed action must never allocate replacement stock.
+export const stockOperations = sqliteTable(
+  "stock_operations",
+  {
+    userId: text("user_id").notNull(),
+    operationId: text("operation_id").notNull(),
+    siteId: text("site_id").notNull(),
+    requestJson: text("request_json").notNull(),
+    beforeJson: text("before_json").notNull(),
+    afterJson: text("after_json").notNull(),
+    undoOf: text("undo_of"),
+    createdAt: text("created_at").notNull().default(currentTimestamp),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.operationId] }),
+    uniqueIndex("stock_operations_undo_idx").on(table.userId, table.undoOf),
+    index("stock_operations_site_created_idx").on(table.siteId, table.createdAt),
   ],
 );
 
@@ -400,6 +426,9 @@ export const bottleCaptures = sqliteTable(
     positionHint: text("position_hint"),
     quantity: integer("quantity").notNull().default(1),
     status: text("status").notNull().default("queued"),
+    deliveryId: text("delivery_id"),
+    acquiredAt: text("acquired_at"),
+    supplier: text("supplier"),
     workflowInstanceId: text("workflow_instance_id"),
     importedBottleIdsJson: text("imported_bottle_ids_json"),
     reviewCandidateJson: text("review_candidate_json"),

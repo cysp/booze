@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- Inventory composes the wine and storage views, stock feedback, filters and page controls.
 // oxlint-disable-next-line import/no-unassigned-import -- Vite loads inventory styles with the workspace.
 import "./InventoryView.css";
 import { Badge } from "@astryxdesign/core/Badge";
@@ -17,7 +18,9 @@ import {
   type InventorySummaryItem,
   type LocationItem,
 } from "./inventory-model.ts";
+import { physicalStockStatus } from "./StockActions.tsx";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
+import { RackMove } from "./RackMove.tsx";
 
 import type { InventoryPage, WineInventoryPage } from "../shared/inventory-queries.ts";
 import { badgeVariant, WineInventory, type WineContext } from "./WineInventory.tsx";
@@ -43,6 +46,7 @@ export function InventoryArea({
   isLoadingMore = false,
   onLoadMore,
   onCreateSite,
+  stock,
   editableSiteIds,
   locations,
   onAddBottle,
@@ -87,6 +91,7 @@ export function InventoryArea({
           <WineInventory
             wines={page.data}
             context={{
+              stock: activeStock(stock, controls.filter),
               editableSiteIds,
               getAuthHeaders,
               inventoryPath,
@@ -99,6 +104,9 @@ export function InventoryArea({
           />
         ) : (
           <StorageInventory
+            getAuthHeaders={getAuthHeaders}
+            editableSiteIds={editableSiteIds}
+            stock={rackStock(stock, controls)}
             items={page.data.map(inventorySummaryItem)}
             locations={locations}
             onOpenBottle={onOpenBottle}
@@ -130,6 +138,23 @@ export function InventoryArea({
       </div>
     </section>
   );
+}
+
+// While search is debouncing, the visible results still belong to the previous query.
+function activeStock(stock: WineContext["stock"], query: string): WineContext["stock"] {
+  return stock?.query === query ? stock : undefined;
+}
+
+function rackStock(stock: WineContext["stock"], controls: InventoryControls): WineContext["stock"] {
+  if (
+    controls.inventoryStatus !== "in_stock" ||
+    controls.filter !== "" ||
+    (controls.stockFilter ?? "") !== "" ||
+    controls.drinkStatusFilter !== "" ||
+    controls.varietalFilter !== ""
+  )
+    return undefined;
+  return activeStock(stock, controls.filter);
 }
 
 function EmptyInventory({
@@ -166,9 +191,12 @@ function EmptyInventory({
 
 function StorageInventory({
   items,
+  editableSiteIds,
+  getAuthHeaders,
+  stock,
   locations,
   onOpenBottle,
-}: {
+}: Pick<WineContext, "stock" | "getAuthHeaders" | "editableSiteIds"> & {
   readonly items: readonly InventorySummaryItem[];
   readonly locations: readonly LocationItem[];
   readonly onOpenBottle: (item: InventorySummaryItem) => void;
@@ -202,6 +230,16 @@ function StorageInventory({
                 <h4>{locationGroup.label}</h4>
                 <span>{wineGroupSummary(locationGroup.items)}</span>
               </div>
+              {stock && editableSiteIds.has(siteGroup.key) ? (
+                <RackMove
+                  siteId={siteGroup.key}
+                  rackId={locationGroup.items[0]?.storageLocationId ?? null}
+                  label={`${siteGroup.label} / ${locationGroup.label}`}
+                  locations={locations}
+                  stock={stock}
+                  getAuthHeaders={getAuthHeaders}
+                />
+              ) : null}
               <div className="inventory-list">
                 {locationGroup.items.map((item) => (
                   <article
@@ -226,6 +264,9 @@ function StorageInventory({
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
+                    {physicalStockStatus(item) === "" ? null : (
+                      <p className="stock-status">{physicalStockStatus(item)}</p>
+                    )}
                     <div className="card-actions">
                       <Button
                         label="View details"

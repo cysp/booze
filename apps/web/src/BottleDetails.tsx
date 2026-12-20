@@ -2,6 +2,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { useRef, useState, type ReactElement, type ReactNode } from "react";
+import { StockActions, physicalStockStatus, type StockController } from "./StockActions.tsx";
 import { BottleModal } from "./BottleModal.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import type {
@@ -24,6 +25,7 @@ type DetailAction = BottleActionKind | "consume" | "restore" | "delete";
 type BottleDetailsProps = {
   readonly item: InventoryItem;
   readonly canEdit: boolean;
+  readonly stock?: StockController;
   readonly isSaving: boolean;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly locations: readonly LocationItem[];
@@ -38,6 +40,7 @@ type BottleDetailsProps = {
 export function BottleDetails({
   item,
   canEdit,
+  stock,
   isSaving,
   getAuthHeaders,
   locations,
@@ -92,7 +95,21 @@ export function BottleDetails({
         locations={locations}
         sites={sites}
         onClose={returnToDetails}
-        onAction={async () => onStatusChange(action === "consume" ? "consumed" : "in_stock")}
+        onAction={async () => {
+          if (action === "consume" && stock && item.stockRevision !== undefined) {
+            if (stock.blocked) return false;
+            void stock.change(
+              item.siteId,
+              `Drink one · ${bottleTitle(item)} · ${item.id}`,
+              [{ id: item.id, stockRevision: item.stockRevision }],
+              { kind: "drink" },
+              `Marked ${bottleTitle(item)} as consumed.`,
+            );
+            onClose();
+            return true;
+          }
+          return onStatusChange(action === "consume" ? "consumed" : "in_stock");
+        }}
       />
     );
   if (action !== null)
@@ -126,6 +143,7 @@ export function BottleDetails({
         }}
       />
       <div className="form-stack bottle-details">
+        {physicalStockStatus(item) === "" ? null : <strong>{physicalStockStatus(item)}</strong>}
         {canEdit ? (
           <>
             <div className="dialog-actions bottle-quick-actions" aria-label="Bottle actions">
@@ -148,6 +166,7 @@ export function BottleDetails({
                 />
               ) : item.status === "in_stock" ? (
                 <Button
+                  isDisabled={stockBlocked(stock)}
                   data-bottle-action="consume"
                   label="Mark consumed"
                   onClick={() => {
@@ -164,6 +183,15 @@ export function BottleDetails({
                 }}
               />
             </div>
+            {stock && item.status === "in_stock" ? (
+              <StockActions
+                source={item}
+                locations={locations}
+                sites={sites}
+                stock={stock}
+                onClose={onClose}
+              />
+            ) : null}
             <details className="action-disclosure">
               <summary>Manage bottle</summary>
               <div className="card-actions">
@@ -217,6 +245,8 @@ export function BottleDetails({
                   ? "Consumed"
                   : item.status,
             ],
+            ["Acquired", item.acquiredAt],
+            ["Supplier", item.supplier],
             ["Site", item.siteName],
             ["Location", storageLocationLabel(item, locations) ?? "No storage location"],
             ["Position note", item.positionHint],
@@ -464,6 +494,9 @@ function BottleStatusAction({
         </p>
       </div>
       <p>
+        {consume && typeof item.reservedFor === "string"
+          ? physicalStockStatus(item) + ". Consuming releases this reservation. "
+          : null}
         {consume
           ? "This physical bottle will leave in-stock inventory and remain available in consumed history. Its wine facts and source evidence stay stored."
           : "This physical bottle will return to in-stock inventory with its existing wine facts, location and notes."}
@@ -483,4 +516,8 @@ function BottleStatusAction({
       </div>
     </Dialog>
   );
+}
+
+function stockBlocked(stock: StockController | undefined): boolean {
+  return stock?.blocked === true;
 }

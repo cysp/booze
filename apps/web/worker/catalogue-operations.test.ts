@@ -745,3 +745,90 @@ await describe("complete bottle operations", async () => {
     assert.equal(audits(sqlite).length, 1);
   });
 });
+
+await describe("allocated bottle additions", async () => {
+  const request = {
+    operationId: crypto.randomUUID(),
+    siteId: "site",
+    quantity: 5,
+    wineVintageId: "wine",
+    bottle: {
+      volumeMl: 750,
+      bottleNumber: "1",
+      notes: "Scuffed",
+      barcode: "shared",
+      lotCode: "L2",
+    },
+    allocation: {
+      deliveryId: crypto.randomUUID(),
+      supplier: "Estate",
+      acquiredAt: "2026-11-02",
+      splits: [
+        { quantity: 2, storageLocationId: "one", positionHint: "A" },
+        {
+          quantity: 1,
+          storageLocationId: "two",
+          reservedFor: "Dinner",
+          bottle: { volumeMl: 1500, bottleNumber: "2", notes: "Gift" },
+        },
+        { quantity: 1, storageLocationId: null, needsPutAway: true },
+        { quantity: 1, storageLocationId: null },
+      ],
+    },
+  };
+  await it("allocates the confirmed quantity once with individual facts and original ordered IDs", async () => {
+    const { context, sqlite } = setup();
+    const receipt = await addBottles(context, request);
+    assert.deepEqual(await addBottles(context, request), receipt);
+    assert.equal(receipt.storageLocationId, null);
+    assert.deepEqual(receipt.allocation, request.allocation);
+    const rows = sqlite
+      .prepare(`select id,storage_location_id,position_hint,volume_ml,bottle_number,notes,reserved_for,needs_put_away
+    from bottles left join bottle_locations on bottle_id=id
+    where delivery_id=? and supplier='Estate' and acquired_at='2026-11-02' and lot_code='L2' and barcode='shared' order by bottles.rowid`)
+      .all(request.allocation.deliveryId);
+    assert.deepEqual(
+      rows.map((row) => Object.values(row)),
+      [
+        [receipt.bottleIds[0], "one", "A", 750, "1", "Scuffed", null, 0],
+        [receipt.bottleIds[1], "one", "A", 750, null, null, null, 0],
+        [receipt.bottleIds[2], "two", null, 1500, "2", "Gift", "Dinner", 0],
+        [receipt.bottleIds[3], null, null, 750, null, null, null, 1],
+        [receipt.bottleIds[4], null, null, 750, null, null, null, 0],
+      ],
+    );
+    await assert.rejects(
+      addBottles(context, { ...request, allocation: { ...request.allocation, supplier: "Other" } }),
+      statusError(409),
+    );
+    assert.deepEqual(
+      audits(sqlite).map((row) => row.count),
+      [5],
+    );
+  });
+  await it("rejects wrong totals, ambiguous identifiers, contradictory or vanished destinations atomically", async () => {
+    const { context, sqlite, interleave } = setup();
+    const first = { quantity: 3, storageLocationId: "one" };
+    for (const splits of [
+      [first],
+      [first, { quantity: 2, storageLocationId: null, bottle: { notes: "Only one" } }],
+      [
+        first,
+        { quantity: 1, storageLocationId: null, bottle: { bottleNumber: "1" } },
+        { quantity: 1, storageLocationId: null },
+      ],
+      [first, { quantity: 2, storageLocationId: "two", needsPutAway: true }],
+    ])
+      await assert.rejects(
+        addBottles(context, { ...request, allocation: { splits } }),
+        statusError(400),
+      );
+    interleave(() => {
+      sqlite.exec("DELETE FROM storage_locations WHERE id='two'");
+    });
+    await assert.rejects(addBottles(context, request), statusError(422));
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM bottles").get()?.["n"], 1);
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM addition_receipts").get()?.["n"], 0);
+    assert.deepEqual(audits(sqlite), []);
+  });
+});

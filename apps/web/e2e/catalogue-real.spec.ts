@@ -153,8 +153,8 @@ test("persists physical bottle additions, moves, consumed history and restore th
   await expect(consume).toContainText(targetId);
   await expect(consume).toContainText("Second shelf / Target slot");
   await consume.getByRole("button", { exact: true, name: "Mark consumed" }).click();
-  await expect(detail.getByText("Consumed", { exact: true })).toBeVisible();
-  await detail.getByRole("button", { exact: true, name: "Close" }).click();
+  await expect(detail).toBeHidden();
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   expect(bottleRows(siteId).filter((row) => row["status"] === "consumed")).toEqual([
     {
       id: targetId,
@@ -262,10 +262,14 @@ test("reviews a photo capture before committing the corrected bottles through th
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
+  await page.getByRole("menuitem", { name: /Start a delivery/u }).click();
+  await page.getByText("Delivery details", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Supplier" }).fill("Estate cellar door");
+  await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
   await page.getByRole("menuitem", { name: /Photograph labels/u }).click();
   await page.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { exact: true, name: `${siteName} / First rack` }).click();
-  await page.locator("input[name='quantity']").fill("2");
+  await page.locator("input[name='quantity']").fill("3");
   await page.locator("#capture-bottle-photos").setInputFiles({
     buffer: labelPhoto,
     mimeType: "image/png",
@@ -345,6 +349,8 @@ test("reviews a photo capture before committing the corrected bottles through th
   } finally {
     await mcp.close();
   }
+  await page.getByRole("textbox", { name: "Quantity to add" }).fill("2");
+  await expect(page.getByText(/Bottle number and bottle notes apply to the first/u)).toBeVisible();
   const [confirmation] = await Promise.all([
     page.waitForResponse("**/api/bottle-captures/import"),
     page.getByRole("button", { exact: true, name: "Add bottles as new wine" }).click(),
@@ -354,17 +360,19 @@ test("reviews a photo capture before committing the corrected bottles through th
   expect(new Set(bottleIds).size).toBe(2);
   expect(
     nativeRows(
-      `SELECT w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code, b.notes, v.designation
+      `SELECT b.id,b.supplier,w.name AS producer, l.storage_location_id, b.status, b.volume_ml, b.lot_code, b.notes, v.designation
        FROM bottles b JOIN wine_vintages v ON v.id = b.wine_vintage_id
        JOIN wineries w ON w.id = v.winery_id JOIN bottle_locations l ON l.bottle_id = b.id
-       WHERE b.site_id = ?`,
+       WHERE b.site_id = ? ORDER BY b.id`,
       siteId,
     ),
   ).toEqual(
-    Array.from({ length: 2 }, () => ({
+    bottleIds.toSorted().map((id) => ({
+      id,
+      supplier: "Estate cellar door",
       producer: "Corrected producer",
       designation: "Estate Reserve",
-      notes: "Gift",
+      notes: id === bottleIds[0] ? "Gift" : null,
       volume_ml: 1500,
       lot_code: "L17",
       status: "in_stock",

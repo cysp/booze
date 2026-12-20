@@ -7,6 +7,9 @@ import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
 
+import { DeliveryProvider, DeliveryProgress } from "./Delivery.tsx";
+import { StockFeedback } from "./StockFeedback.tsx";
+import { useStockController } from "./useStockController.ts";
 import { CellarIcon } from "./CellarIcon.tsx";
 import { CaptureDrafts } from "./CaptureDrafts.tsx";
 import { LazyLoadErrorBoundary } from "./LazyLoadErrorBoundary.tsx";
@@ -32,6 +35,10 @@ type CatalogueProps = {
   readonly authControl: ReactElement;
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
 };
+
+const StockActivity = lazy(async () => ({
+  default: (await import("./StockActivity.tsx")).StockActivity,
+}));
 
 const InventoryArea = lazy(async () => {
   const module = await import("./InventoryView.tsx");
@@ -98,13 +105,14 @@ export function Catalogue({
   getAuthHeaders,
 }: CatalogueProps): ReactElement {
   return (
-    <CatalogueWorkspace
-      key={additionScope}
-      additionScope={additionScope}
-      authMode={authMode}
-      authControl={authControl}
-      getAuthHeaders={getAuthHeaders}
-    />
+    <DeliveryProvider key={additionScope} scope={additionScope}>
+      <CatalogueWorkspace
+        additionScope={additionScope}
+        authMode={authMode}
+        authControl={authControl}
+        getAuthHeaders={getAuthHeaders}
+      />
+    </DeliveryProvider>
   );
 }
 
@@ -115,6 +123,7 @@ function CatalogueWorkspace({
   getAuthHeaders,
 }: CatalogueProps): ReactElement {
   const urlState = useCatalogueUrlState();
+  const [showActivity, setShowActivity] = useState(false);
   const inventoryQuery = useDebouncedQuery(urlState.filter);
   const [photoTask, setPhotoTask] = useState<"photograph" | "action" | "all">("photograph");
   const captureView = photoTask === "all" ? "all" : "action";
@@ -147,12 +156,22 @@ function CatalogueWorkspace({
     () => new Set(writableSites.map((site) => site.id)),
     [writableSites],
   );
+  const stock = useStockController({
+    additionScope,
+    sitesLoaded,
+    beginOperation,
+    getAuthHeaders,
+    inventoryPath: read.path,
+    inInventory: urlState.area === "inventory",
+    writableSiteIds,
+  });
   const { area, setArea } = urlState;
   function openPhotos(task: "photograph" | "action" | "all"): void {
     setPhotoTask(task);
     setArea("captures");
   }
   const bottleController = useBottleController({
+    locations,
     additionScope,
     beginOperation,
     getAuthHeaders,
@@ -161,6 +180,7 @@ function CatalogueWorkspace({
     refreshSites,
   });
   const captureController = useCaptureController({
+    locations,
     additionScope,
     beginOperation,
     getAuthHeaders,
@@ -215,6 +235,13 @@ function CatalogueWorkspace({
                 alignment="end"
                 items={[
                   {
+                    label: "My stock changes",
+                    icon: <CellarIcon name="history" />,
+                    onClick: () => {
+                      setShowActivity(true);
+                    },
+                  },
+                  {
                     label: "Photo history",
                     icon: <CellarIcon name="photo" />,
                     onClick: () => {
@@ -257,6 +284,18 @@ function CatalogueWorkspace({
           {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
         </p>
         <CellarNavigation urlState={urlState} summary={summary} />
+
+        <StockFeedback stock={stock} />
+        <DeliveryProgress
+          canWrite={writableSiteIds.size > 0}
+          summary={summary}
+          getAuthHeaders={getAuthHeaders}
+          onPhotos={() => {
+            openPhotos("action");
+          }}
+        />
+
+        <PutAwayLink urlState={urlState} summary={summary} />
         {refreshIssues.map((issue) => (
           <Banner
             key={issue.collection}
@@ -282,6 +321,7 @@ function CatalogueWorkspace({
           <Suspense fallback={<p role="status">Loading cellar workspace…</p>}>
             {area === "inventory" ? (
               <InventoryArea
+                stock={stock}
                 controls={urlState}
                 photoCounts={summary.captures}
                 onOpenPhotos={openPhotos}
@@ -364,6 +404,17 @@ function CatalogueWorkspace({
           title="Bottle details could not be loaded"
         >
           <Suspense fallback={<p role="status">Opening bottle…</p>}>
+            {showActivity ? (
+              <StockActivity
+                sites={sites}
+                locations={locations}
+                getAuthHeaders={getAuthHeaders}
+                stock={stock}
+                onClose={() => {
+                  setShowActivity(false);
+                }}
+              />
+            ) : null}
             {bottleDialog.kind === "add" ? (
               <BottleModal
                 getAuthHeaders={getAuthHeaders}
@@ -377,6 +428,7 @@ function CatalogueWorkspace({
               />
             ) : bottleDialog.kind === "details" ? (
               <BottleDetails
+                stock={stock}
                 key={bottleDialog.item.id}
                 item={bottleDialog.item}
                 onAddMore={bottleController.openAddMore}
@@ -414,6 +466,30 @@ function CatalogueWorkspace({
     >
       {shell}
     </CaptureDrafts>
+  );
+}
+
+function PutAwayLink({
+  urlState,
+  summary,
+}: {
+  readonly urlState: ReturnType<typeof useCatalogueUrlState>;
+  readonly summary: ReturnType<typeof useCatalogue>["summary"];
+}): ReactElement | null {
+  if (
+    urlState.area !== "inventory" ||
+    (summary.putAwayCount ?? 0) === 0 ||
+    urlState.stockFilter === "put-away" ||
+    urlState.drinkStatusFilter === "queue" ||
+    urlState.inventoryStatus !== "in_stock"
+  )
+    return null;
+  return (
+    <button type="button" className="photo-work" onClick={urlState.openPutAway}>
+      <CellarIcon name="storage" />
+      Needs putting away · {summary.putAwayCount}
+      <CellarIcon name="arrow" />
+    </button>
   );
 }
 

@@ -27,6 +27,9 @@ export type {
 } from "../shared/catalogue-resources.ts";
 
 export type CaptureFormState = {
+  delivery?:
+    | { deliveryId: string; acquiredAt?: string | undefined; supplier?: string | undefined }
+    | undefined;
   siteId: string;
   site: string;
   storageLocationId: string;

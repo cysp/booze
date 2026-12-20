@@ -39,11 +39,14 @@ export function unchangedDestination(
   );
 }
 
-// Only a constraint that proves rollback can let an addition start over.
+// Only a constraint that proves rollback can let a stock write start over.
 // A query wrapper can include the same text among its bound values.
 export function receiptGuardFailed(
   error: unknown,
-  column: "addition_receipts.result_json" | "bottle_capture_runs.capture_id",
+  column:
+    | "addition_receipts.result_json"
+    | "bottle_capture_runs.capture_id"
+    | "stock_operations.after_json",
 ): boolean {
   const seen = new Set<Error>();
   let cause = error;

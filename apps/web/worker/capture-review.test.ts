@@ -461,3 +461,71 @@ await describe("capture review corrections", async () => {
     assert.deepEqual(sqlite.prepare("SELECT * FROM wine_vintages").get(), before);
   });
 });
+
+await it("confirms a corrected photo quantity and split once, preserving the capture delivery and evidence", async () => {
+  const { sqlite, request } = setup();
+  try {
+    const deliveryId = crypto.randomUUID();
+    sqlite.prepare("UPDATE bottle_captures SET delivery_id=?").run(deliveryId);
+    sqlite.exec("INSERT INTO storage_locations (id,site_id,name) VALUES ('rack','site','Rack')");
+    const payload = {
+      quantity: 3,
+      expectedReviewRevision: 0,
+      allocation: {
+        deliveryId,
+        supplier: "Estate",
+        splits: [
+          { quantity: 2, storageLocationId: "rack" },
+          {
+            quantity: 1,
+            storageLocationId: null,
+            bottle: { bottleNumber: "9", notes: "Chipped" },
+            reservedFor: "Reserved",
+            needsPutAway: true,
+          },
+        ],
+      },
+    };
+    const stale = await request("POST", "/import", {
+      ...payload,
+      allocation: {
+        ...payload.allocation,
+        splits: [{ quantity: 3, storageLocationId: "missing" }],
+      },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM bottles").get()?.["n"], 0);
+    assert.equal(
+      sqlite.prepare("SELECT status FROM bottle_captures").get()?.["status"],
+      "needs_review",
+    );
+    const imported = await request("POST", "/import", payload);
+    assert.equal(imported.status, 200, await imported.clone().text());
+    assert.deepEqual(
+      await (await request("POST", "/import", payload)).json(),
+      await imported.json(),
+    );
+    assert.equal(sqlite.prepare("SELECT quantity FROM bottle_captures").get()?.["quantity"], 3);
+    assert.equal(
+      sqlite.prepare("SELECT import_candidate_json FROM bottle_capture_runs").get()?.[
+        "import_candidate_json"
+      ],
+      JSON.stringify(candidate),
+    );
+    const rows = sqlite
+      .prepare(
+        `select storage_location_id,volume_ml,bottle_number,notes,reserved_for,needs_put_away from bottles left join bottle_locations on bottle_id=id where delivery_id=? and supplier='Estate' order by bottles.rowid`,
+      )
+      .all(deliveryId);
+    assert.deepEqual(
+      rows.map((row) => Object.values(row)),
+      [
+        ["rack", 750, null, null, null, 0],
+        ["rack", 750, null, null, null, 0],
+        [null, 750, "9", "Chipped", "Reserved", 1],
+      ],
+    );
+  } finally {
+    sqlite.close();
+  }
+});

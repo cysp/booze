@@ -6,7 +6,7 @@ import {
   wineVintages,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -18,6 +18,7 @@ import { bottleLocationPath, bottleTextSearch } from "../api/catalogue-search.ts
 import {
   calculateDrinkStatus,
   drinkUrgency,
+  inDrinkQueue,
   type BottleWithDrinkStatus,
 } from "../api/inventory.ts";
 import { decodePageCursor, pageFromRows, pageLimit, type Page } from "../read-pagination.ts";
@@ -56,6 +57,9 @@ type BottleSummary = z.infer<typeof bottleSummaryListOutputSchema.bottles>[numbe
 const summaryColumns = {
   bottleId: bottles.id,
   bottleNumber: bottles.bottleNumber,
+  stockRevision: bottles.stockRevision,
+  needsPutAway: bottles.needsPutAway,
+  reservedFor: bottles.reservedFor,
   brand: wineVintages.brandName,
   drinkFromYear: wineVintages.drinkFromYear,
   drinkToYear: wineVintages.drinkToYear,
@@ -77,13 +81,17 @@ const summaryColumns = {
 };
 
 function bottleSummary(
-  resource: Omit<BottleSummary, "grapeVarieties" | "drinkStatus"> & {
+  resource: Omit<BottleSummary, "grapeVarieties" | "drinkStatus" | "reservedFor"> & {
+    readonly reservedFor: string | null;
     readonly grapeVarieties: string;
   },
   now: Date,
 ): BottleSummary {
+  const { reservedFor, needsPutAway, ...fields } = resource;
   return {
-    ...resource,
+    ...fields,
+    ...(typeof reservedFor === "string" ? { reservedFor } : {}),
+    ...(needsPutAway === true ? { needsPutAway } : {}),
     drinkStatus: calculateDrinkStatus({ ...resource, now }),
     grapeVarieties: readGrapeVarieties(resource.grapeVarieties),
   };
@@ -143,7 +151,7 @@ export async function listDrinkQueueBottleSummaries({
   readonly userId: string;
   readonly now?: Date;
 }): Promise<Page<BottleSummary>> {
-  const where = inArray(drinkStatusExpression(now), input.drinkStatuses);
+  const where = inDrinkQueue(now, input.drinkStatuses);
   if (input.order === undefined) {
     return listBottleSummaryRows({
       database,
@@ -314,6 +322,11 @@ export function bottleDetail({
     bottleId: bottle.id,
     bottleNotes: bottle.bottleNotes,
     bottleNumber: bottle.bottleNumber,
+    stockRevision: bottle.stockRevision,
+    ...(typeof bottle.reservedFor === "string" ? { reservedFor: bottle.reservedFor } : {}),
+    ...(bottle.needsPutAway === true ? { needsPutAway: true } : {}),
+    ...(typeof bottle.acquiredAt === "string" ? { acquiredAt: bottle.acquiredAt } : {}),
+    ...(typeof bottle.supplier === "string" ? { supplier: bottle.supplier } : {}),
     brand: bottle.brandName,
     classification: bottle.classification,
     country: bottle.country,

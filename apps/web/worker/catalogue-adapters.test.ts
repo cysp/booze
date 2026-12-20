@@ -224,6 +224,7 @@ await it("MCP manual entry returns a replayable receipt and restore preserves th
     siteId: "site",
     wineId: "wine",
     quantity: 2,
+    bottle: { bottleNumber: "01", notes: "Gift", lotCode: "Case A" },
     storageLocationId: "left",
     operationId: crypto.randomUUID(),
   };
@@ -236,6 +237,15 @@ await it("MCP manual entry returns a replayable receipt and restore preserves th
     })
     .parse(add.structuredContent);
   assert.equal(receipt.affectedRecordCount, 2);
+  assert.deepEqual(
+    receipt.after.bottleIds.map((id) => ({
+      ...sqlite.prepare("select bottle_number,notes,lot_code from bottles where id=?").get(id),
+    })),
+    [
+      { bottle_number: "01", notes: "Gift", lot_code: "Case A" },
+      { bottle_number: null, notes: null, lot_code: "Case A" },
+    ],
+  );
   assert.equal(receipt.after.wineVintageId, "wine");
   assert.equal(new Set(receipt.after.bottleIds).size, 2);
   assert.deepEqual(
@@ -593,4 +603,52 @@ await it("saves and confirms exact legacy IDs through the bounded browser routes
     sqlite.prepare("SELECT status FROM bottle_captures WHERE id='!'").get()?.["status"],
     "needs_review",
   );
+});
+
+await it("protects reported removals and new reservations across older clients and revision-aware tools", async (context) => {
+  const fixture = await setup();
+  context.after(fixture.close);
+  const { call, sqlite, request } = fixture;
+  const id = { bottleId: "bottle" };
+  const revision = () =>
+    sqlite.prepare("SELECT stock_revision FROM bottles").get()?.["stock_revision"];
+  await call("cellar.restore_bottle", id);
+  assert.equal(revision(), 0);
+  sqlite.exec("UPDATE bottles SET needs_put_away=1");
+  const unassign = await call("cellar.set_bottle_location", { ...id, storageLocationId: null });
+  assert.equal(resultFlags.parse(unassign.structuredContent).changed, true);
+  assert.equal(revision(), 1);
+  sqlite.exec("UPDATE bottles SET reserved_for='Wedding', stock_revision=2");
+  const read = await call("cellar.get_bottle", id);
+  assert.deepEqual(
+    z
+      .object({ bottle: z.object({ reservedFor: z.string(), stockRevision: z.number() }) })
+      .parse(read.structuredContent).bottle,
+    { reservedFor: "Wedding", stockRevision: 2 },
+  );
+  assert.equal((await call("cellar.mark_bottle_consumed", id)).isError, true);
+  assert.equal(
+    (await call("cellar.mark_bottle_consumed", { ...id, expectedStockRevision: 1 })).isError,
+    true,
+  );
+  assert.equal(
+    (
+      await call("cellar.set_bottle_location", {
+        ...id,
+        storageLocationId: "left",
+        expectedStockRevision: 1,
+      })
+    ).isError,
+    true,
+  );
+  assert.equal(revision(), 2);
+  assert.notEqual(
+    (await call("cellar.mark_bottle_consumed", { ...id, expectedStockRevision: 2 })).isError,
+    true,
+  );
+  sqlite.exec("UPDATE bottles SET status='sold', stock_revision=4");
+  assert.equal((await call("cellar.mark_bottle_consumed", id)).isError, true);
+  assert.equal((await call("cellar.restore_bottle", id)).isError, true);
+  assert.equal((await request("/bottles/bottle", "PATCH", { status: "in_stock" })).status, 409);
+  assert.equal(revision(), 4);
 });

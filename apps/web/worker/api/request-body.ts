@@ -74,7 +74,12 @@ export async function readMutationId(
 }
 
 export async function readMutation(request: Request): Promise<{ id: string; patch: unknown }> {
-  // These POST aliases can mutate cookie-authenticated local development data.
+  requireMutationJson(request);
+  return readEntityPatch(request);
+}
+
+export function requireMutationJson(request: Request): void {
+  // These POST routes can mutate cookie-authenticated local development data.
   // Require JSON so another origin cannot submit them as a simple form request.
   if (
     request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
@@ -82,7 +87,6 @@ export async function readMutation(request: Request): Promise<{ id: string; patc
   ) {
     throw new HTTPException(415, { message: "Use application/json for this mutation" });
   }
-  return readEntityPatch(request);
 }
 
 export async function readEntityPatch(

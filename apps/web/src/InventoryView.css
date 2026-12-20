@@ -214,6 +214,63 @@
     flex-basis: 100%;
   }
 
+  .stock-options,
+  .stock-source label {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    flex-wrap: wrap;
+  }
+
+  .stock-options button,
+  .stock-source label {
+    min-height: 44px;
+  }
+
+  .stock-source {
+    padding: var(--spacing-3);
+    border-radius: var(--radius-element);
+    background: var(--cellar-tint);
+    overflow-wrap: anywhere;
+  }
+
+  .stock-status {
+    color: var(--color-accent);
+    font-size: var(--text-supporting-size);
+    font-weight: var(--font-weight-semibold);
+    flex-basis: 100%;
+    margin: 0;
+  }
+
+  .stock-form,
+  .stock-source {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-2);
+  }
+
+  .stock-actions {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .stock-form p {
+    margin: 0;
+  }
+
+  .stock-source label {
+    cursor: pointer;
+    flex-wrap: nowrap;
+  }
+
+  .stock-source input:is([type="checkbox"], [type="radio"]) {
+    width: 1.2rem;
+    height: 1.2rem;
+    flex: none;
+    accent-color: var(--color-accent);
+  }
+
   .repeat-stock[open] p {
     width: 100%;
   }

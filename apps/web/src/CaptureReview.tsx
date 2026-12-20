@@ -25,6 +25,9 @@ import {
   savedReviewResolvesIssue,
 } from "../shared/capture-review.ts";
 import { captureSummarySchema } from "../shared/capture-read-resources.ts";
+import { useDelivery } from "./Delivery.tsx";
+import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
+import { AllocationFields } from "./AllocationFields.tsx";
 import { useReviewDraft } from "./CaptureDrafts.tsx";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
 import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
@@ -38,6 +41,7 @@ import {
   parseOptionalYear,
   storagePath,
   type CaptureResource,
+  type LocationItem,
 } from "./inventory-model.ts";
 // oxlint-disable-next-line import/no-unassigned-import -- Vite loads the review stylesheet with the capture workspace.
 import "./CaptureReview.css";
@@ -71,9 +75,28 @@ export type ReviewDraft = {
   readonly unresolvedNumbers: readonly string[];
 };
 
+function useReviewAllocation(capture: CaptureResource, review: ReturnType<typeof useReviewDraft>) {
+  const { draft } = review;
+  const delivery = useDelivery();
+  const allocation = review.allocation ?? {
+    ...initialAllocation(capture),
+    quantity: String(capture.quantity),
+    storageLocationId: capture.storageLocationId ?? "",
+    position: capture.positionHint ?? "",
+  };
+  const plan = prepareAllocation(
+    allocation,
+    draft.bottle["bottleNumber"] ?? "",
+    draft.bottle["notes"] ?? "",
+    review.allocation !== undefined,
+  );
+  return { allocation, plan, delivery };
+}
+
 export function CaptureReview({
   capture,
   destination = storagePath(capture, []),
+  locations = [],
   getAuthHeaders,
   canWrite,
   disabled,
@@ -82,6 +105,7 @@ export function CaptureReview({
 }: {
   readonly capture: CaptureResource;
   readonly destination?: string;
+  readonly locations?: readonly LocationItem[];
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly canWrite: boolean;
   readonly disabled: boolean;
@@ -121,7 +145,8 @@ export function CaptureReview({
   const invalidWine = problems.some((problem) => problem.path[0] === "wine");
   const identified = hasWineIdentity(candidate.wine);
   const needsSave = dirty || needsSavedCandidate;
-  const canAdd = !blocked && !needsSave && !invalidBottle;
+  const { allocation, plan, delivery } = useReviewAllocation(capture, review);
+  const canAdd = !blocked && !needsSave && !invalidBottle && plan.problem === undefined;
 
   function changeDraft(next: ReviewDraft): void {
     review.change(next);
@@ -190,11 +215,23 @@ export function CaptureReview({
     try {
       const result = await onImport(capture.id, wine?.wineVintageId, {
         ...(wine === undefined ? {} : { expectedWine: wine }),
+        ...(plan.total === capture.quantity ? {} : { quantity: plan.total }),
+        ...(plan.allocation === undefined ? {} : { allocation: plan.allocation }),
         expectedReviewRevision: revision,
         ...(allowUnidentified ? { allowUnidentified: true } : {}),
       });
-      if (result.ok) request.imported();
-      else {
+      if (result.ok) {
+        request.imported();
+        if (result.differentAllocation !== true)
+          delivery.remember(
+            allocation.deliveryId,
+            { siteId: capture.siteId, storageLocationId: allocation.storageLocationId },
+            {
+              acquiredAt: allocation.acquiredAt,
+              supplier: allocation.supplier,
+            },
+          );
+      } else {
         request.failed();
         setMessage({ error: true, text: result.message });
       }
@@ -239,18 +276,48 @@ export function CaptureReview({
     );
   }
 
+  function renderAllocation(): ReactElement {
+    return (
+      <div>
+        {canWrite && plan.total > 0 ? (
+          <p>
+            Check the photos, then confirm adding {plan.total}{" "}
+            {plan.total === 1 ? "bottle" : "bottles"} to inventory.
+          </p>
+        ) : null}
+        {review.allocation === undefined ? (
+          <strong>{destination}</strong>
+        ) : (
+          <p className="field-hint">Original destination · {destination}</p>
+        )}
+        {canWrite ? (
+          <AllocationFields
+            review
+            draft={allocation}
+            plan={plan}
+            locations={locations}
+            siteId={capture.siteId}
+            disabled={blocked}
+            onChange={review.allocate}
+          />
+        ) : null}
+        {review.allocation === undefined ? null : (
+          <Button
+            label="Reset allocation"
+            variant="ghost"
+            isDisabled={pending}
+            onClick={() => {
+              review.allocate();
+            }}
+          />
+        )}
+      </div>
+    );
+  }
   function renderConfirmation(): ReactElement {
     return (
       <>
-        <div>
-          {canWrite ? (
-            <p>
-              Check the photos, then confirm adding {capture.quantity}{" "}
-              {capture.quantity === 1 ? "bottle" : "bottles"} to inventory.
-            </p>
-          ) : null}
-          <strong>{destination}</strong>
-        </div>
+        {renderAllocation()}
         {draft.bottle["volumeMl"]?.trim() === "" && !volumeRequired ? (
           <p>No size recorded. These bottles will use 750 mL by default.</p>
         ) : null}
@@ -264,7 +331,7 @@ export function CaptureReview({
         ) : needsSavedCandidate ? (
           <p>Save these details before adding this capture to inventory.</p>
         ) : null}
-        {dirty ? (
+        {dirty || (canLoadNewerCorrections && review.allocation !== undefined) ? (
           <div>
             <p role="status">Unsaved corrections.</p>
             <p className="field-hint">Saving corrections does not add bottles.</p>

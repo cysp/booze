@@ -5,17 +5,19 @@ import {
   purgeInaccessibleBottleDrafts,
 } from "./bottle-draft.ts";
 import type { BottleAddAction } from "./bottle-payload.ts";
+import { useDelivery } from "./Delivery.tsx";
 import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
 import { wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
 import { clearCapturePhotos, markCapturePending } from "./capture-recovery.ts";
-import { contentDigest } from "../shared/addition-operation.ts";
+import { canonicalAdditionInput, contentDigest } from "../shared/addition-operation.ts";
 import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -90,7 +92,7 @@ export type CaptureController = {
   readonly saveCaptureReview: CaptureReviewSaveAction;
   readonly isSaving: boolean;
   readonly retryCapture: (captureId: string) => Promise<boolean>;
-  readonly setCaptureForm: Dispatch<SetStateAction<CaptureFormState>>;
+  readonly setCaptureForm: (form: CaptureFormState) => void;
   readonly submitCapture: (
     form: CaptureFormState,
     files: readonly File[],
@@ -112,7 +114,31 @@ export type SiteController = {
   readonly updateField: (field: keyof SiteFormState, value: string) => void;
 };
 
+function destinationForEntry(
+  sites: readonly SiteItem[],
+  locations: readonly LocationItem[] | undefined,
+  destination?: Pick<CaptureFormState, "siteId" | "storageLocationId">,
+) {
+  const site =
+    sites.find(
+      (candidate) => candidate.id === destination?.siteId && candidate.role !== "viewer",
+    ) ?? sites.find((candidate) => candidate.role !== "viewer");
+  const location = locations?.find(
+    (candidate) =>
+      candidate.siteId === site?.id &&
+      candidate.siteId === destination?.siteId &&
+      candidate.id === destination.storageLocationId,
+  );
+  return {
+    siteId: site?.id ?? "",
+    site: site?.name ?? "",
+    storageLocationId: location?.id ?? "",
+    location: location?.path ?? "",
+  };
+}
+
 export function useBottleController({
+  locations,
   additionScope = "development",
   beginOperation,
   getAuthHeaders,
@@ -120,10 +146,13 @@ export function useBottleController({
   sitesLoaded,
   refreshSites,
 }: SharedControllerContext & {
+  readonly locations?: readonly LocationItem[];
   readonly writableSites: readonly SiteItem[];
   readonly sitesLoaded?: boolean;
   readonly refreshSites?: () => Promise<void>;
 }): BottleController {
+  const delivery = useDelivery();
+  const [openedForm, setOpenedForm] = useState<FormState>();
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
   const [dialog, setDialog] = useState<BottleDialog>({ kind: "closed" });
   const addition = useAdditionOperation("bottles", additionScope);
@@ -198,6 +227,7 @@ export function useBottleController({
       const { bottleCreatePayload } = await import("./bottle-payload.ts");
       const payload = {
         ...bottleCreatePayload(submission),
+        ...(submission.allocation === undefined ? {} : { allocation: submission.allocation }),
         siteId: form.siteId,
         quantity: quantity.value,
       };
@@ -228,13 +258,20 @@ export function useBottleController({
         setStatus(message);
         return { message, ok: false, retryOperationId: invalid ? undefined : operationId };
       }
-      setAddFormDefaults({
-        ...initialFormState,
-        siteId: form.siteId,
-        site: form.site,
-        storageLocationId: form.storageLocationId,
-        location: form.location,
-      });
+      const { allocation } = submission;
+      if (allocation?.deliveryId === undefined)
+        setAddFormDefaults({
+          ...initialFormState,
+          siteId: form.siteId,
+          site: form.site,
+          storageLocationId: form.storageLocationId,
+          location: form.location,
+        });
+      else
+        delivery.remember(allocation.deliveryId, form, {
+          acquiredAt: allocation.acquiredAt ?? "",
+          supplier: allocation.supplier ?? "",
+        });
       addition.clear(form.siteId, () => {
         clearBottleDraft(additionScope, form.siteId);
       });
@@ -394,15 +431,24 @@ export function useBottleController({
   }
 
   function openAddBottle(location?: LocationItem): void {
-    if (location !== undefined)
-      setAddFormDefaults((current) => ({
-        ...current,
-        siteId: location.siteId,
-        site: location.siteName,
-        storageLocationId: location.id,
-        location: location.path,
-        position: "",
-      }));
+    const defaults =
+      delivery.deliveryId === undefined
+        ? addFormDefaults
+        : {
+            ...initialFormState,
+            ...destinationForEntry(writableSites, locations, delivery.destination),
+          };
+    const form =
+      location === undefined
+        ? defaults
+        : {
+            ...initialFormState,
+            siteId: location.siteId,
+            site: location.siteName,
+            storageLocationId: location.id,
+            location: location.path,
+          };
+    setOpenedForm(form);
     showDialog({ kind: "add" });
   }
 
@@ -413,7 +459,7 @@ export function useBottleController({
       scope: additionScope,
       form:
         repeat === undefined
-          ? addFormDefaults
+          ? (openedForm ?? addFormDefaults)
           : {
               ...initialFormState,
               siteId: repeat.siteId,
@@ -440,7 +486,80 @@ export function useBottleController({
   };
 }
 
+// Keep an edited or recovered photo draft independent of changing defaults.
+function useCaptureForm(
+  writableSites: readonly SiteItem[],
+  locations: readonly LocationItem[] | undefined,
+  delivery: ReturnType<typeof useDelivery>,
+) {
+  const [draft, setDraft] = useState<CaptureFormState>();
+  const [standalone, setStandalone] = useState<CaptureFormState>();
+  const { deliveryId, supplier, acquiredAt, destination } = delivery;
+  const defaults = useMemo(
+    () => ({
+      ...initialCaptureFormState,
+      ...destinationForEntry(
+        writableSites,
+        locations,
+        deliveryId === undefined ? standalone : destination,
+      ),
+      ...(deliveryId === undefined
+        ? {}
+        : {
+            delivery: {
+              deliveryId,
+              supplier: supplier.trim() || undefined,
+              acquiredAt: acquiredAt || undefined,
+            },
+          }),
+    }),
+    [writableSites, locations, deliveryId, destination, standalone, supplier, acquiredAt],
+  );
+  useLayoutEffect(() => {
+    setDraft((current) =>
+      writableSites.some((site) => site.id === current?.siteId) ? current : undefined,
+    );
+  }, [writableSites]);
+  return {
+    captureForm: draft ?? defaults,
+    setCaptureForm: setDraft,
+    submitted: (form: CaptureFormState) => {
+      if (form.delivery === undefined) setStandalone(form);
+      else delivery.remember(form.delivery.deliveryId, form);
+      setDraft((current) => (current === form ? undefined : current));
+    },
+  };
+}
+
+function captureBody(
+  operationId: string,
+  form: CaptureFormState,
+  files: readonly File[],
+  quantity: number,
+): FormData {
+  const context = form.delivery;
+  const formData = new FormData();
+  formData.append("operationId", operationId);
+  formData.append("siteId", form.siteId);
+  if (form.storageLocationId !== "") {
+    formData.append("storageLocationId", form.storageLocationId);
+  }
+  formData.append("positionHint", form.position);
+  formData.append("quantity", String(quantity));
+  if (context) {
+    formData.append("deliveryId", context.deliveryId);
+    if (context.acquiredAt !== undefined) formData.append("acquiredAt", context.acquiredAt);
+    if (context.supplier !== undefined) formData.append("supplier", context.supplier);
+  }
+  for (const file of files) {
+    formData.append("images", file);
+  }
+
+  return formData;
+}
+
 export function useCaptureController({
+  locations,
   additionScope = "development",
   beginOperation,
   getAuthHeaders,
@@ -448,22 +567,19 @@ export function useCaptureController({
   refreshSites,
   trackPendingCapture,
 }: SharedControllerContext & {
+  readonly locations?: readonly LocationItem[];
   readonly writableSites: readonly SiteItem[];
   readonly refreshSites: () => Promise<void>;
   readonly trackPendingCapture?: (captureId: string) => void;
 }): CaptureController {
-  const [captureForm, setCaptureForm] = useState<CaptureFormState>(initialCaptureFormState);
+  const delivery = useDelivery();
+  const { captureForm, setCaptureForm, submitted } = useCaptureForm(
+    writableSites,
+    locations,
+    delivery,
+  );
   const addition = useAdditionOperation("capture", additionScope);
   const [isSaving, setIsSaving] = useState(false);
-  useLayoutEffect(() => {
-    setCaptureForm((current) => {
-      if (writableSites.some((site) => site.id === current.siteId)) return current;
-      const site = writableSites[0];
-      return site === undefined
-        ? initialCaptureFormState
-        : { ...initialCaptureFormState, siteId: site.id, site: site.name };
-    });
-  }, [writableSites]);
 
   function checkCaptureAccess(response: Response) {
     if (response.status === 403 || response.status === 404) void refreshSites();
@@ -487,6 +603,7 @@ export function useCaptureController({
     }
     setIsSaving(true);
     setStatus("Submitting capture...");
+
     let retryOperationId = expectedOperationId;
     try {
       const operationId = await addition.operationId(
@@ -496,6 +613,7 @@ export function useCaptureController({
           storageLocationId: form.storageLocationId || null,
           positionHint: form.position,
           quantity: quantity.value,
+          ...form.delivery,
           images: await Promise.all(
             files.map(async (file) => ({
               name: file.name,
@@ -510,18 +628,9 @@ export function useCaptureController({
         },
         expectedOperationId,
       );
-      markCapturePending(additionScope, files, operationId);
-      const formData = new FormData();
-      formData.append("operationId", operationId);
-      formData.append("siteId", form.siteId);
-      if (form.storageLocationId !== "") {
-        formData.append("storageLocationId", form.storageLocationId);
-      }
-      formData.append("positionHint", form.position);
-      formData.append("quantity", String(quantity.value));
-      for (const file of files) {
-        formData.append("images", file);
-      }
+
+      markCapturePending(additionScope, files, operationId, form);
+      const formData = captureBody(operationId, form, files, quantity.value);
       retryOperationId = operationId;
       const response = await fetch("/api/additions/bottle-captures", {
         method: "POST",
@@ -570,9 +679,7 @@ export function useCaptureController({
       addition.clear(form.siteId, () => {
         clearCapturePhotos(additionScope, files);
       });
-      setCaptureForm((current) =>
-        current === form ? { ...current, quantity: "1", position: "" } : current,
-      );
+      submitted(form);
       const message = captureSubmitErrorMessage(responsePayload);
       if (message !== null) {
         const statusMessage = `Capture saved: ${message}`;
@@ -628,6 +735,7 @@ export function useCaptureController({
   ): Promise<CaptureImportResult> {
     const { setStatus, completeMutation } = beginOperation();
     setStatus("Adding bottles from capture...");
+    let differentAllocation = false;
     try {
       const response = await writeCatalogueJson(
         "/api/bottle-captures/import",
@@ -647,14 +755,25 @@ export function useCaptureController({
         setStatus(`Import failed: ${message}`);
         return { ok: false, message };
       }
+      // A concurrent reviewer can confirm the capture first. A successful
+      // replay returns their original receipt even when our split differs.
+      const result: unknown = await response.json();
+      const receipt = objectProperty(objectProperty(result, "data"), "allocation");
+      differentAllocation =
+        canonicalAdditionInput(receipt) !== canonicalAdditionInput(options?.allocation);
     } catch {
       const message =
         "The import result could not be confirmed. Check your connection and refresh capture status before trying again.";
       setStatus(message);
       return { ok: false, message };
     }
-    await completeMutation({ refresh: "catalogue", successMessage: "Bottles added from capture." });
-    return { ok: true };
+    await completeMutation({
+      refresh: "catalogue",
+      successMessage: differentAllocation
+        ? "This capture was already imported with different bottle details. Check the saved bottles in inventory."
+        : "Bottles added from capture.",
+    });
+    return differentAllocation ? { ok: true, differentAllocation: true } : { ok: true };
   }
 
   async function saveCaptureReview(

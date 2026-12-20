@@ -120,6 +120,8 @@ export function bottleTextSearch(query: string | undefined): SQL | undefined {
       bottles.barcode,
       bottles.lotCode,
       bottles.notes,
+      bottles.supplier,
+      bottles.reservedFor,
     ].map((field) => contains(field, query)),
   );
 }

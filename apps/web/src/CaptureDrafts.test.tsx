@@ -307,3 +307,46 @@ it("releases a resumed retry identity only on definitive rejection", async () =>
   expect(retry.result.current.photos.expectedOperationId).toBeUndefined();
   expect(retry.result.current.photos.retryUnchanged).toBe(false);
 });
+
+it("restores a photo allocation without requiring a correction save, then clears it on confirmed import", async () => {
+  const tab = openTab();
+  const allocation = {
+    acquiredAt: "2026-01-02",
+    supplier: "Estate",
+    deliveryId: crypto.randomUUID(),
+    needsPutAway: false,
+    reserved: false,
+    reservedFor: "",
+    quantity: "4",
+    storageLocationId: "location-left",
+    position: "Row two",
+    extra: [
+      {
+        quantity: "1",
+        volumeMl: "",
+        storageLocationId: "",
+        position: "",
+        barcode: "",
+        lotCode: "",
+        bottleNumber: "",
+        reserved: false,
+        reservedFor: "",
+        needsPutAway: true,
+        notes: "Gift",
+      },
+    ],
+  };
+  act(() => {
+    tab.result.current.review.allocate(allocation);
+  });
+  tab.unmount();
+  const reopened = openTab();
+  const { review } = await reopened.restored();
+  expect(review).toMatchObject({ allocation, dirty: false, pending: false, revision: 1 });
+  act(() => {
+    review.begin().imported();
+  });
+  expect(reopened.result.current.review.allocation).toBeUndefined();
+  reopened.unmount();
+  expect((await openTab().restored()).review.allocation).toBeUndefined();
+});

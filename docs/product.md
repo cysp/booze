@@ -99,6 +99,8 @@ The app must:
 
 ## Bottle Management
 
+[Receiving and using stock](stock.md) defines delivery defaults, splits, quantity selection, reservations, put-away, removals, discrepancy reports and Undo.
+
 The app must support:
 
 1. entering one or more bottles;
@@ -115,7 +117,7 @@ The drinking window is edited as one fact: both endpoints are submitted together
 
 Opening a bottle shows its stored details without creating an edit draft. Explicit actions own separate drafts: move, edit individual bottle facts, correct shared wine facts, and reassign this bottle. Status changes and deletion never edit shared wine facts. Owners and editors can use these actions; viewers can read the same details. Shared corrections preview the changed facts and the number of linked bottles, including consumed bottles. The expected wine ID and count must still match at commit. Removing a measured grape or carrying its measurements into a new wine is disclosed before saving.
 
-Browser bottle edits and deletes include `expected` values from the opened record. The transaction compares the affected facts and their dependencies, including paired values such as location and position. A concurrent edit to an unrelated fact can still succeed. A conflict returns 409 without writing stock or audit changes. An edit draft stays open for comparison with a fresh authorised read. Discarding it is explicit. This compares values, so an intervening change restored to its original value is indistinguishable. Calls that omit expectations retain their existing behavior, including last-commit replacement of individual facts.
+Browser bottle edits and deletes include `expected` values from the opened record. The transaction compares the affected facts and their dependencies, including paired values such as location and position. A concurrent edit to an unrelated fact can still succeed. A conflict returns 409 without writing stock or audit changes. An edit draft stays open for comparison with a fresh authorised read. Discarding it is explicit. Individual fact comparisons alone cannot detect a change restored to its original value. Browser moves, status changes and deletion also check the stock revision. Calls that omit expectations retain last-commit replacement of individual facts, subject to status and reservation guards.
 
 Changing a bottle's wine identity can reuse an existing wine vintage or create a new one. Reusing an existing vintage preserves its grape blend. A new vintage can inherit the original wine's constituent measurements; the original vintage's reviews and awards remain attached to it unless explicitly edited.
 
@@ -137,7 +139,7 @@ Inventory, wine choices, and captures use server pages with a default limit of 5
 
 The browser requests the active area's pages and loads more only on demand. On phones, the inventory heading shows the current stock view. Wines and By location stay visible when filters are closed. The drink queue has its own urgency order. Active filters can be removed individually. Storage groups count the physical bottles shown so far.
 
-`GET /api/wine-inventory` pages distinct wine vintages with matching stock by producer, title and stored identity, or by urgency in the drink queue. Each page reports matching wine and bottle totals. Each wine reports its complete matching count and up to eight location and size combinations, largest counts first. Additional bottles remain available in the separately paged chooser via `GET /api/bottles` with the same filters and `wineVintageId`. A single match opens directly. Add more uses the selected wine, size and location, with explicit choice for mixed stock. Position notes and individual bottle identifiers stay with the originals.
+`GET /api/wine-inventory` pages distinct wine vintages with matching stock by producer, title and stored identity, or by urgency in the drink queue. Each page reports matching wine and bottle totals. Each wine reports its complete matching count and up to eight location and size combinations, largest counts first. To page these groups, supply the selected `wineVintageId` and a `stockOffset`. Additional bottles remain available in the separately paged chooser via `GET /api/bottles` with the same filters and `wineVintageId`. A single match opens directly. Add more uses the selected wine, size and location, with explicit choice for mixed stock. Position notes and individual bottle identifiers stay with the originals.
 
 Counts and summaries reflect the same database read within a page. Later pages reflect live stock. Another person's edits can change sort order or membership between reads. The browser requests a refresh on changed totals, repeated identities or an incomplete final page. A change that leaves counts and ordering consistent can remain unseen until refresh. Wine inventory cursors also bind the UTC year. The two inventory endpoints accept equivalent JSON queries at their `/query` paths for long IDs and tokens.
 
@@ -185,7 +187,7 @@ The app must calculate:
 4. `drink-soon` when within two years of `drink_to_year`;
 5. `drink-now` otherwise, when inside or past the start of the window.
 
-The drink queue count in the cellar summary opens the full inventory of accessible, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue. The browser shows past-window wines first, then drink-soon and drink-now. Each group sorts by earliest end year, open-ended last, then wine ID. Missing windows have a separate review path. The MCP tool `cellar.list_drink_queue` preserves storage order by default. Pass `order: "urgency"` for the same priority order with bottle ID breaking ties within each wine.
+The drink queue count in the cellar summary opens the full inventory of accessible, unreserved, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue. The browser shows past-window wines first, then drink-soon and drink-now. Each group sorts by earliest end year, open-ended last, then wine ID. Missing windows have a separate review path. The MCP tool `cellar.list_drink_queue` preserves storage order by default. Pass `order: "urgency"` for the same priority order with bottle ID breaking ties within each wine.
 
 ## Image and Enrichment Requirements
 

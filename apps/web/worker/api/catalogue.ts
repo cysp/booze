@@ -1,15 +1,17 @@
 import {
   bottles,
   bottleLocations,
+  storageLocations,
   grapeVarieties,
   wineConstituents,
   wineries,
   wineVintages,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 
+import { allocationProblem, type Allocation } from "../../shared/allocation.ts";
 import { generatedId, optionalInteger, optionalText } from "./ids.ts";
 import {
   formatWineDisplayName,
@@ -278,6 +280,7 @@ function prepareVintageRow({
 }
 
 export type BottleCreationInput = {
+  readonly allocation?: Allocation | undefined;
   readonly bottleIds?: readonly string[] | undefined;
   readonly database: BoozeDatabase;
   readonly siteId: string;
@@ -290,66 +293,105 @@ export type BottleCreationInput = {
 
 type CatalogueStatement = Parameters<BoozeDatabase["batch"]>[0][number];
 
-export function createBottleStatements({
-  bottleIds,
-  database,
-  siteId,
-  wineVintageId,
-  storageLocationId,
-  positionHint,
-  bottle,
-  quantity,
-}: BottleCreationInput): {
+function insertBottle(
+  { database, siteId, wineVintageId, bottle, allocation }: BottleCreationInput,
+  id: string,
+  index: number,
+  split: Allocation["splits"][number] | undefined,
+) {
+  const facts =
+    index === 0
+      ? bottle
+      : {
+          volumeMl: bottle.volumeMl,
+          lotCode: bottle.lotCode,
+          barcode: bottle.barcode,
+          ...split?.bottle,
+        };
+  return database.insert(bottles).values({
+    id,
+    siteId,
+    wineVintageId,
+    bottleNumber: optionalText(facts.bottleNumber),
+    volumeMl: facts.volumeMl ?? 750,
+    barcode: optionalText(facts.barcode),
+    lotCode: optionalText(facts.lotCode),
+    status: "in_stock",
+    notes: optionalText(facts.notes),
+    acquiredAt: allocation?.acquiredAt ?? null,
+    supplier: allocation?.supplier ?? null,
+    deliveryId: allocation?.deliveryId ?? null,
+    reservedFor: split?.reservedFor ?? null,
+    needsPutAway: split?.needsPutAway ?? false,
+  });
+}
+
+export function createBottleStatements(input: BottleCreationInput): {
   readonly bottleIds: readonly string[];
   readonly statements: [CatalogueStatement, ...CatalogueStatement[]];
+  readonly locationsGuard: SQL | undefined;
 } {
+  const {
+    bottleIds,
+    database,
+    siteId,
+    storageLocationId,
+    positionHint,
+    bottle,
+    quantity,
+    allocation,
+  } = input;
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 24) {
     throw new Error("Bottle quantity must be between 1 and 24");
   }
   if (bottleIds !== undefined && bottleIds.length !== quantity) {
     throw new Error("Bottle IDs must match quantity");
   }
+  if (allocation !== undefined) {
+    const problem = allocationProblem(allocation, quantity, bottle);
+    if (problem !== undefined) throw new HTTPException(400, { message: problem });
+  }
+  // Keep the historical single-destination payload and its receipt semantics.
+  // The main number and notes describe only bottle one.
+  const rows = allocation?.splits.flatMap((split) =>
+    Array.from({ length: split.quantity }, () => split),
+  );
   const ids = Array.from(
     { length: quantity },
     (_, index) => bottleIds?.[index] ?? crypto.randomUUID(),
   );
   const statements: CatalogueStatement[] = [];
-  for (const id of ids) {
+  const destinations = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    const split = rows?.[index];
+    const insert = insertBottle(input, id, index, split);
     statements.push(
-      database
-        .insert(bottles)
-        .values({
-          id,
-          siteId,
-          wineVintageId,
-          bottleNumber: optionalText(bottle.bottleNumber),
-          volumeMl: bottle.volumeMl ?? 750,
-          barcode: optionalText(bottle.barcode),
-          lotCode: optionalText(bottle.lotCode),
-          status: "in_stock",
-          notes: optionalText(bottle.notes),
-        })
-        .onConflictDoNothing({ target: bottles.id }),
+      split === undefined ? insert.onConflictDoNothing({ target: bottles.id }) : insert,
     );
-    if (storageLocationId !== null) {
+    const locationId = split === undefined ? storageLocationId : split.storageLocationId;
+    if (locationId !== null) {
+      if (split !== undefined) destinations.add(locationId);
       statements.push(
         database
           .insert(bottleLocations)
           .values({
             bottleId: id,
             siteId,
-            storageLocationId,
-            positionHint,
+            storageLocationId: locationId,
+            positionHint: split === undefined ? positionHint : optionalText(split.positionHint),
           })
           .onConflictDoNothing({ target: bottleLocations.bottleId }),
       );
     }
   }
   const [first, ...rest] = statements;
-  if (first === undefined) {
-    throw new Error("Bottle creation requires a statement");
-  }
-  return { bottleIds: ids, statements: [first, ...rest] };
+  if (first === undefined) throw new Error("Bottle creation requires a statement");
+  const locationsGuard =
+    destinations.size === 0
+      ? undefined
+      : sql`(select count(*) from ${storageLocations} where ${storageLocations.siteId} = ${siteId}
+      and ${inArray(storageLocations.id, [...destinations])}) = ${destinations.size}`;
+  return { bottleIds: ids, statements: [first, ...rest], locationsGuard };
 }
 
 function nullableEq(column: typeof wineries.region, value: string | null) {

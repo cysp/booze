@@ -284,7 +284,8 @@ function verifyWineUpgrade(base: MigrationFiles, candidate: MigrationFiles) {
       SELECT id, name FROM sites ORDER BY id;
       SELECT site_id, user_id, role FROM site_memberships ORDER BY site_id, user_id;
       SELECT id, site_id, winery_id, base_name, display_name, vintage_year, notes FROM wine_vintages ORDER BY id;
-      SELECT * FROM bottles ORDER BY id;
+      SELECT id, site_id, wine_vintage_id, bottle_number, volume_ml, barcode, lot_code, status,
+        acquired_at, purchase_price, purchase_currency, notes, created_at, updated_at FROM bottles ORDER BY id;
       SELECT * FROM wine_constituents ORDER BY wine_vintage_id;
       SELECT * FROM label_extractions ORDER BY id;
       SELECT * FROM image_assets ORDER BY id;
@@ -295,6 +296,14 @@ function verifyWineUpgrade(base: MigrationFiles, candidate: MigrationFiles) {
         FROM bottle_captures ORDER BY id;
       ${identityAlreadyApplied ? "SELECT id, review_candidate_json, review_revision FROM bottle_captures ORDER BY id;" : ""}`,
     afterUpgradeChecks: [
+      {
+        sql: "SELECT id FROM bottles WHERE supplier IS NOT NULL OR delivery_id IS NOT NULL OR reserved_for IS NOT NULL OR needs_put_away IS NOT 0 OR stock_revision IS NOT 0",
+        expected: [[]],
+      },
+      {
+        sql: "SELECT id FROM bottle_captures WHERE supplier IS NOT NULL OR delivery_id IS NOT NULL OR acquired_at IS NOT NULL",
+        expected: [[]],
+      },
       {
         sql: "SELECT id, vintage_status, vintage_label FROM wine_vintages ORDER BY id",
         expected: [

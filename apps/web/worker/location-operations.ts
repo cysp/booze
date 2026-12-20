@@ -1,4 +1,4 @@
-import { bottleCaptures, bottleLocations, storageLocations } from "@chikachow/booze-db";
+import { bottles, bottleCaptures, bottleLocations, storageLocations } from "@chikachow/booze-db";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -232,6 +232,16 @@ export async function deleteStorageLocation({
   const mayWrite = sql`exists (select 1 from mcp_tool_audit_events where id = ${audit.id})`;
   const results = await commitOperation(context, siteId, [
     audit.begin,
+    database
+      .update(bottles)
+      .set({ stockRevision: sql`${bottles.stockRevision}+1` })
+      .where(
+        and(
+          mayWrite,
+          eq(bottles.siteId, siteId),
+          sql`${bottles.id} in (select bottle_id from bottle_locations where storage_location_id=${storageLocationId})`,
+        ),
+      ),
     database
       .delete(bottleLocations)
       .where(and(eq(bottleLocations.storageLocationId, storageLocationId), mayWrite)),

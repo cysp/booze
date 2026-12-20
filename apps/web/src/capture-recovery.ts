@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CaptureSummary } from "../shared/capture-read-resources.ts";
+import { reviewAllocationSchema, type ReviewAllocation } from "./allocation-draft.ts";
 import type { ReviewDraft } from "./CaptureReview.tsx";
 import type { CaptureFormState } from "./inventory-model.ts";
 import { storedAdditionId } from "./useAdditionOperation.ts";
@@ -7,6 +8,7 @@ import { deletePhotos, loadPhotos, savePhotos } from "./capture-photo-store.ts";
 
 export type ReviewEdit = {
   readonly summary: CaptureSummary;
+  readonly allocation?: ReviewAllocation | undefined;
   readonly draft: ReviewDraft;
   readonly savedDraft: ReviewDraft;
   readonly revision: number;
@@ -25,6 +27,13 @@ const selection = z.object({
     location: text,
     position: text,
     quantity: text,
+    delivery: z
+      .object({
+        deliveryId: z.uuid(),
+        acquiredAt: z.iso.date().optional(),
+        supplier: text.optional(),
+      })
+      .optional(),
   }),
 });
 function photoKey(scope: string): string {
@@ -55,7 +64,9 @@ function write(key: string, value: unknown): boolean {
 }
 
 export function persistReviews(scope: string, reviews: ReadonlyMap<string, ReviewEdit>): boolean {
-  const edits = [...reviews.values()].filter((edit) => edit.draft !== edit.savedDraft);
+  const edits = [...reviews.values()].filter(
+    (edit) => edit.draft !== edit.savedDraft || edit.allocation !== undefined,
+  );
   return write(reviewKey(scope), edits.length > 0 ? edits : null) || edits.length === 0;
 }
 
@@ -97,6 +108,7 @@ export async function recoverReviews(
   });
   const schema = z.object({
     summary: captureSummarySchema,
+    allocation: reviewAllocationSchema.optional(),
     draft,
     savedDraft: draft,
     revision: z.number().int().nonnegative(),
@@ -104,7 +116,14 @@ export async function recoverReviews(
   for (const item of stored) {
     const parsed = schema.safeParse(item);
     if (parsed.success && writable.has(parsed.data.summary.siteId))
-      edits.set(parsed.data.summary.id, { ...parsed.data, pending: false });
+      edits.set(parsed.data.summary.id, {
+        ...parsed.data,
+        draft:
+          JSON.stringify(parsed.data.draft) === JSON.stringify(parsed.data.savedDraft)
+            ? parsed.data.savedDraft
+            : parsed.data.draft,
+        pending: false,
+      });
   }
   return edits;
 }
@@ -132,10 +151,12 @@ export function markCapturePending(
   scope: string,
   files: readonly File[],
   operationId: string,
+  form?: CaptureFormState,
 ): void {
   const saved = readSelection(scope);
   if (!saved || saved.id !== handles.get(files)) return;
-  if (!write(photoKey(scope), { ...saved, operationId })) clearCapturePhotos(scope, files);
+  if (!write(photoKey(scope), { ...saved, form: form ?? saved.form, operationId }))
+    clearCapturePhotos(scope, files);
 }
 
 export async function persistPhotos(

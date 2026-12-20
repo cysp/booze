@@ -397,10 +397,11 @@ export function createBoozeMcpServer({
       inputSchema: setBottleLocationInputSchema,
       outputSchema: setBottleLocationOutputSchema.shape,
     },
-    async ({ bottleId, storageLocationId, position }) =>
+    async ({ bottleId, storageLocationId, position, expectedStockRevision }) =>
       toolJson(
         setBottleLocationOutputSchema.parse(
           await moveBottle({ database, userId, source: "mcp" }, bottleId, {
+            expectedStockRevision,
             storageLocationId:
               storageLocationId === null
                 ? null
@@ -421,14 +422,14 @@ export function createBoozeMcpServer({
       annotations: writeClosedWorldToolAnnotations,
       title: "Mark bottle consumed",
       description:
-        "Mark one authorised bottle as consumed, retaining its location history. Return the committed before and after facts.",
+        "Mark the selected bottle consumed. Check the exact bottle and pass its stockRevision. Never substitute another bottle. Confirm reserved or individually marked stock explicitly.",
       inputSchema: markBottleConsumedInputSchema,
       outputSchema: markBottleConsumedOutputSchema.shape,
     },
-    async ({ bottleId }) =>
+    async ({ bottleId, expectedStockRevision }) =>
       toolJson(
         markBottleConsumedOutputSchema.parse(
-          await consumeBottle({ database, userId, source: "mcp" }, bottleId),
+          await consumeBottle({ database, userId, source: "mcp" }, bottleId, expectedStockRevision),
         ),
       ),
   );
@@ -439,13 +440,13 @@ export function createBoozeMcpServer({
       title: "Restore a consumed bottle",
       description:
         "Return a consumed bottle to stock with its retained location. An in-stock bottle is unchanged.",
-      inputSchema: getBottleInputSchema,
+      inputSchema: markBottleConsumedInputSchema,
       outputSchema: setBottleLocationOutputSchema.shape,
     },
-    async ({ bottleId }) =>
+    async ({ bottleId, expectedStockRevision }) =>
       toolJson(
         setBottleLocationOutputSchema.parse(
-          await restoreBottle({ database, userId, source: "mcp" }, bottleId),
+          await restoreBottle({ database, userId, source: "mcp" }, bottleId, expectedStockRevision),
         ),
       ),
   );
@@ -456,7 +457,7 @@ export function createBoozeMcpServer({
       annotations: { ...writeClosedWorldToolAnnotations, destructiveHint: false },
       title: "Add bottles to stock",
       description:
-        "Record a manual inventory addition. Provide one existing wineId or new wine details. For a photo capture, save its draft and ask the user to confirm in Captures. Reuse the operationId and identical inputs on retries to receive the original receipt and bottle count.",
+        "Record a manual inventory addition. Bottle number and individual notes belong to the first bottle only. Provide one existing wineId or new wine details. For a photo capture, save its draft and ask the user to confirm in Captures. Reuse the operationId and identical inputs on retries to receive the original receipt and bottle count.",
       inputSchema: createBottleSchema
         .pick({
           siteId: true,

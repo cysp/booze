@@ -27,6 +27,9 @@ import {
   storeBottleDraft,
   type BottleDraft,
 } from "./bottle-draft.ts";
+import { useDelivery } from "./Delivery.tsx";
+import { AllocationFields } from "./AllocationFields.tsx";
+import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
 import { missingBottleLocation } from "./bottle-location.ts";
 import { BlendImpact, BottleChanges } from "./BottleChanges.tsx";
 import { WineMatches } from "./WineMatches.tsx";
@@ -349,6 +352,36 @@ function WineChoice({
   );
 }
 
+function useManualAllocation(
+  values: FormState,
+  recovery: BottleDraft | undefined,
+  action: BottleFormAction,
+) {
+  const delivery = useDelivery();
+  const [originalAllocation] = useState(
+    () => recovery?.allocation ?? initialAllocation(recovery === undefined ? delivery : {}),
+  );
+  const [allocation, setAllocation] = useState(originalAllocation);
+  const legacyOperationId = recovery?.allocation === undefined ? recovery?.operationId : undefined;
+  const group = {
+    ...allocation,
+    quantity: values.quantity,
+    storageLocationId: values.storageLocationId,
+    position: values.position,
+  };
+  const plan = prepareAllocation(group, values.bottleNumber, values.bottleNotes);
+
+  return {
+    allocation,
+    setAllocation,
+    group,
+    plan,
+    allocationChanged: allocation !== originalAllocation,
+    invalidSplit: action.kind === "add" && plan.total > 0 && plan.problem !== undefined,
+    legacyOperationId,
+  };
+}
+
 function BottleForm({
   action,
   recovery,
@@ -384,7 +417,15 @@ function BottleForm({
     formState: { isDirty },
   } = useForm<FormState>({ defaultValues: defaults });
   const values = watch();
-
+  const {
+    allocation,
+    setAllocation,
+    group,
+    plan,
+    invalidSplit,
+    allocationChanged,
+    legacyOperationId,
+  } = useManualAllocation(values, recovery, draftAction);
   const reviewsChanged = JSON.stringify(criticReviews) !== JSON.stringify(originalReviews);
   const awardsChanged = JSON.stringify(awards) !== JSON.stringify(originalAwards);
 
@@ -398,17 +439,26 @@ function BottleForm({
     persistCurrent,
   } = useBottleDraft({
     action: draftAction,
-    draft: { form: values, wine, criticReviews, awards },
+    draft: { form: values, wine, criticReviews, awards, allocation },
     sites,
     recovery,
-    dirty: isDirty || wine !== undefined || reviewsChanged || awardsChanged,
+    dirty: [isDirty, allocationChanged, wine !== undefined, reviewsChanged, awardsChanged].some(
+      Boolean,
+    ),
     isBusy,
     onDismiss,
   });
   const fields = fieldsForAction(draftAction, values, locations, wine, retryUnchanged, defaults);
   const controlsDisabled = isBusy || isDiscardOpen;
-  const saveDisabled =
-    controlsDisabled || failure?.conflict !== undefined || fields.missingLocation;
+  const fieldsDisabled = controlsDisabled || retryUnchanged;
+  const legacyRetry = retryUnchanged && retryOperationId === legacyOperationId;
+
+  const saveDisabled = [
+    controlsDisabled,
+    failure?.conflict !== undefined,
+    fields.missingLocation,
+    invalidSplit,
+  ].some(Boolean);
   const { wineEditable, wineFacts, unidentified, originalForm } = fields;
   function revealErrors(): void {
     if (advancedRef.current !== null) advancedRef.current.open = true;
@@ -438,9 +488,16 @@ function BottleForm({
     };
     persistCurrent(current);
     const submission = bottleFormSubmission(draftAction, current, evidence, wine);
+
     const result = await onSubmit(
-      submission.kind === "add" && retryOperationId !== undefined
-        ? { ...submission, expectedOperationId: retryOperationId }
+      submission.kind === "add"
+        ? {
+            ...submission,
+            ...(legacyRetry || plan.allocation === undefined
+              ? {}
+              : { allocation: plan.allocation }),
+            ...(retryOperationId === undefined ? {} : { expectedOperationId: retryOperationId }),
+          }
         : submission,
     );
     if (!result.ok) {
@@ -505,10 +562,7 @@ function BottleForm({
           {storageFailed ? (
             <p role="status">This draft is only available until the page reloads.</p>
           ) : null}
-          <fieldset
-            className="form-stack bottle-form-fields"
-            disabled={controlsDisabled || retryUnchanged}
-          >
+          <fieldset className="form-stack bottle-form-fields" disabled={fieldsDisabled}>
             <ActionExplanation action={draftAction} />
             {fields.storage ? (
               <BottleStorageFields
@@ -519,6 +573,15 @@ function BottleForm({
                 sites={sites}
                 adding={draftAction.kind === "add"}
                 onSiteChange={() => {
+                  setAllocation((current) => ({
+                    ...current,
+                    extra: current.extra.map((split) => ({
+                      ...split,
+                      storageLocationId: "",
+                      position: "",
+                    })),
+                  }));
+                  setValue("position", "", { shouldDirty: true });
                   setWine(undefined);
                 }}
               />
@@ -595,6 +658,16 @@ function BottleForm({
                 control={control}
                 originalForm={originalForm}
                 adding={draftAction.kind === "add"}
+              />
+            ) : null}
+            {draftAction.kind === "add" && !legacyRetry ? (
+              <AllocationFields
+                draft={group}
+                plan={plan}
+                locations={locations}
+                siteId={values.siteId}
+                disabled={fieldsDisabled}
+                onChange={setAllocation}
               />
             ) : null}
           </fieldset>

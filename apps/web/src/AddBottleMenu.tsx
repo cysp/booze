@@ -1,5 +1,6 @@
 import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import type { ReactElement } from "react";
+import { useDelivery } from "./Delivery.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 
 export function AddBottleMenu({
@@ -9,6 +10,7 @@ export function AddBottleMenu({
   readonly onAddBottle: () => void;
   readonly onPhotograph: () => void;
 }): ReactElement {
+  const delivery = useDelivery();
   return (
     <DropdownMenu
       alignment="end"
@@ -32,6 +34,16 @@ export function AddBottleMenu({
           icon: <CellarIcon name="camera" />,
           onClick: onPhotograph,
         },
+        ...(delivery.deliveryId === undefined
+          ? [
+              {
+                label: "Start a delivery",
+                description: "Keep track of several wines",
+                icon: <CellarIcon name="storage" />,
+                onClick: delivery.start,
+              },
+            ]
+          : []),
       ]}
     />
   );

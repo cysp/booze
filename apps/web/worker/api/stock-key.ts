@@ -1,0 +1,20 @@
+import { bottleLocations, bottles } from "@chikachow/booze-db";
+import { sql, type SQL } from "drizzle-orm";
+import { additionFingerprint } from "../../shared/addition-operation.ts";
+
+// A stock key identifies the membership and versions of one filtered rack/size
+// group. The command still has to authorise its caller and validate the facts.
+export async function stockKey(
+  rows: readonly { readonly id: string; readonly stockRevision: number }[],
+): Promise<string> {
+  return additionFingerprint(
+    rows
+      .map(({ id, stockRevision }) => [id, stockRevision] as const)
+      .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
+export function ordinaryBottle(): SQL {
+  return sql`(${bottles.reservedFor} is null and coalesce(${bottles.notes}, '') = ''
+ and coalesce(${bottles.bottleNumber}, '') = '' and coalesce(${bottleLocations.positionHint}, '') = '')`;
+}

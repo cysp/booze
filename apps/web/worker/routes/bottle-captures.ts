@@ -8,7 +8,13 @@ import {
   isIdentifiedCapture,
   savedReviewResolvesIssue,
 } from "../../shared/capture-review.ts";
-import { candidateValidationIssueSchema } from "../../shared/catalogue-inputs.ts";
+import { allocationSchema, type Allocation } from "../../shared/allocation.ts";
+import {
+  bottleQuantitySchema,
+  candidateValidationIssueSchema,
+} from "../../shared/catalogue-inputs.ts";
+import { deliveryFieldsSchema } from "../../shared/delivery.ts";
+import type { CaptureResource } from "../../shared/capture-resources.ts";
 import { additionOperationIdSchema } from "../../shared/addition-operation.ts";
 import { wineOptionSchema } from "../../shared/wine-options.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
@@ -42,12 +48,46 @@ import { deleteBottleCaptureData, tryDrainR2ObjectDeletionQueue } from "../delet
 import { ensureCaptureWorkflowStarted } from "../capture-start.ts";
 
 const manualImportSchema = z.object({
+  quantity: bottleQuantitySchema.optional(),
+  allocation: allocationSchema.optional(),
   captureId: entityIdSchema.optional(),
   wineVintageId: entityIdSchema.optional(),
   expectedWine: wineOptionSchema.optional(),
   expectedReviewRevision: z.number().int().nonnegative().default(0),
   allowUnidentified: z.boolean().default(false),
 });
+
+// An unfinished photo belongs to its original delivery even after the tab
+// starts another. Older clients have no allocation to carry those facts.
+function captureAllocation(
+  capture: CaptureResource,
+  payload: z.infer<typeof manualImportSchema>,
+): Allocation | undefined {
+  const deliveryId = capture.deliveryId ?? undefined;
+  if (payload.allocation !== undefined) {
+    if (payload.allocation.deliveryId !== undefined && payload.allocation.deliveryId !== deliveryId)
+      throw new HTTPException(400, { message: "The delivery must match the original capture." });
+    return { ...payload.allocation, deliveryId };
+  }
+  if (
+    deliveryId === undefined &&
+    (capture.supplier ?? capture.acquiredAt ?? undefined) === undefined
+  )
+    return undefined;
+  return {
+    deliveryId,
+    acquiredAt: capture.acquiredAt ?? undefined,
+    supplier: capture.supplier ?? undefined,
+    splits: [
+      {
+        quantity: payload.quantity ?? capture.quantity,
+        storageLocationId: capture.storageLocationId,
+        positionHint:
+          capture.storageLocationId === null ? undefined : (capture.positionHint ?? undefined),
+      },
+    ],
+  };
+}
 
 export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
   .on("GET", "/bottle-captures", readCaptures)
@@ -86,6 +126,11 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       bucket: context.env.IMAGE_BUCKET,
       database,
       files,
+      delivery: deliveryFieldsSchema.parse({
+        deliveryId: stringField(formData, "deliveryId"),
+        acquiredAt: stringField(formData, "acquiredAt"),
+        supplier: stringField(formData, "supplier"),
+      }),
       positionHint: optionalText(stringField(formData, "positionHint")),
       quantity: parseCaptureQuantity(stringField(formData, "quantity")),
       siteId,
@@ -277,7 +322,8 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
         database,
         runId,
         workflowInstanceId: capture.workflowInstanceId,
-        quantity: capture.quantity,
+        quantity: payload.quantity ?? capture.quantity,
+        allocation: captureAllocation(capture, payload),
         siteId: capture.siteId,
         wineVintageId: payload.wineVintageId,
         expectedWine: payload.expectedWine,

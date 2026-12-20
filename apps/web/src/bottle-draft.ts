@@ -1,3 +1,4 @@
+import { allocationDraftSchema, type AllocationDraft } from "./allocation-draft.ts";
 import { z } from "zod";
 import { wineOptionSchema } from "../shared/wine-options.ts";
 import type { AwardDraft } from "./bottle-metadata.ts";
@@ -29,6 +30,7 @@ const formSchema = z.custom<FormState>(
 const evidence = { sourceUrl: optionalText, provenance: optionalText, notes: optionalText };
 const draftSchema = z.object({
   form: formSchema,
+  allocation: allocationDraftSchema.optional(),
   wine: wineOptionSchema.optional(),
   criticReviews: z.array(
     z.object({ reviewSourceName: optionalText, ratingText: text, ...evidence }),
@@ -49,6 +51,7 @@ const draftSchema = z.object({
 
 export type BottleDraft = {
   readonly form: FormState;
+  readonly allocation?: AllocationDraft | undefined;
   readonly wine: z.infer<typeof wineOptionSchema> | undefined;
   readonly criticReviews: readonly CriticReviewInput[];
   readonly awards: readonly AwardDraft[];
@@ -102,10 +105,11 @@ function readDraft(scope: string, siteId: string): BottleDraft | undefined {
       JSON.parse(sessionStorage.getItem(draftKey(scope, siteId)) ?? "null"),
     );
     if (!parsed.success) return undefined;
-    const { form, wine, criticReviews, awards, operationId } = parsed.data;
+    const { form, wine, criticReviews, awards, operationId, allocation } = parsed.data;
     if (form.siteId !== siteId || (wine !== undefined && wine.siteId !== siteId)) return undefined;
     return {
       form,
+      allocation,
       wine,
       criticReviews,
       awards,

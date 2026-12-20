@@ -7,6 +7,7 @@ export const catalogueSummarySchema = z
       .object({
         inStockBottleCount: z.number().int().nonnegative(),
         drinkQueueBottleCount: z.number().int().nonnegative(),
+        putAwayCount: z.number().int().nonnegative().optional(),
         captures: captureCountsSchema,
       })
       .readonly(),

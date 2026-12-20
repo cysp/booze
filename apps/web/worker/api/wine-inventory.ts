@@ -10,7 +10,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   stockPreviewLimit,
-  stockPreviewSchema,
+  stockGroupSchema,
   type WineInventoryPage,
 } from "../../shared/inventory-queries.ts";
 import { calculateDrinkStatus } from "../../shared/drink-status.ts";
@@ -21,8 +21,25 @@ import {
   readGrapeVarieties,
   wineSummaryColumns,
 } from "./catalogue-projections.ts";
+import { ordinaryBottle, stockKey } from "./stock-key.ts";
 import { drinkUrgency, inventoryFacets, inventorySelection } from "./inventory.ts";
 import type { WineInventoryQuery } from "./read-query-inputs.ts";
+
+const stockRowsSchema = z.array(
+  stockGroupSchema.extend({
+    members: z.array(z.tuple([z.string(), z.number()])),
+  }),
+);
+
+async function readStock(raw: string) {
+  const rows = stockRowsSchema.parse(JSON.parse(raw));
+  return Promise.all(
+    rows.map(async ({ members, ...row }) => ({
+      ...row,
+      stockKey: await stockKey(members.map(([id, stockRevision]) => ({ id, stockRevision }))),
+    })),
+  );
+}
 
 const toolName = "http.wine-inventory";
 
@@ -107,6 +124,13 @@ export async function queryWineInventory({
       storageLocationName: sql<string | null>`${storageLocations.name}`.as("storage_location_name"),
       volumeMl: bottles.volumeMl,
       bottleCount: sql<number>`count(*)`.as("bottle_count"),
+      members:
+        sql<string>`json_group_array(json_array(${bottles.id}, ${bottles.stockRevision}))`.as(
+          "members",
+        ),
+      ordinary: sql<number>`count(*) filter(where ${ordinaryBottle()})`.as("ordinary"),
+      reserved: sql<number>`count(${bottles.reservedFor})`.as("reserved"),
+      putAway: sql<number>`count(*) filter(where ${bottles.needsPutAway})`.as("put_away"),
       bottleId: sql<string>`min(${bottles.id})`.as("bottle_id"),
       positionHint: sql<string | null>`min(${bottleLocations.positionHint})`.as("position_hint"),
       rank: sql<number>`row_number() over (
@@ -123,6 +147,7 @@ export async function queryWineInventory({
     )
     .as("stock");
   const group = stock.resource;
+  const offset = input.stockOffset ?? 0;
   const count = sql<number>`sum(${group.bottleCount})`;
   const pageQuery = authorisedWineQuery({
     database,
@@ -143,8 +168,12 @@ export async function queryWineInventory({
         'storageLocationId', ${group.storageLocationId},
         'storageLocationName', ${group.storageLocationName},
         'volumeMl', ${group.volumeMl},
-        'bottleCount', ${group.bottleCount}
-      ) order by ${group.rank}) filter (where ${group.rank} <= ${stockPreviewLimit})`.as(
+        'bottleCount', ${group.bottleCount},
+        'ordinaryCount', ${group.ordinary},
+        'reservedCount', ${group.reserved},
+        'putAwayCount', ${group.putAway},
+        'members', json(${group.members})
+      ) order by ${group.rank}) filter (where ${group.rank} > ${offset} and ${group.rank} <= ${offset + stockPreviewLimit})`.as(
         "stock_preview",
       ),
     },
@@ -169,13 +198,15 @@ export async function queryWineInventory({
     cursorForItem: (row) => cursorSchema.parse(JSON.parse(row.keys)),
   });
   return {
-    data: page.items.map(({ keys: _keys, ...row }) => ({
-      ...row,
-      grapeVarieties: readGrapeVarieties(row.grapeVarieties),
-      drinkStatus: calculateDrinkStatus({ ...row, now }),
-      status: input.status,
-      stock: stockPreviewSchema.parse(JSON.parse(row.stock)),
-    })),
+    data: await Promise.all(
+      page.items.map(async ({ keys: _keys, ...row }) => ({
+        ...row,
+        grapeVarieties: readGrapeVarieties(row.grapeVarieties),
+        drinkStatus: calculateDrinkStatus({ ...row, now }),
+        status: input.status,
+        stock: await readStock(row.stock),
+      })),
+    ),
     totalCount: counts[0]?.totalCount ?? 0,
     bottleCount: counts[0]?.bottleCount ?? 0,
     nextPageToken: page.metadata.nextPageToken,

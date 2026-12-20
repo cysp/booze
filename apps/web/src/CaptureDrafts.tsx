@@ -11,6 +11,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { CaptureSummary } from "../shared/capture-read-resources.ts";
+import type { ReviewAllocation } from "./allocation-draft.ts";
 import type { ReviewDraft } from "./CaptureReview.tsx";
 import type { CaptureSubmitResult } from "./CaptureView.tsx";
 import type { CaptureFormState } from "./inventory-model.ts";
@@ -51,7 +52,7 @@ function useDraftState(): CaptureDraftState {
 }
 
 function dirty(edit: ReviewEdit): boolean {
-  return edit.draft !== edit.savedDraft;
+  return edit.draft !== edit.savedDraft || edit.allocation !== undefined;
 }
 
 // One owner per signed-in workspace. Object URLs and authorised detail reads
@@ -333,6 +334,8 @@ export function useReviewDraft(
   server: SavedReview,
 ): SavedReview &
   ReviewStatus & {
+    readonly allocation: ReviewAllocation | undefined;
+    readonly allocate: (allocation?: ReviewAllocation) => void;
     readonly change: (draft: ReviewDraft) => void;
     readonly discard: () => void;
     readonly begin: () => {
@@ -367,30 +370,55 @@ export function useReviewDraft(
   useLayoutEffect(() => {
     if (caughtUp) replace(stored);
   }, [caughtUp, replace, stored]);
+  const allocation = edit?.allocation;
   const discard = () => {
     if (revision > server.revision)
-      replace(edit, { summary, savedDraft, draft: savedDraft, revision, pending: false });
-    else replace(edit);
+      replace(edit, {
+        summary,
+        savedDraft,
+        draft: savedDraft,
+        revision,
+        pending: false,
+        allocation,
+      });
+    else
+      replace(
+        edit,
+        allocation === undefined
+          ? undefined
+          : { summary, ...server, savedDraft: server.draft, pending: false, allocation },
+      );
   };
   return {
     draft,
     revision,
+    allocation,
+    allocate(next) {
+      replace(edit, { summary, draft, savedDraft, revision, pending: false, allocation: next });
+    },
     dirty: draft !== savedDraft,
     pending: edit?.pending === true,
     discard,
     change(next: ReviewDraft) {
       if (JSON.stringify(next) === JSON.stringify(savedDraft)) discard();
-      else replace(edit, { summary, draft: next, savedDraft, revision, pending: false });
+      else
+        replace(edit, { summary, draft: next, savedDraft, revision, pending: false, allocation });
     },
     begin() {
-      const request = { summary, draft, savedDraft, revision, pending: true };
+      const request = { summary, draft, savedDraft, revision, pending: true, allocation };
       replace(edit, request);
       return {
         failed() {
           replace(request, edit);
         },
         saved(confirmed: SavedReview) {
-          replace(request, { summary, ...confirmed, savedDraft: confirmed.draft, pending: false });
+          replace(request, {
+            summary,
+            ...confirmed,
+            savedDraft: confirmed.draft,
+            pending: false,
+            allocation,
+          });
         },
         imported() {
           replace(request);

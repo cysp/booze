@@ -13,6 +13,7 @@ import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 
 import { unchangedDestination, receiptGuardFailed } from "./api/catalogue-preconditions.ts";
+import type { Allocation } from "../shared/allocation.ts";
 import type { WineOption } from "../shared/wine-options.ts";
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
 import { generatedId, stableId } from "./api/ids.ts";
@@ -24,6 +25,7 @@ import { latestCaptureRunId, type CaptureImportClaim } from "./capture-store.ts"
 
 export type BottleImportResult = {
   readonly kind: "imported";
+  readonly allocation?: Allocation;
   readonly bottleIds: readonly string[];
   readonly wineVintageId: string;
   readonly wineryId: string | null;
@@ -50,6 +52,7 @@ export type MatchCandidate = {
 
 type CaptureImportInput = {
   readonly candidate: ImportCandidate;
+  readonly allocation?: Allocation | undefined;
   readonly captureId: string;
   readonly database: BoozeDatabase;
   readonly quantity: number;
@@ -151,7 +154,8 @@ async function commitCaptureImport({
           wineVintageId,
           checkingWine: destination !== undefined,
         });
-  const { bottleIds, statements } = createBottleStatements({
+  const { bottleIds, statements, locationsGuard } = createBottleStatements({
+    allocation: input.allocation,
     bottleIds: await bottleIdsForCapture({ captureId, quantity, database }),
     database,
     siteId,
@@ -163,6 +167,7 @@ async function commitCaptureImport({
   });
   const result = {
     kind: "imported",
+    ...(input.allocation === undefined ? {} : { allocation: input.allocation }),
     bottleIds,
     wineryId: vintage.wineryId,
     wineVintageId: vintage.wineVintageId,
@@ -184,13 +189,15 @@ async function commitCaptureImport({
         destination,
         bottleIds,
         targetWineVintageId: vintage.wineVintageId,
+        locationsGuard,
+        explicitAllocation: input.allocation !== undefined,
       }),
       ...importCompletionStatements({ captureId, database, result, runId }),
       ...vintage.statements,
       ...statements,
       // Read the destination in the transaction: deleting a location detaches
       // the capture, and must not restore its stale pre-preparation location.
-      ...bottleIds.map((bottleId) =>
+      ...(input.allocation === undefined ? bottleIds : []).map((bottleId) =>
         database
           .insert(bottleLocations)
           .select(
@@ -216,8 +223,15 @@ async function commitCaptureImport({
       ),
     ]);
   } catch (error) {
-    if (receiptGuardFailed(error, "bottle_capture_runs.capture_id"))
+    if (receiptGuardFailed(error, "bottle_capture_runs.capture_id")) {
+      if (input.allocation !== undefined)
+        throw new HTTPException(409, {
+          cause: error,
+          message:
+            "Refresh the capture and check its wine, locations and existing bottles before confirming this split.",
+        });
       throw new CaptureImportConflictError(error, destination !== undefined);
+    }
     throw error;
   }
   return result;
@@ -231,6 +245,8 @@ function captureImportGuardStatement({
   destination,
   bottleIds,
   targetWineVintageId,
+  locationsGuard,
+  explicitAllocation,
 }: {
   readonly claim: CaptureImportClaim;
   readonly database: BoozeDatabase;
@@ -239,6 +255,8 @@ function captureImportGuardStatement({
   readonly bottleIds: readonly string[];
   readonly destination: SQL | undefined;
   readonly targetWineVintageId: string;
+  readonly locationsGuard: SQL | undefined;
+  readonly explicitAllocation: boolean;
 }) {
   // D1 batches cannot branch on an UPDATE's affected-row count. This INSERT is
   // a no-op for an existing run with the current claim. A stale/missing claim
@@ -266,9 +284,10 @@ function captureImportGuardStatement({
             SELECT 1 FROM ${wineVintages} WHERE ${wineVintages.id} = ${wineVintageId}
               AND ${wineVintages.siteId} = ${claim.siteId})`)
           }
+          AND ${locationsGuard ?? sql`1`}
           AND NOT EXISTS (SELECT 1 FROM ${bottles}
             WHERE ${inArray(bottles.id, [...bottleIds])}
-              AND (${bottles.siteId} <> ${claim.siteId}
+              AND (${explicitAllocation ? 1 : 0} OR ${bottles.siteId} <> ${claim.siteId}
                 OR ${bottles.wineVintageId} <> ${targetWineVintageId})))`,
       status: "importing",
       extractorVersion: "manual-review",
@@ -329,6 +348,7 @@ function importCompletionStatements({
       .set({
         status: "imported",
         importedBottleIdsJson: JSON.stringify(result.bottleIds),
+        quantity: result.bottleIds.length,
         errorMessage: null,
         errorDetailJson: null,
         updatedAt: sql`CURRENT_TIMESTAMP`,

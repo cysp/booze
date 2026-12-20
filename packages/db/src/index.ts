@@ -17,6 +17,7 @@ export {
   reviewSources,
   siteMemberships,
   sites,
+  stockOperations,
   storageLocations,
   users,
   wineConstituents,

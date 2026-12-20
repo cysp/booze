@@ -59,8 +59,11 @@ export function drinkUrgency(now: Date): { urgency: SQL<number>; endYear: SQL<nu
   };
 }
 
-function inDrinkQueue(now: Date): SQL {
-  return inArray(drinkStatusExpression(now), [...drinkQueueStatuses]);
+export function inDrinkQueue(
+  now: Date,
+  statuses: readonly DrinkStatus[] = drinkQueueStatuses,
+): SQL {
+  return sql`(${bottles.reservedFor} is null and ${inArray(drinkStatusExpression(now), [...statuses])})`;
 }
 
 function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
@@ -81,6 +84,8 @@ function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
     )`,
     input.drinkStatus === undefined ? undefined : eq(drinkStatusExpression(now), input.drinkStatus),
     input.drinkQueue ? inDrinkQueue(now) : undefined,
+    input.stock === "reserved" ? sql`${bottles.reservedFor} is not null` : undefined,
+    input.stock === "put-away" ? eq(bottles.needsPutAway, true) : undefined,
     bottleTextSearch(input.query),
   );
 }
@@ -251,7 +256,10 @@ export async function getCatalogueSummary({
       userId,
       where: eq(bottles.status, "in_stock"),
       columns: {
-        inStockBottleCount: sql<number>`count(*)`,
+        inStockBottleCount: sql<number>`count(*)`.as("in_stock_count"),
+        putAwayCount: sql<number>`count(*) filter(where ${bottles.needsPutAway})`.as(
+          "put_away_count",
+        ),
         drinkQueueBottleCount: sql<number>`coalesce(sum(case when ${inDrinkQueue(now)} then 1 else 0 end), 0)`,
       },
     }),
@@ -260,6 +268,9 @@ export async function getCatalogueSummary({
   return {
     inStockBottleCount: counts[0]?.resource.inStockBottleCount ?? 0,
     drinkQueueBottleCount: counts[0]?.resource.drinkQueueBottleCount ?? 0,
+    ...(counts[0] !== undefined && counts[0].resource.putAwayCount > 0
+      ? { putAwayCount: counts[0].resource.putAwayCount }
+      : {}),
     captures,
   };
 }

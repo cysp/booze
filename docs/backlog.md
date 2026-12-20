@@ -6,14 +6,14 @@ The order below is a recommendation. [Product requirements](product.md) define c
 
 ## Ordered releases
 
-Numbers continue from the mobile inventory, wine stock and drink queue redesign. The search increment can proceed before interviews. Start read-only rack checks independently if physical discrepancies become the most pressing problem.
+[Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
 
-| Order | Outcome                                 | Why here                                                                                                |
-| ----- | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| 4     | Search across fields and compare labels | Improve discovery and distinguish similar records before changing them. Search can start independently. |
-| 5     | Resolve competing edits                 | Protect work during shared corrections. Move this up if editors frequently collide.                     |
-| 6     | Take a portable copy                    | Bring forward if an owner needs to leave or migrate.                                                    |
-| 7     | Reconcile a rack                        | Counting can start now. Corrections need conflict handling from 5.                                      |
+| Order | Outcome                                          | Why here                                                                                        |
+| ----- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| 4     | Search across fields and compare original labels | Resolve ambiguous stock before editing it.                                                      |
+| 5     | Reconcile a rack over multiple visits            | Build on single-group discrepancy reports and explicit corrections.                             |
+| 6     | Resolve competing edits                          | Keep local work through shared corrections and reconfirm changed scope.                         |
+| 7     | Explain the history of a bottle                  | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
 
 ### 4. Find the right record and inspect its evidence
 
@@ -23,23 +23,23 @@ Then make the original label reachable from bottle details and matching choices.
 
 **Acceptance.** Search for `Étoile` using `étoile` and `etoile`, match `Blanc Shelf` across fields, and test literal `%`, `_` and quotes. Distinguish two identically titled records by human-readable evidence. Never infer a merge or fetch another site's image. Missing, deleted and ambiguous photos have a useful fallback. The first inventory page never downloads full originals.
 
-### 5. Finish a correction without copying and retyping
+### 5. Check a rack against reality
+
+Start read-only. Select one location, count observed bottles by wine and size, pause, resume and review missing, extra, ambiguous and misplaced stock. Let users identify a specific bottle when its notes or markings matter. Never equate a missing bottle with consumption.
+
+**Acceptance.** A mixed rack with indistinguishable bottles and an intervening move yields understandable differences and zero writes during counting. Offer explicit corrections through existing guarded actions. Show what changed since counting began, recheck before committing and make retries safe. Defer batch writes until individual reconciliation is reliable.
+
+### 6. Finish a correction without copying and retyping
 
 The [conflict comparison](../apps/web/src/BottleChanges.tsx) currently asks people to copy work before discarding it. Offer an explicit review against the latest authorised read. Preserve unrelated changes and let the user resolve competing values. Keep coupled facts such as drinking windows together. Reconfirm any changed bottle count or wine assignment. Extend optional expectations to corresponding MCP writes without breaking existing clients.
 
 **Acceptance.** Two editors change the same fact, then a third write lands during resolution. No silent overwrite, duplicate stock or lost draft. A revoked editor sees no fresh private data. Reviews, awards and measured blends require deliberate resolution. Support reassignment of a misidentified bottle while retaining both wine records. Defer destructive duplicate merging.
 
-### 6. Give an owner a portable catalogue
+### 7. Explain how a bottle got here
 
-Produce a versioned, documented, single-site export with stable IDs, readable tables, relationships, source facts and retained originals. Include depleted wines and consumed bottles. Exclude credentials, internal audit identifiers, operational receipts and other sites. Verify access when creating and retrieving it.
+Show acquisition, movement, reservation, consumption, removal and reversal in context. Keep technical audit private. Distinguish the date of an event from the date it was entered. Never invent past dates.
 
-**Acceptance.** An independent reader can reconstruct a fixture catalogue and verify its images without Booze. Test duplicate names, non-ASCII text, embedded newlines, spreadsheet formula-like values, missing evidence and access revoked before download. Decide expiry and deletion behaviour before retaining generated archives.
-
-### 7. Check a rack against reality
-
-Start read-only. Select one location, count observed bottles by wine and size, pause, resume and review missing, extra, ambiguous and misplaced stock. Let users identify a specific bottle when its notes or markings matter. Never equate a missing bottle with consumption.
-
-**Acceptance.** A mixed rack with indistinguishable bottles and an intervening move yields understandable differences and zero writes during counting. After conflict handling ships, offer explicit corrections through existing guarded actions. Show what changed since counting began, recheck before committing and make retries safe. Defer batch writes until individual reconciliation is reliable.
+**Acceptance.** An editor can trace a bottle from a split delivery through a rack move and reversal. A viewer can distinguish a missing date from a recorded one. Revoked membership removes access. Reassignment keeps physical evidence separate from the current wine.
 
 ## Work that runs alongside delivery
 
@@ -52,7 +52,7 @@ Start read-only. Select one location, count observed bottles by wine and size, p
 ## What waits and what would move it forward
 
 - **Backup and recovery.** Defer coordinated D1 and R2 snapshots, hosted restore rehearsals and scheduled backups. Keep the existing [deployment procedure](deployment.md) and synthetic drill. Revisit before destructive migrations or bulk reconciliation. When resumed, verify records, originals, pending uploads, cleanup and replay safety in an isolated restore before choosing retention and scheduling.
-- **Bottle history.** When reconciliation or user questions require it, record acquisition source, movement, consumption and restoration alongside committed mutations. Distinguish the date of an event from the time it was entered. Keep technical audit separate. Never invent past dates. Add tasting notes and buy-again preferences only when people use that history.
+- **Portable export.** Revisit a versioned single-site export when owners need migration. Exclude private audit and operational records.
 - **Membership.** Move invitations forward when a second person needs access. Specify invite expiry, revocation, last-owner protection, draft cleanup and export permissions first.
 - **Longer-lived drafts.** Keep same-tab recovery for now. Measure lost work after tab closure or device changes before introducing synced drafts, additional photo retention and permission cleanup.
 - **Enrichment and recommendations.** Keep external producer data, critic ingestion, technical sheets, semantic search and personalised recommendations deferred. Revisit after representative phone sessions meet the [ten-second find and thirty-second add goals](product.md#success-criteria) and a physical stocktake can be reconciled without guessing. Never fill an unknown drinking window solely to reduce a missing-data count.

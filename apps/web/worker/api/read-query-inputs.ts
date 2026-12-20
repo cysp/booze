@@ -9,6 +9,7 @@ export const inventoryQuerySchema = readPageQuerySchema.extend({
   wineVintageId: entityIdSchema.optional(),
   storageLocationId: entityIdSchema.optional(),
   grapeVariety: z.string().min(1).optional(),
+  stock: z.enum(["reserved", "put-away"]).optional(),
   drinkStatus: drinkStatusSchema.optional(),
   drinkQueue: z
     .enum(["true", "false"])
@@ -19,10 +20,14 @@ export const inventoryQuerySchema = readPageQuerySchema.extend({
 export type InventoryQuery = z.infer<typeof inventoryQuerySchema>;
 
 export const wineInventoryQuerySchema = inventoryQuerySchema
-  .omit({ wineVintageId: true })
   .extend({
+    stockOffset: z.coerce.number().int().nonnegative().optional(),
     status: z.enum(["in_stock", "consumed"]).default("in_stock"),
   })
+  .refine(
+    (input) => input.stockOffset === undefined || input.wineVintageId !== undefined,
+    "Select a wine before paging its locations.",
+  )
   .refine(
     (input) =>
       input.status === "in_stock" || (!input.drinkQueue && input.drinkStatus === undefined),

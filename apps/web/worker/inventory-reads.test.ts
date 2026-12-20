@@ -722,6 +722,23 @@ await describe("wine inventory", async () => {
     assert.equal(first.data[0]?.wineVintageId, opaqueId);
     assert.equal(first.data[0]?.bottleCount, 64);
     assert.equal(first.data[0]?.stock.length, 8);
+    const seen = new Set(first.data[0]?.stock.map((row) => row.storageLocationId));
+    for (let offset = 8; offset < 64; offset += 8) {
+      const result = await app.request(
+        "http://localhost/wine-inventory/query",
+        {
+          method: "POST",
+          headers: { "x-dev-user": "reader", "content-type": "application/json" },
+          body: JSON.stringify({ wineVintageId: opaqueId, stockOffset: offset }),
+        },
+        { DB: fixture.d1 },
+      );
+      const page = wineInventoryPageSchema.parse(await result.json());
+      assert.equal(page.totalCount, 1);
+      assert.equal(page.data[0]?.bottleCount, 64);
+      for (const row of page.data[0]?.stock ?? []) seen.add(row.storageLocationId);
+    }
+    assert.equal(seen.size, 64);
     assert.ok(first.nextPageToken !== null && first.nextPageToken.length > 16_384);
     const follow = async (path: string, user: string, siteId?: string) =>
       app.request(
