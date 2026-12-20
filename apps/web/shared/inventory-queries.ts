@@ -20,6 +20,11 @@ export const bottleSummarySchema = bottleResourceSchema
     positionHint: true,
     status: true,
     bottleNumber: true,
+    stockRevision: true,
+    needsPutAway: true,
+    reservedFor: true,
+    acquiredAt: true,
+    supplier: true,
     volumeMl: true,
     wineryName: true,
     brandName: true,
@@ -53,18 +58,22 @@ export const inventoryPageSchema = readPageSchema
 export type InventoryPage = z.infer<typeof inventoryPageSchema>;
 
 export const stockPreviewLimit = 8;
+export const stockGroupSchema = bottleSummarySchema
+  .unwrap()
+  .pick({
+    storageLocationId: true,
+    storageLocationName: true,
+    volumeMl: true,
+  })
+  .extend({
+    bottleCount: z.number().int().positive(),
+    stockKey: z.string().optional(),
+    ordinaryCount: z.number().int().nonnegative().optional(),
+    reservedCount: z.number().int().nonnegative().optional(),
+    putAwayCount: z.number().int().nonnegative().optional(),
+  });
 export const stockPreviewSchema = z
-  .array(
-    bottleSummarySchema
-      .unwrap()
-      .pick({
-        storageLocationId: true,
-        storageLocationName: true,
-        volumeMl: true,
-      })
-      .extend({ bottleCount: z.number().int().positive() })
-      .readonly(),
-  )
+  .array(stockGroupSchema.readonly())
   .max(stockPreviewLimit)
   .readonly();
 
@@ -78,6 +87,11 @@ export const wineSummarySchema = bottleSummarySchema
     bottleNumber: true,
     createdAt: true,
     wineBottleCount: true,
+    stockRevision: true,
+    needsPutAway: true,
+    reservedFor: true,
+    acquiredAt: true,
+    supplier: true,
   })
   .extend({
     designation: z.string().nullable(),

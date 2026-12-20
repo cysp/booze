@@ -1,0 +1,32 @@
+import { createD1Client } from "@chikachow/booze-db";
+import { Hono } from "hono";
+
+import { rackSourceSchema, stockCommandSchema } from "../../shared/stock-actions.ts";
+import { requireAuthenticatedUser } from "../api/auth.ts";
+import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
+import type { Bindings } from "../api/types.ts";
+import { applyStock, previewRack } from "../stock-operations.ts";
+
+async function stockContext(request: Request, env: Bindings) {
+  requireMutationJson(request);
+  const database = createD1Client(env.DB);
+  const { userId } = await requireAuthenticatedUser({
+    database,
+    request,
+    headers: request.headers,
+    secretKey: env.CLERK_SECRET_KEY,
+  });
+  return { database, userId, source: "http" as const };
+}
+
+export const stockRoutes = new Hono<{ Bindings: Bindings }>()
+  .post("/stock", async (context) => {
+    const actor = await stockContext(context.req.raw, context.env);
+    const command = stockCommandSchema.parse(await readRequestJson(context.req.raw));
+    return context.json({ data: await applyStock(actor, command) });
+  })
+  .post("/stock/rack", async (context) => {
+    const actor = await stockContext(context.req.raw, context.env);
+    const { siteId, rackId } = rackSourceSchema.parse(await readRequestJson(context.req.raw));
+    return context.json({ data: await previewRack(actor, siteId, rackId) });
+  });

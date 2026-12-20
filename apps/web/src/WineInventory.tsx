@@ -1,8 +1,10 @@
 import { Badge, type BadgeVariant } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { useState, type ReactElement } from "react";
+import { StockActions, type StockController } from "./StockActions.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
-import type { WineSummary } from "../shared/inventory-queries.ts";
+import { fetchCatalogueQuery } from "./useReadPage.ts";
+import { wineInventoryPageSchema, type WineSummary } from "../shared/inventory-queries.ts";
 import { BottleChoices, type InventoryContext } from "./BottleChoices.tsx";
 import {
   bottleTitle,
@@ -19,6 +21,7 @@ export type WineContext = InventoryContext & {
   readonly editableSiteIds: ReadonlySet<string>;
   readonly onRepeat: (wine: RepeatWine) => void;
   readonly queue: boolean;
+  readonly stock?: StockController | undefined;
 };
 
 const titleKey = (wine: WineSummary) =>
@@ -155,6 +158,16 @@ function WineCard({
               {bottleCount > 1 ? `${row.bottleCount} × ` : ""}
               {row.volumeMl}ml
             </strong>
+            {(row.reservedCount ?? 0) > 0 || (row.putAwayCount ?? 0) > 0 ? (
+              <span className="stock-status">
+                {[
+                  (row.reservedCount ?? 0) > 0 ? `${row.reservedCount} reserved` : null,
+                  (row.putAwayCount ?? 0) > 0 ? `${row.putAwayCount} to put away` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            ) : null}
           </li>
         ))}
         {remaining > 0 ? (
@@ -163,6 +176,18 @@ function WineCard({
       </ul>
       {facts.length === 0 ? null : <p className="bottle-row-meta">{facts.join(" · ")}</p>}
       <div className="card-actions">
+        {writable && wine.status === "in_stock" && context.stock ? (
+          <WineActions
+            key={JSON.stringify([
+              context.inventoryPath,
+              bottleCount,
+              stock.map((row) => row.stockKey),
+            ])}
+            wine={wine}
+            stock={context.stock}
+            context={context}
+          />
+        ) : null}
         {singleBottleId === null ? (
           <button
             className="browse-action"
@@ -255,5 +280,72 @@ function RepeatStock({
         </details>
       ) : null}
     </>
+  );
+}
+
+// Keep the initial card bounded. Fetch another group page only on request,
+// retaining the user's checked sources and their original membership keys.
+function WineActions({
+  wine,
+  stock,
+  context,
+}: {
+  readonly wine: WineSummary;
+  readonly stock: StockController;
+  readonly context: WineContext;
+}): ReactElement {
+  const [rows, setRows] = useState(wine.stock);
+  const [state, setState] = useState<"idle" | "loading" | "failed">("idle");
+  const remaining = wine.bottleCount - rows.reduce((sum, row) => sum + row.bottleCount, 0);
+  async function load(): Promise<void> {
+    setState("loading");
+    try {
+      const url = new URL(context.inventoryPath, window.location.origin);
+      url.searchParams.delete("pageToken");
+      url.searchParams.set("wineVintageId", wine.wineVintageId);
+      url.searchParams.set("stockOffset", String(rows.length));
+      const response = await fetchCatalogueQuery(url, await context.getAuthHeaders());
+      const next = wineInventoryPageSchema.parse(await response.json()).data[0];
+      if (
+        next?.wineVintageId !== wine.wineVintageId ||
+        next.bottleCount !== wine.bottleCount ||
+        next.stock.length === 0
+      )
+        throw new Error("Stock changed");
+      const combined = [...rows, ...next.stock];
+      if (
+        new Set(combined.map((row) => JSON.stringify([row.storageLocationId, row.volumeMl])))
+          .size !== combined.length ||
+        combined.reduce((sum, row) => sum + row.bottleCount, 0) > wine.bottleCount
+      )
+        throw new Error("Stock changed");
+      setRows(combined);
+      setState("idle");
+    } catch {
+      setState("failed");
+    }
+  }
+  return (
+    <StockActions
+      stock={stock}
+      source={{ ...wine, stock: rows }}
+      locations={context.locations}
+      sites={context.sites}
+      more={
+        remaining > 0 ? (
+          <div>
+            {state === "failed" ? (
+              <p role="alert">Could not confirm these locations. Retry or refresh the inventory.</p>
+            ) : null}
+            <Button
+              label={state === "failed" ? "Retry locations" : "Show more locations and sizes"}
+              variant="ghost"
+              isDisabled={state === "loading"}
+              clickAction={load}
+            />
+          </div>
+        ) : null
+      }
+    />
   );
 }

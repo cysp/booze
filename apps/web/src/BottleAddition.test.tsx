@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BottleDetails } from "./BottleDetails.tsx";
@@ -401,4 +401,119 @@ it("retries the corrected addition after definitive rejection of an earlier resu
   expect(posts).toHaveLength(4);
   expect(posts[1]).toBe(posts[0]);
   expect(posts[3]).toBe(posts[2]);
+});
+
+it("keeps a split addition and its operation ID together after an unconfirmed save", async () => {
+  const user = userEvent.setup();
+  const tab = render(<Workspace />);
+  await user.click(await button("New"));
+  fireEvent.change(field("Winery"), { target: { value: "House" } });
+  fireEvent.change(field("Designation (optional)"), { target: { value: "Reserve" } });
+  fireEvent.change(screen.getByRole("textbox", { name: /^Quantity/u }), { target: { value: "4" } });
+  fireEvent.change(field("Bottle notes"), { target: { value: "One damaged seal" } });
+  expect(screen.getByText(/first bottle only/u)).toBeVisible();
+  await user.click(screen.getByRole("checkbox", { name: "Needs putting away" }));
+  await user.click(await button("Split quantity"));
+  const split = within(screen.getByRole("region", { name: "Split 1" }));
+  await user.click(split.getByRole("combobox", { name: "Destination" }));
+  await user.click(await screen.findByRole("option", { name: "Left rack" }));
+  await user.click(split.getByRole("checkbox", { name: "Reserve" }));
+  fireEvent.change(split.getByRole("textbox", { name: "Reserved for" }), {
+    target: { value: "Gift" },
+  });
+  await user.click(split.getByText("Individual bottle details"));
+  fireEvent.change(split.getByRole("textbox", { name: "Bottle number" }), {
+    target: { value: "7" },
+  });
+  await user.click(screen.getByText("Acquisition details"));
+  fireEvent.change(field("Supplier"), { target: { value: "Estate" } });
+  fireEvent.change(screen.getByLabelText("Acquired on"), { target: { value: "2026-12-17" } });
+  loseResponse = true;
+  await user.click(await button("Save bottle"));
+  await screen.findByRole("alert");
+  expect(JSON.parse(posts[0] ?? "")).toMatchObject({
+    quantity: 4,
+    bottle: { notes: "One damaged seal" },
+    allocation: {
+      supplier: "Estate",
+      acquiredAt: "2026-12-17",
+      splits: [
+        { quantity: 3, storageLocationId: null, needsPutAway: true },
+        {
+          quantity: 1,
+          storageLocationId: "location-left",
+          reservedFor: "Gift",
+          bottle: { bottleNumber: "7" },
+        },
+      ],
+    },
+  });
+  tab.unmount();
+  loseResponse = false;
+  render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(await button("Resume draft"));
+  await user.click(await button("Save bottle"));
+  await button("New");
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toBe(posts[0]);
+});
+
+it("keeps the single bottle's reservation and put-away choice visible when collapsed", async () => {
+  const user = userEvent.setup();
+  render(<Workspace />);
+  await user.click(await button("New"));
+  const disclosure = screen.getByText("Acquisition details");
+  await user.click(disclosure);
+  await user.click(screen.getByRole("checkbox", { name: "Needs putting away" }));
+  await user.click(screen.getByRole("checkbox", { name: "Reserve" }));
+  await user.click(disclosure);
+  expect(disclosure).toHaveTextContent("Acquisition details · Reserved · Needs putting away");
+  await user.click(await button("Save as unidentified wine"));
+  await button("New");
+  expect(JSON.parse(posts[0] ?? "")).toMatchObject({
+    allocation: {
+      splits: [
+        { quantity: 1, storageLocationId: null, needsPutAway: true, reservedFor: "Reserved" },
+      ],
+    },
+  });
+});
+
+it("keeps individual split facts and supplier while clearing incompatible locations on a site switch", async () => {
+  const user = userEvent.setup();
+  render(<Workspace />);
+  await user.click(await button("New"));
+  await user.click(screen.getByRole("combobox", { name: /Bottle location/u }));
+  await user.click(await screen.findByRole("option", { name: "Home cellar / Left rack" }));
+  fireEvent.change(screen.getByRole("textbox", { name: /^Quantity/u }), { target: { value: "3" } });
+  await user.click(await button("Split quantity"));
+  const split = within(screen.getByRole("region", { name: "Split 1" }));
+  fireEvent.change(split.getByRole("textbox", { name: "Position note" }), {
+    target: { value: "Top" },
+  });
+  await user.click(split.getByText("Individual bottle details"));
+  fireEvent.change(split.getByRole("textbox", { name: "Bottle number" }), {
+    target: { value: "17" },
+  });
+  fireEvent.change(split.getByRole("textbox", { name: "Bottle notes" }), {
+    target: { value: "Gift" },
+  });
+  await user.click(screen.getByText("Acquisition details"));
+  fireEvent.change(field("Supplier"), { target: { value: "Estate" } });
+  await user.click(screen.getByRole("combobox", { name: /Bottle location/u }));
+  await user.click(await screen.findByRole("option", { name: "Shared cellar / Cupboard" }));
+  expect(split.queryByRole("textbox", { name: "Position note" })).toBeNull();
+  await user.click(await button("Save as unidentified wine"));
+  await button("New");
+  expect(JSON.parse(posts[0] ?? "")).toMatchObject({
+    siteId: "site-editor",
+    allocation: {
+      supplier: "Estate",
+      splits: [
+        { quantity: 2, storageLocationId: "location-shared" },
+        { quantity: 1, storageLocationId: null, bottle: { bottleNumber: "17", notes: "Gift" } },
+      ],
+    },
+  });
 });

@@ -9,6 +9,7 @@ import {
 } from "@chikachow/booze-db";
 import { and, eq, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
+import type { deliveryFieldsSchema } from "../shared/delivery.ts";
 import { z } from "zod";
 import {
   additionFingerprint,
@@ -30,6 +31,7 @@ const uploadFailureMessage =
   "Capture image upload did not complete. Submit the same photos again to resume, or delete this capture.";
 type UploadManifest = typeof captureImageUploads.$inferSelect;
 type CaptureIntakeInput = {
+  readonly delivery?: z.infer<typeof deliveryFieldsSchema>;
   readonly bucket: R2Bucket;
   readonly operationId: string;
   readonly database: BoozeDatabase;
@@ -94,6 +96,7 @@ export async function createBottleCapture(
       storageLocationId,
       positionHint,
       quantity,
+      ...input.delivery,
       images: fileFacts,
     }),
   };
@@ -118,6 +121,7 @@ export async function createBottleCapture(
         database.insert(bottleCaptures).values({
           id,
           workflowInstanceId: id,
+          ...input.delivery,
           siteId,
           userId,
           storageLocationId,

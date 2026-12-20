@@ -18,6 +18,10 @@ export const expectedBottleFactsSchema = bottleResourceSchema
     awards: true,
     siteName: true,
     storageLocationName: true,
+    supplier: true,
+    acquiredAt: true,
+    reservedFor: true,
+    needsPutAway: true,
   })
   .partial()
   .required({ id: true, siteId: true, wineVintageId: true })
@@ -92,6 +96,14 @@ export function expectedBottleFacts(
     wineVintageId: item.wineVintageId,
   };
   for (const key of expectedBottleFields(action)) Object.assign(expected, { [key]: item[key] });
+  if (
+    item.stockRevision !== undefined &&
+    (action === "delete" ||
+      action.status !== undefined ||
+      action.storageLocationId !== undefined ||
+      action.positionHint !== undefined)
+  )
+    expected.stockRevision = item.stockRevision;
   if (targetWine !== undefined) expected.targetWine = targetWine;
   return expected;
 }

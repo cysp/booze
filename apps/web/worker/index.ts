@@ -14,6 +14,9 @@ import { healthRoutes } from "./routes/health.ts";
 import { bottleRoutes } from "./routes/bottles.ts";
 import { criticReviewRoutes } from "./routes/critic-reviews.ts";
 import { mcpRoutes } from "./routes/mcp.ts";
+import { stockRoutes } from "./routes/stock.ts";
+import { stockActivityRoutes } from "./routes/stock-activity.ts";
+import { deliveryRoutes } from "./routes/deliveries.ts";
 import { siteRoutes } from "./routes/sites.ts";
 import { storageLocationRoutes } from "./routes/storage-locations.ts";
 
@@ -28,6 +31,9 @@ app.route("/api", wineRoutes);
 app.route("/api", bottleCaptureRoutes);
 app.route("/api", criticReviewRoutes);
 app.route("/api", siteRoutes);
+app.route("/api", stockRoutes);
+app.route("/api", stockActivityRoutes);
+app.route("/api", deliveryRoutes);
 app.route("/api", storageLocationRoutes);
 app.route("/", mcpRoutes);
 

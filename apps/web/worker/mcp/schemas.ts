@@ -294,7 +294,16 @@ export const setDrinkingWindowInputSchema = z
     { message: "drinkFromYear must be less than or equal to drinkToYear" },
   );
 
+const expectedStockRevision = z
+  .number()
+  .int()
+  .nonnegative()
+  .optional()
+  .describe(
+    "Pass stockRevision from the selected bottle to reject stale changes. Required to consume reserved stock.",
+  );
 export const setBottleLocationInputSchema = z.strictObject({
+  expectedStockRevision,
   bottleId: bottleIdInputSchema,
   storageLocationId: storageLocationIdInputSchema
     .nullable()
@@ -309,6 +318,7 @@ export const setBottleLocationInputSchema = z.strictObject({
 });
 
 export const markBottleConsumedInputSchema = z.strictObject({
+  expectedStockRevision,
   bottleId: bottleIdInputSchema,
 });
 
@@ -325,7 +335,15 @@ const storageLocationIdOutputSchema = z
 const reviewSourceIdOutputSchema = z.string().describe("Canonical stored review source ID.");
 const criticReviewIdOutputSchema = z.string().describe("Canonical stored critic review ID.");
 
+const stockFields = {
+  stockRevision: z.number().int().nonnegative().optional(),
+  reservedFor: z.string().optional(),
+  needsPutAway: z.boolean().optional(),
+};
 export const bottleOutputSchema = {
+  ...stockFields,
+  supplier: z.string().optional(),
+  acquiredAt: z.string().optional(),
   addressQualification: nullableStringSchema,
   alcoholPercent: nullableNumberSchema,
   appellation: nullableStringSchema,
@@ -368,6 +386,7 @@ export const bottleOutputSchema = {
 };
 
 export const bottleSummaryOutputSchema = {
+  ...stockFields,
   bottleId: z.string(),
   bottleNumber: nullableStringSchema,
   brand: nullableStringSchema,
@@ -540,6 +559,7 @@ export const createStorageLocationOutputSchema = z.object({
   after: locationMutationFactsSchema,
 });
 const bottleMutationFactsSchema = z.object({
+  ...stockFields,
   bottleId: z.string(),
   siteId: z.string(),
   wineVintageId: z.string(),

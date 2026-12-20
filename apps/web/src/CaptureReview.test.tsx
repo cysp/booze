@@ -1,13 +1,18 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { CaptureReviewCandidate } from "../shared/capture-review.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CaptureReview as Review } from "./CaptureReview.tsx";
-import { captureFixture, inventoryItemFixture } from "./test/catalogue-fixtures.ts";
+import {
+  captureFixture,
+  inventoryItemFixture,
+  locationsFixture,
+} from "./test/catalogue-fixtures.ts";
 import type { CaptureRunResource } from "./inventory-model.ts";
 
 import type { ComponentProps } from "react";
+import { DeliveryProvider } from "./Delivery.tsx";
 import { CaptureDraftHarness } from "./test/CaptureDraftHarness.tsx";
 
 function CaptureReview(props: ComponentProps<typeof Review>) {
@@ -841,4 +846,100 @@ it("does not present a stale size as saved after acknowledging a newer correctio
   expect(screen.queryByText(/saved 1500/u)).toBeNull();
   expect(size).toHaveValue("375");
   expect(actions.onImport).not.toHaveBeenCalled();
+});
+
+it("corrects the photo quantity and keeps its split across a separate review save", async () => {
+  const user = userEvent.setup();
+  const actions = reviewActions();
+  const deliveryId = crypto.randomUUID();
+  render(
+    <CaptureReview
+      {...actions}
+      locations={locationsFixture}
+      capture={captureFixture({ latestRun: run, deliveryId, supplier: "Estate" })}
+    />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Quantity to add" }), {
+    target: { value: "3" },
+  });
+  await user.click(screen.getByRole("button", { name: "Split quantity" }));
+  const split = within(screen.getByRole("region", { name: "Split 1" }));
+  const count = split.getByRole("textbox", { name: "Split quantity" });
+  fireEvent.change(count, { target: { value: "3" } });
+  expect(screen.getByRole("button", { name: "Add bottles as new wine" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  fireEvent.change(count, { target: { value: "1" } });
+  await user.click(split.getByRole("combobox", { name: "Destination" }));
+  await user.click(await screen.findByRole("option", { name: "No specific location" }));
+  await user.click(split.getByRole("checkbox", { name: "Needs putting away" }));
+  await user.click(split.getByRole("checkbox", { name: "Reserve" }));
+  await user.click(screen.getByText("Bottle identifiers and notes"));
+  fireEvent.change(screen.getByLabelText("Bottle notes", { selector: "textarea" }), {
+    target: { value: "First only" },
+  });
+  await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(actions.onImport).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
+    expectedReviewRevision: 1,
+    quantity: 3,
+    allocation: {
+      supplier: "Estate",
+      deliveryId,
+      splits: [
+        { quantity: 2, storageLocationId: "location-left" },
+        { quantity: 1, storageLocationId: null, needsPutAway: true, reservedFor: "Reserved" },
+      ],
+    },
+  });
+});
+
+it("releases the local allocation after another reviewer imports the capture", async () => {
+  const actions = reviewActions();
+  const capture = captureFixture({ latestRun: run });
+  const tab = render(<CaptureReview {...actions} locations={locationsFixture} capture={capture} />);
+  fireEvent.change(screen.getByRole("textbox", { name: "Quantity to add" }), {
+    target: { value: "6" },
+  });
+  tab.rerender(
+    <CaptureReview
+      {...actions}
+      disabled
+      locations={locationsFixture}
+      capture={{ ...capture, status: "imported" }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Reset allocation" }));
+  expect(screen.queryByRole("button", { name: "Reset allocation" })).toBeNull();
+  expect(actions.onImport).not.toHaveBeenCalled();
+});
+
+it("remembers the review's corrected destination for the matching delivery only", async () => {
+  const deliveryId = crypto.randomUUID();
+  const key = "booze:delivery:v1:confirmed";
+  sessionStorage.setItem(key, JSON.stringify({ deliveryId, supplier: "House", acquiredAt: "" }));
+  try {
+    const user = userEvent.setup();
+    const actions = reviewActions();
+    render(
+      <DeliveryProvider scope="confirmed">
+        <CaptureReview
+          {...actions}
+          locations={locationsFixture}
+          capture={captureFixture({ latestRun: run, deliveryId, supplier: "House" })}
+        />
+      </DeliveryProvider>,
+    );
+    await user.click(screen.getByRole("combobox", { name: "Destination" }));
+    await user.click(await screen.findByRole("option", { name: /Top shelf/u }));
+    await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+    expect(JSON.parse(sessionStorage.getItem(key) ?? "null")).toMatchObject({
+      deliveryId,
+      destination: { siteId: "site-owner", storageLocationId: "location-top" },
+    });
+  } finally {
+    sessionStorage.removeItem(key);
+  }
 });

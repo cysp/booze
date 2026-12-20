@@ -5,6 +5,7 @@ import { drinkStatuses, type DrinkStatus } from "../shared/drink-status.ts";
 import { inventoryPageSchema, wineInventoryPageSchema } from "../shared/inventory-queries.ts";
 import type { Area, InventoryGrouping } from "./inventory-model.ts";
 
+type StockFilter = "" | "reserved" | "put-away";
 type DrinkStatusFilter = "" | "queue" | DrinkStatus;
 
 export type CatalogueUrlState = {
@@ -12,6 +13,7 @@ export type CatalogueUrlState = {
   readonly linkedCapture?: CaptureLink;
   readonly drinkStatusFilter: DrinkStatusFilter;
   readonly filter: string;
+  readonly stockFilter?: StockFilter;
   readonly grouping: InventoryGrouping;
   readonly inventoryStatus: "in_stock" | "consumed";
   readonly storageLocationIdFilter: string;
@@ -20,6 +22,8 @@ export type CatalogueUrlState = {
 };
 
 export type CatalogueUrlController = CatalogueUrlState & {
+  readonly openPutAway: () => void;
+  readonly setStockFilter?: (value: StockFilter) => void;
   readonly openDrinkQueue: () => void;
   readonly setArea: (value: Area) => void;
   readonly setDrinkStatusFilter: (value: string) => void;
@@ -35,6 +39,7 @@ const defaultState: CatalogueUrlState = {
   area: "inventory",
   drinkStatusFilter: "",
   filter: "",
+  stockFilter: "",
   grouping: "winery",
   inventoryStatus: "in_stock",
   storageLocationIdFilter: "",
@@ -60,6 +65,7 @@ function expandCatalogueUrl(url: URL): URL {
 export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
   const url = expandCatalogueUrl(input);
   const area = url.searchParams.get("area");
+  const stock = url.searchParams.get("stock");
   const grouping = url.searchParams.get("grouping");
   const inventoryStatus = url.searchParams.get("status") === "consumed" ? "consumed" : "in_stock";
   const linkedCapture = area === "captures" ? captureLinkFromHash(url.hash) : undefined;
@@ -68,6 +74,8 @@ export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
     area: area === "captures" || area === "management" ? area : "inventory",
     drinkStatusFilter:
       inventoryStatus === "consumed" ? "" : parseDrinkStatus(url.searchParams.get("drink")),
+    stockFilter:
+      inventoryStatus === "in_stock" && (stock === "reserved" || stock === "put-away") ? stock : "",
     filter: url.searchParams.get("q") ?? "",
     grouping: grouping === "storage" ? "storage" : "winery",
     inventoryStatus,
@@ -82,6 +90,7 @@ export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
   if (!state.linkedCapture && captureLinkFromHash(next.hash)) next.hash = "";
   setOptionalParameter(next, "area", state.area, defaultState.area);
   setOptionalParameter(next, "grouping", state.grouping, defaultState.grouping);
+  setOptionalParameter(next, "stock", state.stockFilter ?? "");
   setOptionalParameter(next, "status", state.inventoryStatus, defaultState.inventoryStatus);
   setOptionalParameter(next, "q", state.filter);
   setOptionalParameter(next, "varietal", state.varietalFilter);
@@ -115,6 +124,12 @@ export type InventoryRead = {
 
 export function inventoryRead(state: CatalogueUrlState, query = state.filter): InventoryRead {
   const parameters = new URLSearchParams({ limit: "50", status: state.inventoryStatus });
+  if (
+    state.stockFilter !== undefined &&
+    state.stockFilter !== "" &&
+    state.inventoryStatus === "in_stock"
+  )
+    parameters.set("stock", state.stockFilter);
   if (state.filter !== "" && query !== "") parameters.set("query", query);
   if (state.siteIdFilter !== "") parameters.set("siteId", state.siteIdFilter);
   if (state.storageLocationIdFilter !== "")
@@ -154,7 +169,12 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       if (changes.area !== undefined) delete next.linkedCapture;
       if (next.siteIdFilter !== "" && next.siteIdFilter !== current.siteIdFilter)
         next.storageLocationIdFilter = "";
-      if (next.inventoryStatus === "consumed") next.drinkStatusFilter = "";
+      if (next.inventoryStatus === "consumed") {
+        next.drinkStatusFilter = "";
+        next.stockFilter = "";
+      }
+      if (next.drinkStatusFilter === "queue" && next.stockFilter === "reserved")
+        next.stockFilter = "";
       stateRef.current = next;
       setState(next);
       const nextUrl = catalogueUrlWithState(new URL(window.location.href), next);
@@ -165,6 +185,12 @@ export function useCatalogueUrlState(): CatalogueUrlController {
 
   return {
     ...state,
+    openPutAway() {
+      update({ ...defaultState, stockFilter: "put-away" }, "push");
+    },
+    setStockFilter(stockFilter) {
+      update({ stockFilter }, "replace");
+    },
     openDrinkQueue: (): void => {
       update(
         { ...defaultState, grouping: stateRef.current.grouping, drinkStatusFilter: "queue" },

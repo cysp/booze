@@ -1,3 +1,4 @@
+import type { Allocation } from "../shared/allocation.ts";
 import type { WineOption } from "../shared/wine-options.ts";
 import type { BottleInput, WineInput, WinePatchInput } from "../shared/catalogue-inputs.ts";
 import {
@@ -30,6 +31,7 @@ type WineEvidence = {
 };
 
 export type BottleAddSubmit = WineEvidence & {
+  readonly allocation?: Allocation;
   readonly expectedOperationId?: string;
   readonly kind: "add";
   readonly form: FormState;

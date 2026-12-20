@@ -11,7 +11,7 @@ import type { CatalogueUrlController } from "./useCatalogueUrlState.ts";
 
 export type InventoryControls = Omit<
   CatalogueUrlController,
-  "area" | "setArea" | "openDrinkQueue" | "linkedCapture"
+  "area" | "setArea" | "openDrinkQueue" | "openPutAway" | "linkedCapture"
 >;
 
 function filterLabel(
@@ -80,6 +80,13 @@ export function InventoryFilters({
   );
 
   const activeFilters = [
+    {
+      value: controls.stockFilter ?? "",
+      label: controls.stockFilter === "reserved" ? "Reserved" : "Needs putting away",
+      clear: () => {
+        controls.setStockFilter?.("");
+      },
+    },
     {
       value: siteIdFilter,
       label: filterLabel(siteOptions, siteIdFilter, "Site"),
@@ -163,6 +170,24 @@ export function InventoryFilters({
         </div>
 
         <div className="filter-row" aria-label="Inventory filters">
+          {inventoryStatus === "in_stock" && controls.setStockFilter ? (
+            <Selector
+              hasClear
+              htmlName="stockFilter"
+              label="Stock"
+              options={[
+                { label: "Needs putting away", value: "put-away" },
+                ...(queue ? [] : [{ label: "Reserved", value: "reserved" }]),
+              ]}
+              placeholder="All stock"
+              value={controls.stockFilter ?? ""}
+              onChange={(value) => {
+                controls.setStockFilter?.(
+                  value === "reserved" || value === "put-away" ? value : "",
+                );
+              }}
+            />
+          ) : null}
           <Selector
             hasClear
             htmlName="varietalFilter"

@@ -5,6 +5,7 @@ import {
   criticReviews,
   grapeVarieties,
   labelExtractions,
+  mcpToolAuditEvents,
   storageLocations,
   wineAwards,
   wineries,
@@ -21,6 +22,7 @@ import {
   type ExpectedBottleFacts,
 } from "../shared/bottle-expectations.ts";
 import { wineOptionSchema } from "../shared/wine-options.ts";
+import { allocationSchema } from "../shared/allocation.ts";
 import { additionFingerprint, additionOperationIdSchema } from "../shared/addition-operation.ts";
 import {
   bottleInputSchema,
@@ -71,6 +73,7 @@ const wineAwardInputSchema = z.object({
 
 export const createBottleSchema = z.object({
   operationId: additionOperationIdSchema,
+  allocation: allocationSchema.optional(),
   siteId: entityIdSchema,
   storageLocationId: entityIdSchema.nullable().optional(),
   positionHint: z.string().trim().max(120).optional(),
@@ -112,6 +115,7 @@ export const patchBottleSchema = z.object({
 });
 
 export const bottleAdditionResultSchema = z.object({
+  allocation: allocationSchema.optional(),
   bottleIds: z.array(z.string()).min(1).readonly(),
   siteId: z.string(),
   storageLocationId: z.string().nullable(),
@@ -126,6 +130,8 @@ export const bottleOperationFactsSchema = z.object({
   status: z.string(),
   storageLocationId: z.string().nullable(),
   positionHint: z.string().nullable(),
+  reservedFor: z.string().optional(),
+  needsPutAway: z.boolean().optional(),
   wineBottleCount: z.number().int().min(0).optional(),
   bottle: z.record(z.string(), z.unknown()).optional(),
   wine: z.record(z.string(), z.unknown()).optional(),
@@ -167,12 +173,21 @@ export async function addBottles(
     payload.expectedWine === undefined
       ? undefined
       : unchangedDestination(context, siteId, payload.wineVintageId, payload.expectedWine);
-  const storageLocationId = payload.storageLocationId ?? null;
-  if (storageLocationId !== null)
+  const { allocation } = payload;
+  const storageLocationId =
+    allocation === undefined
+      ? (payload.storageLocationId ?? null)
+      : allocation.splits.every(
+            (split) => split.storageLocationId === allocation.splits[0]?.storageLocationId,
+          )
+        ? (allocation.splits[0]?.storageLocationId ?? null)
+        : null;
+  if (allocation === undefined && storageLocationId !== null)
     await assertStorageLocationInSite({ database, siteId, storageLocationId });
   return retryCatalogueTransaction(async () => {
     const vintage = await prepareCreatedWine({ database, siteId, payload });
     const creation = createBottleStatements({
+      allocation,
       database,
       siteId,
       wineVintageId: vintage.wineVintageId,
@@ -217,6 +232,7 @@ export async function addBottles(
         })),
       );
     const result = {
+      ...(allocation === undefined ? {} : { allocation }),
       bottleIds,
       siteId,
       storageLocationId,
@@ -234,7 +250,12 @@ export async function addBottles(
     });
     try {
       await commitOperation(context, siteId, [
-        additionReceiptStatement(database, operation, result, destination),
+        additionReceiptStatement(
+          database,
+          operation,
+          result,
+          and(destination, creation.locationsGuard),
+        ),
         audit.begin,
         ...statements,
         audit.finish(sql`${JSON.stringify(result)}`, sql`${bottleIds.length}`),
@@ -246,6 +267,15 @@ export async function addBottles(
         await requireSitePermission({ ...context, siteId, permission: "site.content.write" });
         return committed;
       }
+      if (
+        creation.locationsGuard !== undefined &&
+        receiptGuardFailed(error, "addition_receipts.result_json")
+      )
+        throw new HTTPException(422, {
+          cause: error,
+          message:
+            "Check that each location and the selected wine are still available in this site.",
+        });
       if (destination !== undefined && receiptGuardFailed(error, "addition_receipts.result_json"))
         throw selectedWineChanged(422, error);
       throw error;
@@ -269,6 +299,7 @@ export async function moveBottle(
   input: {
     readonly storageLocationId: string | null;
     readonly positionHint?: string | null;
+    readonly expectedStockRevision?: number | undefined;
   },
 ): Promise<BottleOperationResult> {
   return commitBottleEdit(
@@ -279,21 +310,36 @@ export async function moveBottle(
       ...(input.positionHint === undefined ? {} : { positionHint: input.positionHint ?? "" }),
     },
     "cellar.set_bottle_location",
+    input.expectedStockRevision,
   );
 }
 
 export async function consumeBottle(
   context: OperationContext,
   bottleId: string,
+  expectedStockRevision?: number,
 ): Promise<BottleOperationResult> {
-  return commitBottleEdit(context, bottleId, { status: "consumed" }, "cellar.mark_bottle_consumed");
+  return commitBottleEdit(
+    context,
+    bottleId,
+    { status: "consumed" },
+    "cellar.mark_bottle_consumed",
+    expectedStockRevision,
+  );
 }
 
 export async function restoreBottle(
   context: OperationContext,
   bottleId: string,
+  expectedStockRevision?: number,
 ): Promise<BottleOperationResult> {
-  return commitBottleEdit(context, bottleId, { status: "in_stock" }, "cellar.restore_bottle");
+  return commitBottleEdit(
+    context,
+    bottleId,
+    { status: "in_stock" },
+    "cellar.restore_bottle",
+    expectedStockRevision,
+  );
 }
 
 async function commitBottleEdit(
@@ -301,6 +347,7 @@ async function commitBottleEdit(
   bottleId: string,
   payload: BottlePatch,
   action: string,
+  expectedStockRevision?: number,
 ): Promise<BottleOperationResult> {
   const { database, userId } = context;
   const existing = await getBottleSiteAndVintage({ database, bottleId });
@@ -416,11 +463,31 @@ async function commitBottleEdit(
           siteId,
           moving,
           storageLocationId: payload.storageLocationId,
-          unchanged: unchangedBottleFacts(context, bottleId, payload, payload.expected),
+          unchanged: guardEdit(context, bottleId, payload, expectedStockRevision),
         }),
         audit.begin,
         ...statements,
         audit.finish(bottleSnapshot(bottleId, payload)),
+        // No-op writes must leave pending stock choices and Undo valid.
+        database
+          .update(bottles)
+          .set({ stockRevision: sql`${bottles.stockRevision}+1` })
+          .where(
+            and(
+              eq(bottles.id, bottleId),
+              exists(
+                database
+                  .select({ id: mcpToolAuditEvents.id })
+                  .from(mcpToolAuditEvents)
+                  .where(
+                    and(
+                      eq(mcpToolAuditEvents.id, audit.id),
+                      eq(mcpToolAuditEvents.affectedRecordCount, 1),
+                    ),
+                  ),
+              ),
+            ),
+          ),
         audit.read,
       ]);
       return bottleResult(results.at(-1));
@@ -524,6 +591,21 @@ function unchangedBlend(expected: NonNullable<ExpectedBottleFacts["grapeConstitu
     select (select count(*) from stored) = (select count(*) from observed)
       and not exists(select * from stored except select json_extract(value,'$.name'),
         json_extract(value,'$.percentage'), json_extract(value,'$.blendText') from observed))`;
+}
+
+function guardEdit(
+  context: OperationContext,
+  bottleId: string,
+  payload: BottlePatch,
+  revision: number | undefined,
+): SQL {
+  const facts = unchangedBottleFacts(context, bottleId, payload, payload.expected);
+  const guardReservation =
+    payload.status === "consumed" && (revision ?? payload.expected?.stockRevision) === undefined;
+  return sql`${facts}
+    and (${revision ?? null} is null or stock_revision = ${revision ?? null})
+    and (${payload.status ?? null} is null or status in ('in_stock','consumed'))
+    and (${guardReservation ? 1 : 0}=0 or reserved_for is null)`;
 }
 
 function unchangedBottleFacts(
@@ -678,7 +760,7 @@ function bottleSnapshot(bottleId: string, payload: BottlePatch = {}): SQL {
     fields.push(
       sql`'labelExtractionIds', json((select json_group_array(id) from (select id from label_extractions where bottle_id = ${bottles.id} order by id)))`,
     );
-  return sql`(select json_object(${sql.join(fields, sql`, `)}) from ${bottles}
+  return sql`(select json_patch(json_object(${sql.join(fields, sql`, `)}),json_object('reservedFor',${bottles.reservedFor},'needsPutAway',json(case when ${bottles.needsPutAway} then 'true' end))) from ${bottles}
     join ${wineVintages} on ${wineVintages.id} = ${bottles.wineVintageId}
     left join ${bottleLocations} on ${bottleLocations.bottleId} = ${bottles.id} where ${bottles.id} = ${bottleId})`;
 }
@@ -788,6 +870,8 @@ function bottleUpdateValues(
   wineVintageId: string | undefined,
 ) {
   return {
+    ...(payload.storageLocationId === undefined ? {} : { needsPutAway: false }),
+    ...(payload.status === "consumed" ? { reservedFor: null, needsPutAway: false } : {}),
     ...(payload.status === undefined ? {} : { status: payload.status }),
     ...(payload.bottle?.bottleNumber === undefined
       ? {}

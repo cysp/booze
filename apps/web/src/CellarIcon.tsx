@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 const paths = {
+  history: "M3 4v6h6M4 9a9 9 0 1 1 1 8m7-10v5l3 2",
   back: "M20 12H4m7-7-7 7 7 7",
   camera:
     "M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z",

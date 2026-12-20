@@ -137,6 +137,7 @@ export function CaptureArea({
       <LinkedCaptureReview
         key={linkedCapture.id}
         link={linkedCapture}
+        locations={locations}
         destination={destination}
         onShowAll={onShowAll}
         getAuthHeaders={getAuthHeaders}
@@ -201,6 +202,7 @@ export function CaptureArea({
         view={view}
         onViewChange={onViewChange}
         getAuthHeaders={getAuthHeaders}
+        locations={locations}
         destination={destination}
         writableSiteIds={writableSiteIds}
         onDelete={onDelete}
@@ -260,7 +262,12 @@ function CaptureForm({
         className="capture-inputs"
         disabled={isSaving || (photos.retryUnchanged && !photos.reselect)}
       >
-        <PhotoPicker photos={photos} />
+        <PhotoPicker
+          photos={photos}
+          onFirstPhoto={() => {
+            setForm(form);
+          }}
+        />
       </fieldset>
       <fieldset className="capture-inputs" disabled={locked}>
         <BottleLocationPicker
@@ -460,6 +467,7 @@ function useCaptureDetail(
 
 function LinkedCaptureReview({
   destination,
+  locations,
   link,
   onShowAll,
   getAuthHeaders,
@@ -472,6 +480,7 @@ function LinkedCaptureReview({
   "getAuthHeaders" | "writableSiteIds" | "onOpenBottle" | "onImport" | "onSaveReview"
 > & {
   readonly destination: CaptureDestination;
+  readonly locations: readonly LocationItem[];
   readonly link: CaptureLink;
   readonly onShowAll: () => void;
 }): ReactElement {
@@ -524,6 +533,7 @@ function LinkedCaptureReview({
           <AddedBottles capture={capture} onOpenBottle={onOpenBottle} />
           {canReview || dirty ? (
             <CaptureReview
+              locations={locations}
               destination={destination(capture)}
               capture={capture}
               getAuthHeaders={getAuthHeaders}
@@ -542,7 +552,9 @@ function LinkedCaptureReview({
 
 function PhotoPicker({
   photos,
+  onFirstPhoto,
 }: {
+  readonly onFirstPhoto: () => void;
   readonly photos: ReturnType<typeof useCapturePhotos>;
 }): ReactElement {
   const [fileSelectionMessage, setFileSelectionMessage] = useState<string | null>(null);
@@ -561,6 +573,7 @@ function PhotoPicker({
           ? `Only ${MAX_CAPTURE_FILES} photos can be attached. 1 extra file was not added.`
           : `Only ${MAX_CAPTURE_FILES} photos can be attached. ${result.rejectedCount} extra files were not added.`,
     );
+    if (files.length === 0 && result.files.length > 0) onFirstPhoto();
     photos.select(result.files);
     input.value = "";
   }
@@ -693,6 +706,7 @@ function CaptureDashboard({
   onViewChange,
   getAuthHeaders,
   destination,
+  locations,
   writableSiteIds,
   onDelete,
   onOpenBottle,
@@ -712,6 +726,7 @@ function CaptureDashboard({
   readonly onViewChange: ((view: "action" | "all") => void) | undefined;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly destination: CaptureDestination;
+  readonly locations: readonly LocationItem[];
   readonly writableSiteIds: ReadonlySet<string>;
   readonly onDelete: (captureId: string) => Promise<boolean>;
   readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
@@ -789,6 +804,7 @@ function CaptureDashboard({
               listed={listed.has(capture.id)}
               opened={opened.has(capture.id)}
               canWrite={writableSiteIds.has(capture.siteId)}
+              locations={locations}
               destination={destination}
               onOpenBottle={onOpenBottle}
               onImport={onImport}
@@ -859,6 +875,7 @@ function CaptureCard({
   canWrite,
   capture,
   destination,
+  locations,
   onOpenBottle,
   onImport,
   onSaveReview,
@@ -872,6 +889,7 @@ function CaptureCard({
   readonly canWrite: boolean;
   readonly capture: CaptureSummary;
   readonly destination: CaptureDestination;
+  readonly locations: readonly LocationItem[];
   readonly onOpenBottle: CaptureAreaProps["onOpenBottle"];
   readonly onImport: CaptureImportAction;
   readonly onSaveReview: CaptureReviewSaveAction;
@@ -1011,6 +1029,7 @@ function CaptureCard({
       ) : null}
       {detail !== null && (canReview || hasUnsavedReview || isReviewBusy) ? (
         <CaptureReview
+          locations={locations}
           destination={destination(detail)}
           capture={detail}
           getAuthHeaders={getAuthHeaders}

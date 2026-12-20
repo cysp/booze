@@ -195,3 +195,48 @@ it("releases the camera after intake even while the catalogue refresh is outstan
     });
   }
 });
+
+it.each(["different", "only server", "only browser"])(
+  "warns when the winning photo allocation differs (%s)",
+  async (scenario) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          data: {
+            allocation:
+              scenario === "only browser"
+                ? undefined
+                : { splits: [{ storageLocationId: null, quantity: 2 }] },
+          },
+        }),
+      ),
+    );
+    const completeMutation = vi.fn(async () => {
+      await Promise.resolve();
+    });
+    const { result } = renderHook(() =>
+      useCaptureController({
+        beginOperation: () => ({ completeMutation, setStatus: vi.fn<(message: string) => void>() }),
+        getAuthHeaders: async () => ({}),
+        refreshSites: vi.fn(),
+        writableSites: sitesFixture,
+      }),
+    );
+    await act(async () => {
+      expect(
+        await result.current.importCapture("capture", undefined, {
+          expectedReviewRevision: 0,
+          ...(scenario === "only server"
+            ? {}
+            : { allocation: { splits: [{ storageLocationId: "rack", quantity: 2 }] } }),
+        }),
+      ).toEqual({ ok: true, differentAllocation: true });
+    });
+    expect(completeMutation).toHaveBeenCalledWith({
+      refresh: "catalogue",
+      successMessage:
+        "This capture was already imported with different bottle details. Check the saved bottles in inventory.",
+    });
+  },
+);

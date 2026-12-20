@@ -94,6 +94,72 @@ function renderInventory(
 }
 
 describe("InventoryArea", () => {
+  it("previews the entire rack before committing an unfiltered move to a different same-site location", async () => {
+    const user = userEvent.setup();
+    const stock = {
+      query: "",
+      filtered: false,
+      blocked: false,
+      feedback: null,
+      change: vi.fn(),
+      send: vi.fn(),
+      dismiss: noop,
+    };
+    const editable = new Set(["site-owner"]);
+    const hidden = renderInventory(editable, inventoryFixtures.one, noop, undefined, "storage", {
+      stock,
+      varietalFilter: "Shiraz",
+    });
+    expect(screen.queryByRole("button", { name: "Move entire rack" })).not.toBeInTheDocument();
+    hidden.unmount();
+    const viewer = renderInventory(new Set(), inventoryFixtures.one, noop, undefined, "storage", {
+      stock,
+    });
+    expect(screen.queryByRole("button", { name: "Move entire rack" })).not.toBeInTheDocument();
+    viewer.unmount();
+    renderInventory(editable, inventoryFixtures.one, noop, undefined, "storage", { stock });
+    const line = { pick: "rack", rackId: "location-left", quantity: 56, stockKey: "complete-rack" };
+    const preview = vi.fn(async () =>
+      Response.json({
+        data: {
+          line,
+          wineCount: 12,
+          sizes: [
+            { volumeMl: 750, quantity: 55 },
+            { volumeMl: 1500, quantity: 1 },
+          ],
+          reserved: 2,
+          marked: 4,
+          positioned: 3,
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", preview);
+    await user.click(screen.getByRole("button", { name: "Move entire rack" }));
+    expect(preview).toHaveBeenCalledWith(
+      "/api/stock/rack",
+      expect.objectContaining({
+        body: JSON.stringify({ siteId: "site-owner", rackId: "location-left" }),
+      }),
+    );
+    expect(await screen.findByText(/55 × 750 ml · 1 × 1500 ml/u)).toBeVisible();
+    expect(screen.getByText(/including 2 reserved/u)).toBeVisible();
+    expect(screen.getByText(/clears 3 position notes/u)).toBeVisible();
+    const confirm = screen.getByRole("button", { name: "Move all 56, including marked" });
+    expect(stock.change).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("combobox", { name: "Move rack contents to" }));
+    expect(screen.queryByRole("option", { name: /Cupboard/u })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("option", { name: /Top shelf/u }));
+    await user.click(confirm);
+    expect(stock.change).toHaveBeenCalledExactlyOnceWith(
+      "site-owner",
+      expect.stringContaining("Left rack"),
+      [line],
+      { kind: "move", storageLocationId: "location-top" },
+      expect.stringContaining("Moved 56 bottles"),
+    );
+  });
+
   it("gives an empty cellar a direct first-site setup action", async () => {
     const user = userEvent.setup();
     const onCreateSite = vi.fn<() => void>();

@@ -81,6 +81,11 @@ export const bottleColumns = {
   lotCode: bottles.lotCode,
   bottleNotes: sql<string | null>`${bottles.notes}`.as("bottle_notes"),
   createdAt: bottles.createdAt,
+  stockRevision: bottles.stockRevision,
+  needsPutAway: bottles.needsPutAway,
+  reservedFor: bottles.reservedFor,
+  acquiredAt: bottles.acquiredAt,
+  supplier: bottles.supplier,
 };
 
 export const wineSummaryColumns = {
@@ -114,6 +119,11 @@ export const bottleSummaryColumns = {
   bottleNumber: bottleColumns.bottleNumber,
   volumeMl: bottleColumns.volumeMl,
   createdAt: bottleColumns.createdAt,
+  stockRevision: bottles.stockRevision,
+  needsPutAway: bottles.needsPutAway,
+  reservedFor: bottles.reservedFor,
+  acquiredAt: bottles.acquiredAt,
+  supplier: bottles.supplier,
 };
 
 // oxlint-disable-next-line typescript/explicit-module-boundary-types -- Preserve the exact generic selection and join types inferred by Drizzle.
