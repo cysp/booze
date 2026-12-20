@@ -117,6 +117,27 @@ function WineCard({
     wineOrigin(wine),
     wine.alcoholPercent === null ? null : `${wine.alcoholPercent}%`,
   ].filter(Boolean);
+  const inspect =
+    singleBottleId === null ? (
+      <button
+        className="browse-action"
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        {open ? "Hide bottles" : "Choose a bottle"}
+      </button>
+    ) : (
+      <Button
+        label="View details"
+        variant="secondary"
+        onClick={() => {
+          context.onOpenBottle({ id: singleBottleId });
+        }}
+      />
+    );
   return (
     <article
       className="bottle-card"
@@ -184,29 +205,12 @@ function WineCard({
               stock.map((row) => row.stockKey),
             ])}
             wine={wine}
+            inspect={inspect}
             stock={context.stock}
             context={context}
           />
-        ) : null}
-        {singleBottleId === null ? (
-          <button
-            className="browse-action"
-            type="button"
-            aria-expanded={open}
-            onClick={() => {
-              setOpen(!open);
-            }}
-          >
-            {open ? "Hide bottles" : "Choose a bottle"}
-          </button>
         ) : (
-          <Button
-            label="View details"
-            variant="secondary"
-            onClick={() => {
-              context.onOpenBottle({ id: singleBottleId });
-            }}
-          />
+          inspect
         )}
         {writable ? <RepeatStock wine={wine} context={context} remaining={remaining} /> : null}
       </div>
@@ -286,11 +290,13 @@ function RepeatStock({
 // Keep the initial card bounded. Fetch another group page only on request,
 // retaining the user's checked sources and their original membership keys.
 function WineActions({
+  inspect,
   wine,
   stock,
   context,
 }: {
   readonly wine: WineSummary;
+  readonly inspect: ReactElement;
   readonly stock: StockController;
   readonly context: WineContext;
 }): ReactElement {
@@ -327,6 +333,7 @@ function WineActions({
   }
   return (
     <StockActions
+      inspect={inspect}
       stock={stock}
       source={{ ...wine, stock: rows }}
       locations={context.locations}

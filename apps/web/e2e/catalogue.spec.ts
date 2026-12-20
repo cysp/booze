@@ -526,7 +526,8 @@ test("persists navigation and filters while remaining accessible at reduced moti
   await expectNoAxeViolations(page);
 
   const desktopFilters = page.locator(".filter-row").getByRole("combobox");
-  await expect(desktopFilters).toHaveCount(4);
+  await expect(desktopFilters).toHaveCount(5);
+  await expect(page.getByRole("combobox", { name: "Stock", exact: true })).toBeVisible();
   const segments = page.locator(".inventory-filters").getByRole("radio");
   await expect(segments).toHaveCount(4);
   expect(
