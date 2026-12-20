@@ -1,11 +1,11 @@
 import type { InventoryStatus } from "../shared/inventory-queries.ts";
-import { AddBottleMenu } from "./AddBottleMenu.tsx";
+import { AddBottles } from "./AddBottles.tsx";
 import type { ReactElement } from "react";
 import { CellarIcon } from "./CellarIcon.tsx";
 
 export type InventoryActions = {
   readonly onAddBottle: () => void;
-  readonly onOpenPhotos: (task: "photograph" | "action") => void;
+  readonly onOpenPhotos: (task: "action") => void;
   readonly photoCounts: { readonly actionable: number; readonly processing: number };
 };
 
@@ -33,14 +33,7 @@ export function InventoryHeader({
                 ? "Removed bottles"
                 : "Inventory"}
         </h2>
-        {canAdd ? (
-          <AddBottleMenu
-            onAddBottle={onAddBottle}
-            onPhotograph={() => {
-              onOpenPhotos("photograph");
-            }}
-          />
-        ) : null}
+        {canAdd ? <AddBottles onClick={onAddBottle} /> : null}
       </div>
       {photoCounts.actionable + photoCounts.processing > 0 && !queue && status === "in_stock" ? (
         <button

@@ -5,6 +5,7 @@ import {
   imageAssets,
   r2ObjectDeletionQueue,
   storageLocations,
+  wineVintages,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
 import { and, eq, sql } from "drizzle-orm";
@@ -31,6 +32,8 @@ const uploadFailureMessage =
   "Capture image upload did not complete. Submit the same photos again to resume, or delete this capture.";
 type UploadManifest = typeof captureImageUploads.$inferSelect;
 type CaptureIntakeInput = {
+  readonly intakeNote?: string | undefined;
+  readonly suggestedWineVintageId?: string | undefined;
   readonly delivery?: z.infer<typeof deliveryFieldsSchema>;
   readonly bucket: R2Bucket;
   readonly operationId: string;
@@ -64,6 +67,8 @@ export async function createBottleCapture(
   input: CaptureIntakeInput,
 ): Promise<CreateBottleCaptureResult> {
   const {
+    intakeNote,
+    suggestedWineVintageId,
     bucket,
     database,
     files,
@@ -96,6 +101,8 @@ export async function createBottleCapture(
       storageLocationId,
       positionHint,
       quantity,
+      intakeNote,
+      suggestedWineVintageId,
       ...input.delivery,
       images: fileFacts,
     }),
@@ -113,6 +120,15 @@ export async function createBottleCapture(
       if (location === undefined)
         throw new HTTPException(400, { message: "Storage location is not in the capture site" });
     }
+    if (suggestedWineVintageId !== undefined) {
+      const [wine] = await database
+        .select({ id: wineVintages.id })
+        .from(wineVintages)
+        .where(and(eq(wineVintages.id, suggestedWineVintageId), eq(wineVintages.siteId, siteId)))
+        .limit(1);
+      if (wine === undefined)
+        throw new HTTPException(400, { message: "Wine is not in the capture site" });
+    }
     captureId = crypto.randomUUID();
     const id = captureId;
     try {
@@ -121,6 +137,8 @@ export async function createBottleCapture(
         database.insert(bottleCaptures).values({
           id,
           workflowInstanceId: id,
+          intakeNote,
+          suggestedWineVintageId,
           ...input.delivery,
           siteId,
           userId,

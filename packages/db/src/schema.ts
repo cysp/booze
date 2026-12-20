@@ -429,6 +429,8 @@ export const bottleCaptures = sqliteTable(
     deliveryId: text("delivery_id"),
     acquiredAt: text("acquired_at"),
     supplier: text("supplier"),
+    intakeNote: text("intake_note"),
+    suggestedWineVintageId: text("suggested_wine_vintage_id"),
     workflowInstanceId: text("workflow_instance_id"),
     importedBottleIdsJson: text("imported_bottle_ids_json"),
     reviewCandidateJson: text("review_candidate_json"),

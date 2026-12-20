@@ -8,6 +8,7 @@ import type {
 import { calculateDrinkStatus, type DrinkStatus } from "../shared/drink-status.ts";
 export type { DrinkStatus } from "../shared/drink-status.ts";
 import type { BottleSummary } from "../shared/inventory-queries.ts";
+import type { WineOption } from "../shared/wine-options.ts";
 import type { VintageStatus } from "../shared/wine-identity.ts";
 import { validateBottleQuantity } from "../shared/quantity.ts";
 
@@ -27,6 +28,9 @@ export type {
 } from "../shared/catalogue-resources.ts";
 
 export type CaptureFormState = {
+  search?: string | undefined;
+  description?: string | undefined;
+  wine?: WineOption | undefined;
   delivery?:
     | { deliveryId: string; acquiredAt?: string | undefined; supplier?: string | undefined }
     | undefined;

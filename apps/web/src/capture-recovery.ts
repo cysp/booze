@@ -1,3 +1,4 @@
+import { wineOptionSchema } from "../shared/wine-options.ts";
 import { z } from "zod";
 import type { CaptureSummary } from "../shared/capture-read-resources.ts";
 import { reviewAllocationSchema, type ReviewAllocation } from "./allocation-draft.ts";
@@ -18,23 +19,29 @@ export type ReviewEdit = {
 const text = z.string();
 const selection = z.object({
   id: z.uuid(),
+  detailsOnly: z.boolean().optional(),
   operationId: text.optional(),
   reselect: z.boolean().optional(),
-  form: z.object({
-    siteId: text,
-    site: text,
-    storageLocationId: text,
-    location: text,
-    position: text,
-    quantity: text,
-    delivery: z
-      .object({
-        deliveryId: z.uuid(),
-        acquiredAt: z.iso.date().optional(),
-        supplier: text.optional(),
-      })
-      .optional(),
-  }),
+  form: z
+    .object({
+      siteId: text,
+      site: text,
+      storageLocationId: text,
+      location: text,
+      position: text,
+      quantity: text,
+      search: text.optional(),
+      description: text.optional(),
+      wine: wineOptionSchema.optional(),
+      delivery: z
+        .object({
+          deliveryId: z.uuid(),
+          acquiredAt: z.iso.date().optional(),
+          supplier: text.optional(),
+        })
+        .optional(),
+    })
+    .refine((form) => !form.wine || form.wine.siteId === form.siteId),
 });
 function photoKey(scope: string): string {
   return `booze:capture:photos:v1:${encodeURIComponent(scope)}`;
@@ -132,6 +139,14 @@ function readSelection(scope: string) {
   return selection.safeParse(read(photoKey(scope))).data;
 }
 
+export function storeIntakeDetails(scope: string, form: CaptureFormState): boolean {
+  return write(photoKey(scope), { id: crypto.randomUUID(), detailsOnly: true, form });
+}
+
+export function clearIntakeDetails(scope: string): void {
+  if (readSelection(scope)?.detailsOnly === true) write(photoKey(scope), null);
+}
+
 // A stable handle across changes to quantity or location avoids re-copying
 // photos. Never reattach a selection once its upload has been acknowledged.
 const handles = new WeakMap<readonly File[], string | null>();
@@ -142,7 +157,7 @@ export function clearCapturePhotos(scope: string, files?: readonly File[]): void
   if (files !== undefined) handles.set(files, null);
   if (id === undefined || id === null) return;
   if (current?.id === id) write(photoKey(scope), null);
-  void deletePhotos(id);
+  if (current?.detailsOnly !== true || current.id !== id) void deletePhotos(id);
 }
 
 // Write the exact receipt identity before POST. Never restore a previously
@@ -165,12 +180,17 @@ export async function persistPhotos(
   files: readonly File[],
   operationId?: string,
   reselect?: boolean,
+  edited = false,
 ): Promise<boolean> {
   const handle = handles.get(files);
   if (handle === null) return false;
   if (files.length === 0) {
     // A failed read retains its handle. Removal and access loss create a new empty selection.
-    if (handle === undefined) clearCapturePhotos(scope);
+    if (handle !== undefined) return true;
+    const current = readSelection(scope);
+    if (current && current.detailsOnly !== true) clearCapturePhotos(scope);
+    if (edited) return storeIntakeDetails(scope, form);
+    if (current?.detailsOnly === true) write(photoKey(scope), null);
     return true;
   }
   if (handle === undefined) clearCapturePhotos(scope);
@@ -208,6 +228,8 @@ export async function recoverPhotos(
     (pending && saved.operationId !== storedAdditionId("capture", scope, saved.form.siteId))
   )
     return null;
+  if (saved.detailsOnly === true && !pending)
+    return { files: [], form: saved.form, operationId: undefined, reselect: false };
   try {
     const files = await loadPhotos(saved.id);
     if (readSelection(scope)?.id !== saved.id) return null;

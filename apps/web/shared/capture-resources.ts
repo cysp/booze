@@ -82,6 +82,8 @@ export const captureResourceSchema = z
     positionHint: nullableText,
     quantity: number,
     status: z.enum(captureStatuses),
+    intakeNote: nullableText.optional(),
+    suggestedWineVintageId: nullableText.optional(),
     deliveryId: nullableText.optional(),
     acquiredAt: nullableText.optional(),
     supplier: nullableText.optional(),

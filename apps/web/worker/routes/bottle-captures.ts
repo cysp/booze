@@ -126,6 +126,16 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       bucket: context.env.IMAGE_BUCKET,
       database,
       files,
+      intakeNote: z
+        .string()
+        .trim()
+        .min(1)
+        .max(2000)
+        .optional()
+        .parse(stringField(formData, "intakeNote")),
+      suggestedWineVintageId: entityIdSchema
+        .optional()
+        .parse(stringField(formData, "suggestedWineVintageId")),
       delivery: deliveryFieldsSchema.parse({
         deliveryId: stringField(formData, "deliveryId"),
         acquiredAt: stringField(formData, "acquiredAt"),

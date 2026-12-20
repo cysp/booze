@@ -13,6 +13,7 @@ Booze is a private mobile-first wine-cellar catalogue with a React/Vite browser 
 - Individual bottle selection within grouped wines, full read-only details, and focused actions for movement, bottle facts, shared wine corrections, reassignment, consumption, restoration, and deletion.
 - Searchable consumed and removed bottles with [physical history](stock.md#bottle-history) across editors, assignments and reversals.
 - Site and nested-location creation, renaming, and deletion. Deleting a location preserves its bottles, captures, and child locations within the site.
+- [Add bottles](product.md) combines wine search, a free-text note, quantity, destination and optional photos. Manual additions and photo imports each require stock confirmation.
 - Sequential photo capture, recovery of unfinished uploads and review corrections after reload, stored originals, bounded image preparation, one extractor, retained evidence, and explicit confirmation before stock is added.
 - Capture summaries and selected details, bounded progress polling, repeatable launch, retry, and deletion with durable R2 cleanup.
 - Site-authorised MCP inventory and management tools using stored IDs and shared catalogue operations.

@@ -4,7 +4,7 @@ People count wines and reach for bottles. A six-pack adds six physical records. 
 
 ## Receive one wine at a time
 
-Use Add bottle for a single purchase, Add more for a known wine or Start a delivery for a mixed case. A delivery needs no name. Each save commits one wine independently. The progress panel counts added bottles, outstanding photo sets and bottles still to put away. Finishing clears the active session. It leaves each save and unfinished photo review intact.
+Use Add bottles for a single purchase, Add more for a known wine or Start a delivery for a mixed case. A delivery needs no name. Each save commits one wine independently. The progress panel counts added bottles, outstanding photo sets and bottles still to put away. Finishing clears the active session. It leaves each save and unfinished photo review intact.
 
 - Manual entry, repeat additions and reviewed photos share the same allocation rules. A photo upload alone never adds stock. A competing reviewer receives the winning receipt, including differences from their own proposed allocation.
 - A delivery remembers the last successful primary site and destination, optional supplier and acquisition date in the signed-in user's tab. Use only destinations that are still writable. Explicit choices, repeat stock and recovered drafts take precedence. Keep a photo tied to its original delivery. Never carry an individual number, quantity, lot, position or personal note into the next wine.
@@ -36,7 +36,7 @@ Count each wine and size. Leave unchecked groups blank and enter zero for an emp
 
 Counts stay in this browser tab, scoped to the signed-in person, site and location. Resume and review require a fresh authorised read. Review shows changes since the opening count, including arrivals, departures and updated bottles, even when the totals match. A changed or unavailable identified bottle needs particular attention. Clearing the count leaves confirmed changes intact.
 
-Counting leaves inventory unchanged. After review, confirm one identified move here or one missing bottle at a time. A shortage does not establish consumption. Check unidentified observations and reservations before removing stock. Pause and use Add bottle for genuinely new stock. Each correction checks the exact bottle revision and the whole reviewed rack again at commit. The usual Retry and Undo rules apply.
+Counting leaves inventory unchanged. After review, confirm one identified move here or one missing bottle at a time. A shortage does not establish consumption. Check unidentified observations and reservations before removing stock. Pause and use Add bottles for genuinely new stock. Each correction checks the exact bottle revision and the whole reviewed rack again at commit. The usual Retry and Undo rules apply.
 
 ## Trust a change
 

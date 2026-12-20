@@ -250,6 +250,8 @@ export async function getBottleCapture({
       status: bottleCaptures.status,
       supplier: bottleCaptures.supplier,
       acquiredAt: bottleCaptures.acquiredAt,
+      intakeNote: bottleCaptures.intakeNote,
+      suggestedWineVintageId: bottleCaptures.suggestedWineVintageId,
       deliveryId: bottleCaptures.deliveryId,
       workflowInstanceId: bottleCaptures.workflowInstanceId,
       importedBottleIdsJson: bottleCaptures.importedBottleIdsJson,

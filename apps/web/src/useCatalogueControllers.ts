@@ -63,11 +63,12 @@ export type RepeatWine = WineOption &
   Pick<InventoryItem, "siteName" | "storageLocationId" | "storageLocationName" | "volumeMl">;
 type BottleDialog =
   | { readonly kind: "closed" | "loading" }
-  | { readonly kind: "add"; readonly repeat?: RepeatWine }
+  | { readonly kind: "add"; readonly repeat?: RepeatWine; readonly intake?: CaptureFormState }
   | { readonly kind: "details"; readonly item: InventoryItem };
 
 export type BottleController = {
   readonly addAction: BottleAddAction;
+  readonly reviewIntake: (intake: CaptureFormState) => void;
   readonly openAddMore: (item: RepeatWine) => void;
   readonly cancelAddition: (siteId: string) => void;
   readonly deleteBottle: (item: InventoryItem) => Promise<boolean>;
@@ -76,7 +77,10 @@ export type BottleController = {
   readonly isSaving: boolean;
   readonly openBottleDetails: (item: { readonly id: string }) => Promise<void>;
   readonly openAddBottle: (location?: LocationItem) => void;
-  readonly saveBottle: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
+  readonly saveBottle: (
+    submission: BottleModalSubmit,
+    onSaved?: (form: FormState) => void,
+  ) => Promise<BottleModalSubmitResult>;
   readonly saveBottleEdit: (submission: BottleModalSubmit) => Promise<BottleModalSubmitResult>;
   readonly updateBottle: (request: {
     readonly item: InventoryItem;
@@ -85,6 +89,8 @@ export type BottleController = {
 };
 
 export type CaptureController = {
+  readonly finishManual: (intake: CaptureFormState, saved: FormState) => void;
+  readonly edited: boolean;
   readonly captureForm: CaptureFormState;
   readonly cancelAddition: (siteId: string) => void;
   readonly deleteCapture: (captureId: string) => Promise<boolean>;
@@ -205,7 +211,10 @@ export function useBottleController({
 
   useDefaultSite(writableSites, setAddFormDefaults);
 
-  async function saveBottle(submission: BottleModalSubmit): Promise<BottleModalSubmitResult> {
+  async function saveBottle(
+    submission: BottleModalSubmit,
+    onSaved?: (form: FormState) => void,
+  ): Promise<BottleModalSubmitResult> {
     const { setStatus, completeMutation } = beginOperation();
     if (submission.kind !== "add")
       return { ok: false, message: "Choose Add bottle to create a bottle." };
@@ -288,6 +297,7 @@ export function useBottleController({
     } finally {
       setIsSaving(false);
     }
+    onSaved?.(form);
     await completeMutation({ refresh: "catalogue", successMessage: "Bottle saved." });
     return { ok: true };
   }
@@ -479,6 +489,7 @@ export function useBottleController({
     showDialog({ kind: "add" });
   }
 
+  const intake = dialog.kind === "add" ? dialog.intake : undefined;
   const repeat = dialog.kind === "add" ? dialog.repeat : undefined;
   return {
     addAction: {
@@ -495,7 +506,21 @@ export function useBottleController({
               location: repeat.storageLocationName ?? "",
               bottleVolumeMl: String(repeat.volumeMl),
             },
-      wine: repeat === undefined ? undefined : wineOptionSchema.parse(repeat),
+      wine: repeat === undefined ? intake?.wine : wineOptionSchema.parse(repeat),
+      ...(intake === undefined ? {} : { intake }),
+    },
+    reviewIntake(form) {
+      setOpenedForm({
+        ...initialFormState,
+        siteId: form.siteId,
+        site: form.site,
+        location: form.location,
+        storageLocationId: form.storageLocationId,
+        position: form.position,
+        quantity: form.quantity,
+        bottleNotes: captureEvidence(form).intakeNote ?? "",
+      });
+      showDialog({ kind: "add", intake: form });
     },
     openAddMore(item) {
       showDialog({ kind: "add", repeat: item });
@@ -548,13 +573,25 @@ function useCaptureForm(
     );
   }, [writableSites]);
   return {
+    edited: draft !== undefined,
     captureForm: draft ?? defaults,
+    finishManual: (intake: CaptureFormState, saved: FormState) => {
+      if (!intake.delivery) setStandalone(saved);
+      setDraft((current) => (current === intake ? undefined : current));
+    },
     setCaptureForm: setDraft,
     submitted: (form: CaptureFormState) => {
       if (form.delivery === undefined) setStandalone(form);
       else delivery.remember(form.delivery.deliveryId, form);
       setDraft((current) => (current === form ? undefined : current));
     },
+  };
+}
+
+function captureEvidence(form: CaptureFormState) {
+  return {
+    suggestedWineVintageId: form.wine?.wineVintageId,
+    intakeNote: (form.description ?? "").trim() || undefined,
   };
 }
 
@@ -573,6 +610,10 @@ function captureBody(
   }
   formData.append("positionHint", form.position);
   formData.append("quantity", String(quantity));
+  const evidence = captureEvidence(form);
+  if (evidence.intakeNote !== undefined) formData.append("intakeNote", evidence.intakeNote);
+  if (evidence.suggestedWineVintageId !== undefined)
+    formData.append("suggestedWineVintageId", evidence.suggestedWineVintageId);
   if (context) {
     formData.append("deliveryId", context.deliveryId);
     if (context.acquiredAt !== undefined) formData.append("acquiredAt", context.acquiredAt);
@@ -600,7 +641,7 @@ export function useCaptureController({
   readonly trackPendingCapture?: (captureId: string) => void;
 }): CaptureController {
   const delivery = useDelivery();
-  const { captureForm, setCaptureForm, submitted } = useCaptureForm(
+  const { captureForm, setCaptureForm, submitted, finishManual, edited } = useCaptureForm(
     writableSites,
     locations,
     delivery,
@@ -641,6 +682,7 @@ export function useCaptureController({
           positionHint: form.position,
           quantity: quantity.value,
           ...form.delivery,
+          ...captureEvidence(form),
           images: await Promise.all(
             files.map(async (file) => ({
               name: file.name,
@@ -878,6 +920,8 @@ export function useCaptureController({
 
   return {
     captureForm,
+    edited,
+    finishManual,
     cancelAddition: addition.clear,
     deleteCapture,
     importCapture,

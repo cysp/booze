@@ -9,7 +9,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ matrix.suite == 'browser' && 15 || 10 }}
     strategy:
       fail-fast: false
       matrix:
