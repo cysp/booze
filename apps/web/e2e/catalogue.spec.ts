@@ -525,11 +525,16 @@ test("persists navigation and filters while remaining accessible at reduced moti
   ).toBe(true);
   await expectNoAxeViolations(page);
 
+  await page.setViewportSize({ width: 960, height: 720 });
   const desktopFilters = page.locator(".filter-row").getByRole("combobox");
   await expect(desktopFilters).toHaveCount(5);
   await expect(page.getByRole("combobox", { name: "Stock", exact: true })).toBeVisible();
   const segments = page.locator(".inventory-filters").getByRole("radio");
-  await expect(segments).toHaveCount(4);
+  const labels = ["Wines", "By location", "In stock", "Consumed", "Removed"];
+  await expect(segments).toHaveCount(labels.length);
+  for (const [index, label] of labels.entries()) {
+    await expect(segments.nth(index)).toHaveAccessibleName(label);
+  }
   expect(
     await segments.evaluateAll((buttons) =>
       buttons.every((button) =>
