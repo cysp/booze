@@ -1,3 +1,4 @@
+import { labelPreviewSchema } from "./label-evidence.ts";
 import { z } from "zod";
 import { bottleResourceSchema } from "./catalogue-resources.ts";
 import { drinkStatuses } from "./drink-status.ts";
@@ -100,6 +101,7 @@ export const wineSummarySchema = bottleSummarySchema
     bottleCount: z.number().int().positive(),
     singleBottleId: z.string().nullable(),
     stock: stockPreviewSchema,
+    labelPreview: labelPreviewSchema.optional(),
   })
   .readonly();
 export type WineSummary = z.infer<typeof wineSummarySchema>;

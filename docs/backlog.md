@@ -1,6 +1,6 @@
 # Booze delivery backlog
 
-**Next release — find the right wine and inspect its evidence.** Build on the [current inventory and drink queue](product.md#catalogue-reads). Keep stocktaking possible without requiring a catalogue rewrite or new data sources.
+**Next release — reconcile a rack over multiple visits.** Build on the [current inventory and drink queue](product.md#catalogue-reads). Keep stocktaking possible without requiring a catalogue rewrite or new data sources.
 
 The order below is a recommendation. [Product requirements](product.md) define current behaviour and [implementation status](status.md) records what ships. The acceptance examples here are proposed tests. Use synthetic cellars for development and keep private records and photos out of the repository.
 
@@ -8,20 +8,11 @@ The order below is a recommendation. [Product requirements](product.md) define c
 
 [Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
 
-| Order | Outcome                                          | Why here                                                                                        |
-| ----- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| 4     | Search across fields and compare original labels | Resolve ambiguous stock before editing it.                                                      |
-| 5     | Reconcile a rack over multiple visits            | Build on single-group discrepancy reports and explicit corrections.                             |
-| 6     | Resolve competing edits                          | Keep local work through shared corrections and reconfirm changed scope.                         |
-| 7     | Explain the history of a bottle                  | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
-
-### 4. Find the right record and inspect its evidence
-
-Ship in two increments. First support accent-insensitive, Unicode-aware discovery and tokens across producer, wine and location fields. Keep original spelling, exact identifiers and literal punctuation. Share the rules between browser and MCP search. Measure cost before adding an index. Keep the [identity comparison](../apps/web/worker/api/wine-matches.ts) conservative.
-
-Then make the original label reachable from bottle details and matching choices. Show the capture, what was read and what the reviewer accepted. Derive links from retained evidence. After reassignment, distinguish evidence about that physical bottle from evidence about its current shared wine. Add lazy thumbnails to cards only where the association is clear.
-
-**Acceptance.** Search for `Étoile` using `étoile` and `etoile`, match `Blanc Shelf` across fields, and test literal `%`, `_` and quotes. Distinguish two identically titled records by human-readable evidence. Never infer a merge or fetch another site's image. Missing, deleted and ambiguous photos have a useful fallback. The first inventory page never downloads full originals.
+| Order | Outcome                               | Why here                                                                                        |
+| ----- | ------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 5     | Reconcile a rack over multiple visits | Build on single-group discrepancy reports and explicit corrections.                             |
+| 6     | Resolve competing edits               | Keep local work through shared corrections and reconfirm changed scope.                         |
+| 7     | Explain the history of a bottle       | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
 
 ### 5. Check a rack against reality
 

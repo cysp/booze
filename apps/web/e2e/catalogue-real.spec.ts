@@ -258,7 +258,8 @@ test("retries a lost addition acknowledgement with the committed native D1 recei
 test("reviews a photo capture before committing the corrected bottles through the local Worker", async ({
   page,
   localCatalogue,
-}) => {
+}, testInfo) => {
+  test.setTimeout(60_000);
   const { firstLocationId, siteId, siteName } = localCatalogue;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -397,6 +398,47 @@ test("reviews a photo capture before committing the corrected bottles through th
   await expect(page.getByRole("heading", { name: "All captures" })).toBeFocused();
   await page.getByRole("button", { name: "View capture details" }).click();
   await openAddedBottle(0);
+
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/bottle-capture-image")
+      requests.push(request.postData() ?? "");
+  });
+  await page.goto("/");
+  const preview = page.getByRole("button", { name: /View label photos/u });
+  await expect(preview).toBeVisible();
+  await expect.poll(() => requests.length).toBeGreaterThan(0);
+  expect(requests.every((body) => new URLSearchParams(body).get("preview") === "1")).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("label-card.png") });
+  await preview.click();
+  await expect(page.getByText("Confirmed at import")).toBeVisible();
+  await page.getByRole("button", { name: /Hide label photos/u }).click();
+  await page.getByRole("button", { name: "Choose a bottle" }).click();
+  await page.getByRole("button", { name: "View details for bottle 1" }).click();
+  const dialog = page.getByRole("dialog", { name: "Bottle details" });
+  await dialog.getByText("Label photos and review").click();
+  const reading = dialog
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Label reading" }) })
+    .last();
+  await expect(reading.getByText("Producer", { exact: true })).toBeVisible();
+  const accepted = dialog
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Confirmed at import" }) })
+    .last();
+  await expect(accepted.getByText("Corrected producer", { exact: true })).toBeVisible();
+  await expect(accepted.getByText("Estate Reserve", { exact: true })).toBeVisible();
+  await reading.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("label-review.png") });
+  const [image] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/bottle-capture-image") &&
+        response.request().postData()?.includes("original=1") === true,
+    ),
+    dialog.getByRole("button", { name: "Open original photo label.png" }).click(),
+  ]);
+  expect(await image.body()).toEqual(labelPhoto);
 });
 
 test("replays interrupted photo intake after reload and restores review edits without adding stock", async ({

@@ -78,6 +78,10 @@ export async function listBottleCaptures({
     input,
     toolName: "bottle-captures",
   });
+  const captureImages = sql`from ${bottleCaptureImages}
+    join ${imageAssets} on ${imageAssets.id} = ${bottleCaptureImages.imageAssetId}
+    where ${bottleCaptureImages.captureId} = ${bottleCaptures.id}
+      and ${imageAssets.siteId} = ${bottleCaptures.siteId}`;
   const summaryQuery = database
     .select({
       id: bottleCaptures.id,
@@ -91,13 +95,9 @@ export async function listBottleCaptures({
       errorMessage: bottleCaptures.errorMessage,
       createdAt: bottleCaptures.createdAt,
       updatedAt: bottleCaptures.updatedAt,
-      imageCount: sql<number>`(SELECT count(*) FROM ${bottleCaptureImages}
-        WHERE ${bottleCaptureImages.captureId} = ${bottleCaptures.id})`
-        .mapWith(Number)
-        .as("image_count"),
+      imageCount: sql<number>`(SELECT count(*) ${captureImages})`.mapWith(Number).as("image_count"),
       previewImageAssetId: sql<string | null>`(SELECT ${bottleCaptureImages.imageAssetId}
-        FROM ${bottleCaptureImages}
-        WHERE ${bottleCaptureImages.captureId} = ${bottleCaptures.id}
+        ${captureImages}
         ORDER BY ${bottleCaptureImages.sortOrder} LIMIT 1)`.as("preview_image_asset_id"),
     })
     .from(bottleCaptures)
@@ -324,7 +324,9 @@ export async function getCaptureForWorkflow({
     })
     .from(bottleCaptureImages)
     .innerJoin(imageAssets, eq(bottleCaptureImages.imageAssetId, imageAssets.id))
-    .where(eq(bottleCaptureImages.captureId, captureId))
+    .where(
+      and(eq(bottleCaptureImages.captureId, captureId), eq(imageAssets.siteId, capture.siteId)),
+    )
     .orderBy(bottleCaptureImages.sortOrder);
 
   return { ...capture, images };
@@ -368,6 +370,13 @@ export async function getCaptureImageObject({
       and(
         eq(bottleCaptureImages.captureId, captureId),
         eq(bottleCaptureImages.imageAssetId, imageAssetId),
+        eq(imageAssets.siteId, bottleCaptures.siteId),
+        original
+          ? undefined
+          : sql`(${imageAssets.thumbnailR2Key} is null or not exists (
+              select 1 from image_assets other where other.r2_key = ${imageAssets.thumbnailR2Key}
+                or (other.site_id <> ${imageAssets.siteId} and other.thumbnail_r2_key = ${imageAssets.thumbnailR2Key})
+            ))`,
         eq(siteMemberships.userId, userId),
       ),
     )
@@ -831,7 +840,13 @@ async function listCaptureImages({
     .innerJoin(imageAssets, eq(bottleCaptureImages.imageAssetId, imageAssets.id))
     .innerJoin(bottleCaptures, eq(bottleCaptureImages.captureId, bottleCaptures.id))
     .innerJoin(siteMemberships, eq(bottleCaptures.siteId, siteMemberships.siteId))
-    .where(and(eq(siteMemberships.userId, userId), eq(bottleCaptures.id, captureId)))
+    .where(
+      and(
+        eq(siteMemberships.userId, userId),
+        eq(bottleCaptures.id, captureId),
+        eq(imageAssets.siteId, bottleCaptures.siteId),
+      ),
+    )
     .orderBy(bottleCaptureImages.sortOrder);
 
   const imagesByCapture = new Map<string, CaptureImageResource[]>();

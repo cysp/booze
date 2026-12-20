@@ -522,22 +522,27 @@ async function readCaptureImage(context: Context<{ Bindings: Bindings }>) {
     context.req.method === "POST"
       ? new URLSearchParams(new TextDecoder().decode(await readRequestBytes(context.req.raw)))
       : null;
+  const preview =
+    parameters?.getAll("preview").includes("1") === true ||
+    context.req.queries("preview")?.includes("1") === true;
   const image = await getCaptureImageObject({
     captureId: entityIdSchema.parse(parameters?.get("captureId") ?? context.req.param("captureId")),
     database,
     imageAssetId: entityIdSchema.parse(
       parameters?.get("imageAssetId") ?? context.req.param("imageAssetId"),
     ),
-    original: (parameters?.get("original") ?? context.req.query("original")) === "1",
+    original: !preview && (parameters?.get("original") ?? context.req.query("original")) === "1",
     userId: authenticatedUser.userId,
   });
+  if (preview && image.needsThumbnail && context.env.IMAGES === undefined) {
+    throw new HTTPException(404, { message: "Capture preview unavailable" });
+  }
   const object = await context.env.IMAGE_BUCKET.get(image.r2Key);
   if (object === null) {
     throw new HTTPException(404, { message: "Capture image object not found" });
   }
-  const response = new Response(object.body, { headers: { "content-type": image.contentType } });
-  if (image.needsThumbnail && context.env.IMAGES !== undefined && response.body !== null) {
-    const bytes = response.body.pipeThrough(
+  if (image.needsThumbnail && context.env.IMAGES !== undefined) {
+    const bytes = object.body.pipeThrough(
       new TransformStream<unknown, Uint8Array>({
         transform(chunk, controller) {
           if (!(chunk instanceof Uint8Array))
@@ -553,5 +558,5 @@ async function readCaptureImage(context: Context<{ Bindings: Bindings }>) {
       headers: { "content-type": thumbnail.contentType() },
     });
   }
-  return response;
+  return new Response(object.body, { headers: { "content-type": image.contentType } });
 }

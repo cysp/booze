@@ -1,6 +1,8 @@
+// oxlint-disable import/max-dependencies -- Inventory cards compose wine headings, stock controls and bottle selection.
 import { Badge, type BadgeVariant } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { useState, type ReactElement } from "react";
+import { WineHeading } from "./WineHeading.tsx";
 import { StockActions, type StockController } from "./StockActions.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 import { fetchCatalogueQuery } from "./useReadPage.ts";
@@ -146,15 +148,7 @@ function WineCard({
       data-inventory-bottle-ids={singleBottleId ?? undefined}
       tabIndex={-1}
     >
-      <div className="wine-heading">
-        <h4>{bottleTitle(wine)}</h4>
-        <strong>{countLabel(bottleCount, "bottle")}</strong>
-      </div>
-      {ambiguous ? (
-        <p className="field-hint">
-          Record ID <bdi>{wine.wineVintageId}</bdi>
-        </p>
-      ) : null}
+      <WineHeading wine={wine} ambiguous={ambiguous} getAuthHeaders={context.getAuthHeaders} />
       <div className="wine-window">
         {wine.status === "consumed" ? (
           <Badge label="Consumed" variant="neutral" />

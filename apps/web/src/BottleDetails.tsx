@@ -1,8 +1,10 @@
+// oxlint-disable import/max-dependencies -- Details compose record facts, label evidence, and focused stock and editing actions.
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { useRef, useState, type ReactElement, type ReactNode } from "react";
 import { StockActions, physicalStockStatus, type StockController } from "./StockActions.tsx";
+import { LabelEvidence } from "./LabelEvidence.tsx";
 import { BottleModal } from "./BottleModal.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import type {
@@ -234,6 +236,12 @@ export function BottleDetails({
             </details>
           </>
         ) : null}
+        <LabelEvidence
+          siteId={item.siteId}
+          wineVintageId={item.wineVintageId}
+          bottleId={item.id}
+          getAuthHeaders={getAuthHeaders}
+        />
         <FactSection
           title="Physical bottle"
           facts={[

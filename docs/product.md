@@ -143,7 +143,17 @@ The browser requests the active area's pages and loads more only on demand. On p
 
 Counts and summaries reflect the same database read within a page. Later pages reflect live stock. Another person's edits can change sort order or membership between reads. The browser requests a refresh on changed totals, repeated identities or an incomplete final page. A change that leaves counts and ordering consistent can remain unseen until refresh. Wine inventory cursors also bind the UTC year. The two inventory endpoints accept equivalent JSON queries at their `/query` paths for long IDs and tokens.
 
-Free-text search runs over stored wine, bottle, location, review, and award facts, including fields omitted from summaries. Search treats `%`, `_`, and quotes literally; SQLite folds ASCII case, while other Unicode text requires matching case.
+Free-text search in the browser and MCP matches all whitespace-separated terms in any order. Each term is a literal substring of a stored fact. For example, `etoile Blanc Shelf` can match the producer Étoile, the wine Blanc and a parent location Shelf. A second bottle cannot supply a missing term. Search includes wine, grape, bottle, location, review and award facts omitted from summaries. Punctuation such as `%`, `_`, quotes and brackets is literal.
+
+Discovery folds simple case and common Latin, Greek and Cyrillic accents, including decomposed accents. It does not transliterate or expand spellings such as ß to ss. Named MCP filters retain single-value substring matching. Stored spelling, identifiers, cursor ordering and [identity comparison](../apps/web/worker/api/wine-matches.ts) are unchanged.
+
+### Original label evidence
+
+Bottle details, possible matches and selected wines offer label photos and the retained reading alongside facts recorded at import. A saved human review is distinguished from historical imports where confirmation is uncertain. Selecting an existing wine leaves its shared facts intact. Bottle numbers and notes may apply to only one bottle in a delivery.
+
+`POST /api/label-evidence` pages authorised capture references for a site and wine, optionally including an exact bottle. Both retained ID lists must agree with the completed import. A reassigned bottle keeps its physical evidence distinct from its current wine's captures. The original wine keeps its receipt even with no stock. Missing or contradictory links never infer identity. A visible wine card requests a thumbnail only for a single unambiguous capture with unchanged assignments. If the preview is unavailable the user can still inspect the evidence. Full originals require an explicit action.
+
+### Inventory navigation
 
 The inventory has In stock and Consumed views. The URL retains the chosen view and its search, site, location, grape, and grouping choices across navigation. Drinking-window filters apply to in-stock bottles. Consumed history records current consumed status; the data model does not supply a consumption date. Restoring a bottle returns that same stored ID to inventory, retaining its location if it still exists.
 
