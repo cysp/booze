@@ -7,10 +7,47 @@
     background: var(--color-background-body);
     color: var(--color-text-primary);
     scrollbar-gutter: stable;
+    --cellar-display: Georgia, "Times New Roman", serif;
+    --cellar-max-width: 1160px;
+    --cellar-gutter: clamp(1rem, 3vw, 2rem);
+    --cellar-shadow: 0 2px 5px light-dark(#3f272208, #0002);
+    --cellar-tint: light-dark(#f3e4e7, #482c36);
   }
 
   body {
     margin: 0;
+  }
+
+  .cellar-nav,
+  .app-content {
+    width: min(100%, var(--cellar-max-width));
+    margin-inline: auto;
+    padding-inline: var(--cellar-gutter);
+  }
+
+  .cellar-nav {
+    padding-block: var(--spacing-4);
+  }
+
+  .cellar-brand {
+    gap: var(--spacing-3);
+    padding-inline: 0;
+    --text-large-size: 1.5rem;
+    --text-large-leading: 1.1;
+    --text-supporting-leading: 1.3;
+  }
+
+  .cellar-brand > span:last-child {
+    font-family: var(--cellar-display);
+    letter-spacing: -0.025em;
+  }
+
+  .cellar-brand > span:last-child > span:first-child {
+    font-family: var(--font-family-body);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-size: 0.6875rem;
   }
 
   .brand-logo {
@@ -50,59 +87,175 @@
 
   .app-content {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--spacing-5);
-    width: min(100%, 1180px);
-    margin-inline: auto;
-    padding: var(--spacing-5);
+    padding-block-end: var(--spacing-8);
   }
 
   .cellar-status,
-  .workspace-header p {
+  .workspace-header p,
+  .card-title p,
+  .location-card p {
     margin: 0;
     color: var(--color-text-secondary);
-    font-family: var(--font-family-body);
-    font-size: var(--text-supporting-size);
-    font-weight: var(--text-supporting-weight);
-    line-height: var(--text-supporting-leading);
+    line-height: var(--text-body-leading);
+  }
+
+  .cellar-status {
+    padding: var(--spacing-3) var(--spacing-4);
+    border-radius: var(--radius-element);
+    background: var(--color-neutral);
+  }
+
+  .hero-band {
+    color: #fff9ef;
+    background: linear-gradient(112deg, #4a152a, #712541 60%, #582037);
+    border-radius: var(--radius-container);
+    padding-block: var(--spacing-4);
   }
 
   .hero-band dl {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--spacing-2);
     margin: 0;
   }
 
-  .hero-band button {
-    min-height: 44px;
-    min-width: 44px;
-  }
   .hero-band dl > div {
     display: grid;
-    gap: var(--spacing-1);
-    min-width: 0;
-    border-inline-start: 1px solid var(--color-border);
-    padding-inline-start: var(--spacing-3);
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: end;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .hero-band dl > div + div {
+    border-inline-start: 1px solid #ffebdd40;
   }
 
   .hero-band dt {
-    align-self: end;
-    color: var(--color-text-secondary);
-    font-family: var(--font-family-body);
-    font-size: var(--text-supporting-size);
-    font-weight: var(--text-supporting-weight);
-    line-height: var(--text-supporting-leading);
+    color: #ffe1da;
+    font-size: var(--text-body-size);
+    font-weight: var(--font-weight-medium);
   }
 
   .hero-band dd {
     display: flex;
     align-items: center;
     min-height: 44px;
+    min-width: 0;
+    max-width: 100%;
     margin: 0;
-    font-family: var(--font-family-heading);
-    font-size: var(--text-heading-2-size);
-    font-weight: var(--text-heading-2-weight);
-    line-height: var(--text-heading-2-leading);
+    font: 600 clamp(1.375rem, 6.5vw, 2rem) / 1.15 var(--font-family-body);
+    font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .hero-band button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-1);
+    min-height: 44px;
+    min-width: 44px;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-element);
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    background-color: transparent;
+  }
+
+  .hero-band button span {
+    min-width: 0;
+  }
+
+  .hero-band .cellar-icon {
+    color: #ffdbd4;
+  }
+
+  .hero-band button:is(:hover, :focus-visible) {
+    background-color: #ffffff1a;
+  }
+
+  .hero-band button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  .cellar-tabs {
+    margin-block-start: calc(-1 * var(--spacing-3));
+  }
+
+  .cellar-tabs .astryx-tab {
+    min-height: 48px;
+    gap: var(--spacing-2);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .cellar-tabs [aria-current="true"] {
+    color: var(--color-accent);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .cellar-tabs .astryx-tab-indicator {
+    height: 3px;
+  }
+
+  .cellar-icon {
+    flex-shrink: 0;
+  }
+
+  .workspace-header h2,
+  .linked-capture > h2,
+  .auth-panel h1,
+  .astryx-dialog-header h2,
+  .astryx-empty-state-title {
+    font-family: var(--cellar-display);
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    overflow-wrap: anywhere;
+  }
+
+  .astryx-dialog-header h2,
+  .astryx-empty-state-title {
+    font-size: 1.5rem;
+  }
+
+  .astryx-dialog .astryx-layout-header {
+    --layout-padding-own-outer-x: 0px;
+  }
+
+  .astryx-button {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  :is(.card-actions, .dialog-actions, .capture-card, .management-section form) > .astryx-button,
+  :where(.astryx-button[data-variant="primary"]) {
+    min-height: 40px;
+  }
+
+  .astryx-button[data-variant="ghost"] {
+    color: var(--color-accent);
+  }
+
+  .astryx-text-input,
+  .astryx-selector {
+    min-height: 38px;
+  }
+
+  .astryx-empty-state,
+  .inventory-list,
+  .location-grid,
+  .capture-card,
+  .capture-file-control {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-container);
+    background: var(--color-background-surface);
+    box-shadow: var(--cellar-shadow);
   }
 
   .workspace,
@@ -133,11 +286,53 @@
     margin: 0;
   }
 
-  .inventory-controls {
+  .management-section,
+  .workspace,
+  .capture-card,
+  .location-card {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .section-heading h3,
+  .capture-list-header h3,
+  .group-heading h3 {
+    font-family: var(--cellar-display);
+    font-size: 1.3125rem;
+    letter-spacing: -0.015em;
+  }
+
+  .section-heading::after,
+  .group-heading::after {
+    content: "";
+    flex: 1;
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  .management-section {
+    align-content: start;
+  }
+
+  .management-section > form {
+    gap: var(--spacing-3);
+  }
+
+  .management-workspace .workspace-header p {
+    color: var(--color-accent);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .location-card > div:first-child h3,
+  .selected-wine h3 {
+    margin: 0;
+  }
+
+  .location-card > div:first-child {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--spacing-3);
-    justify-content: flex-end;
+    gap: var(--spacing-2);
+    align-items: baseline;
+    justify-content: space-between;
   }
 
   .field-row {
@@ -146,11 +341,16 @@
     gap: var(--spacing-4);
   }
 
+  .capture-facts,
+  .management-section .field-row,
+  .bottle-quantity {
+    align-items: end;
+  }
+
   .inventory-group {
     gap: var(--spacing-2);
   }
 
-  .group-heading,
   .nested-heading {
     border-bottom: 1px solid var(--color-border);
     padding-block-end: var(--spacing-2);
@@ -177,9 +377,6 @@
   .location-grid {
     display: grid;
     overflow: hidden;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-container);
-    background: var(--color-background-surface);
   }
 
   .bottle-card,
@@ -194,9 +391,16 @@
     background: var(--color-background-surface);
   }
 
-  .capture-card {
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-container);
+  .card-title {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--spacing-2);
+  }
+
+  .capture-thumbnails:empty {
+    display: none;
   }
 
   .bottle-card:last-child,
@@ -204,7 +408,8 @@
     border-bottom: 0;
   }
 
-  .card-actions {
+  .card-actions,
+  .dialog-actions {
     flex-wrap: wrap;
   }
 
@@ -238,7 +443,16 @@
   .destructive-dialog-content {
     display: grid;
     gap: var(--spacing-4);
-    padding: var(--spacing-5);
+    padding-block: var(--spacing-3) var(--spacing-4);
+  }
+
+  .destructive-dialog-content .field-hint {
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-leading);
+  }
+
+  .destructive-dialog-content .dialog-actions {
+    justify-content: flex-end;
   }
 
   .capture-thumbnails,
@@ -272,20 +486,23 @@
     flex: 1 0 auto;
   }
 
-  .capture-form .capture-facts,
   .field-row.bottle-quantity {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   }
 
+  .capture-form .capture-facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: var(--spacing-3);
+  }
+
   .capture-file-control {
     align-items: center;
-    background: var(--color-background-surface);
-    border: var(--border-width) solid var(--color-border-emphasized);
-    border-radius: var(--radius-element);
+    border-style: dashed;
+    border-color: var(--color-border-emphasized);
     display: flex;
     gap: var(--spacing-3);
     justify-content: space-between;
-    padding: var(--spacing-3);
+    padding: var(--spacing-4);
   }
 
   .capture-file-control label {
@@ -300,13 +517,13 @@
   .capture-file-control label span,
   .capture-file-control p {
     color: var(--color-text-secondary);
-    font-weight: var(--font-weight-regular);
+    font-weight: var(--font-weight-normal);
   }
 
   .capture-file-control p {
     font-family: var(--font-family-body);
-    font-size: var(--text-caption-size);
-    line-height: var(--text-caption-leading);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-leading);
     margin: var(--spacing-1) 0 0;
   }
 
@@ -331,8 +548,8 @@
   .capture-card dl,
   .location-card dl {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--spacing-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+    gap: var(--spacing-2);
     margin: 0;
   }
 
@@ -356,12 +573,12 @@
   }
 
   .capture-needs_review {
-    border-color: var(--color-border-warning);
+    border-inline-start: 4px solid var(--color-border-warning);
   }
 
   .capture-failed,
   .capture-upload_failed {
-    border-color: var(--color-border-error);
+    border-inline-start: 4px solid var(--color-border-error);
   }
 
   .inline-edit {
@@ -376,7 +593,9 @@
     gap: var(--spacing-2);
     border-inline-start: 4px solid var(--color-border-error);
     padding: var(--spacing-4);
-    background: var(--color-background-card);
+    background: var(--color-error-muted);
+    color: var(--color-on-error-muted);
+    border-radius: var(--radius-element);
   }
 
   .load-error p {
@@ -428,30 +647,89 @@
     }
   }
 
+  @media (min-width: 960px) {
+    .management-workspace {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      column-gap: var(--spacing-8);
+    }
+
+    .management-workspace .workspace-header {
+      grid-column: 1 / -1;
+    }
+
+    .capture-form {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: var(--spacing-6);
+    }
+
+    .capture-form > :not(.capture-inputs) {
+      grid-column: 1 / -1;
+    }
+
+    .capture-file-control {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+      text-align: center;
+    }
+  }
+
   @media (max-width: 760px) {
     .app-content {
       gap: var(--spacing-4);
-      padding: var(--spacing-3);
     }
 
-    .field-row,
-    .capture-card dl,
-    .location-card dl {
+    .cellar-nav,
+    .hero-band {
+      padding-block: var(--spacing-3);
+    }
+
+    .hero-band dt {
+      font-size: 0.8125rem;
+    }
+
+    .cellar-tabs .astryx-tab {
+      padding-inline: var(--spacing-1);
+      gap: var(--spacing-1);
+      font-size: 0.875rem;
+    }
+
+    .field-row {
       grid-template-columns: 1fr;
     }
 
+    .workspace:has(.capture-form),
+    .capture-form {
+      gap: var(--spacing-3);
+    }
+
+    .capture-inputs,
+    .capture-file-control,
+    .workspace-header .card-actions {
+      gap: var(--spacing-2);
+    }
+
+    .inline-edit {
+      grid-template-columns: 1fr;
+    }
+
+    .capture-file-control {
+      padding: var(--spacing-3);
+    }
+
+    .capture-sources button,
+    .workspace-header .card-actions button {
+      padding-inline: var(--spacing-2);
+      gap: var(--spacing-1);
+      font-size: 0.875rem;
+    }
+
     .workspace-header,
-    .section-heading,
     .capture-list-header,
     .inventory-pagination,
     .capture-file-control {
       align-items: stretch;
       flex-direction: column;
-    }
-
-    .inventory-controls {
-      flex-direction: column;
-      justify-content: stretch;
     }
 
     .nested-group {
@@ -463,8 +741,15 @@
 @layer product {
   .bottle-options summary,
   .capture-disclosure summary {
-    cursor: pointer;
     padding-block: var(--spacing-3);
+  }
+
+  .form-section summary,
+  .bottle-options summary,
+  .capture-disclosure summary {
+    cursor: pointer;
+    color: var(--color-accent);
+    font-weight: var(--font-weight-semibold);
   }
 
   .bottle-options ul {
@@ -522,57 +807,76 @@
     gap: var(--spacing-2);
     justify-items: start;
   }
-}
 
-.bottle-details-facts {
-  display: grid;
-  gap: 0.75rem;
-  margin: 0;
-}
-
-.bottle-details-facts > div {
-  display: grid;
-  grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr);
-  gap: 0.75rem;
-}
-
-.bottle-details-facts dt {
-  font-weight: 600;
-}
-
-.bottle-details-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.bottle-details {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.bottle-details .dialog-actions {
-  flex-wrap: wrap;
-}
-
-.bottle-details-facts,
-.bottle-details-facts > div,
-.bottle-details-facts dt,
-.bottle-details .form-section {
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 600px) {
-  .bottle-details-facts > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.125rem;
+  .selected-wine {
+    background-color: var(--cellar-tint);
+    border-radius: var(--radius-element);
+    padding: var(--spacing-3);
   }
-}
 
-@layer product {
+  .selected-wine button {
+    margin-block-start: var(--spacing-1);
+    background-color: var(--color-background-surface);
+  }
+
+  .bottle-details-facts {
+    display: grid;
+    margin: 0;
+    gap: var(--spacing-2);
+  }
+
+  .bottle-details-facts > div {
+    display: grid;
+    grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr);
+    gap: var(--spacing-3);
+    padding-block-end: var(--spacing-2);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .bottle-details-facts > div:last-child {
+    padding-block-end: 0;
+    border: none;
+  }
+
+  .bottle-details-facts dt {
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text-secondary);
+  }
+
+  .bottle-details-facts dd {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .bottle-details {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .bottle-details .dialog-actions {
+    gap: var(--spacing-2);
+  }
+
+  .bottle-details .dialog-actions button {
+    padding-inline: var(--spacing-2);
+  }
+
+  @media (max-width: 600px) {
+    .bottle-details-facts > div {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    }
+
+    form.form-stack > .dialog-actions > button:only-child {
+      width: 100%;
+    }
+  }
+
   @media (min-width: 350px) and (max-width: 760px) {
+    .capture-form .capture-facts {
+      grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+    }
+
     .bottle-form-fields:has(.selected-wine) .field-row.bottle-quantity {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -588,8 +892,8 @@
       padding-block-start: var(--spacing-2);
     }
 
-    .selected-wine h3 {
-      margin: 0;
+    .selected-wine {
+      padding: var(--spacing-2);
     }
   }
 }
