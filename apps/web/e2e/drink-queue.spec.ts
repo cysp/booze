@@ -82,3 +82,64 @@ test("prioritises the whole drink queue and locates an individual bottle", async
   await page.goBack();
   await expect(page).toHaveURL(/area=management&status=consumed&q=unrelated&siteId=elsewhere/u);
 });
+
+test("keeps a nested location through search, reload, drink queue and physical selection", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, siteName, firstLocationId, secondLocationId } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  const nested = await request.patch("/api/storage-locations/" + secondLocationId, {
+    headers,
+    data: { parentId: firstLocationId },
+  });
+  expect(nested.status(), await nested.text()).toBe(200);
+  for (const [location, designation] of [
+    [firstLocationId, "First"],
+    [secondLocationId, "Second"],
+    [null, "Elsewhere"],
+  ] as const) {
+    const created = await request.post("/api/additions/bottles", {
+      headers,
+      data: {
+        operationId: randomUUID(),
+        siteId,
+        storageLocationId: location,
+        quantity: 2,
+        wine: { wineryName: "Estate", designation, drinkFromYear: 2000 },
+      },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+  }
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  const scope = page.getByRole("combobox", { name: "Location", exact: true });
+  const cards = page.getByRole("article");
+  await expect(cards).toHaveCount(3);
+  const rack = siteName + " / First rack";
+  await scope.selectOption({ label: rack + " · Direct only · 2 in stock" });
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("First");
+  await scope.selectOption({ label: rack + " · 4 in stock" });
+  await expect(cards).toHaveCount(2);
+  await page.getByRole("textbox", { name: "Search bottles" }).fill("Second");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("Second");
+  await page.reload();
+  await expect(cards).toHaveCount(1);
+  await page.getByRole("button", { name: "Drink queue", exact: true }).click();
+  await expect(cards).toHaveCount(2);
+  await expect(scope.locator("option:checked")).toHaveText(rack + " · 4 in stock");
+  await page.screenshot({ path: testInfo.outputPath("scoped-queue.png") });
+  const second = cards.filter({ hasText: "Second shelf" });
+  await second.getByRole("button", { name: "Choose a bottle" }).click();
+  await expect(second.getByRole("button", { name: "View details" })).toHaveCount(2);
+  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await expect(cards).toHaveCount(2);
+  await page.getByRole("radio", { name: "By location" }).click();
+  await expect(cards).toHaveCount(4);
+  await scope.selectOption({ label: "All locations · 6 in stock" });
+  await expect(cards).toHaveCount(6);
+  await expect(page).not.toHaveURL(/includeNested|storageLocationId|siteId/u);
+});

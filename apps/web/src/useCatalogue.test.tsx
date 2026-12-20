@@ -629,6 +629,8 @@ describe("page-scoped catalogue ownership", () => {
     expect(requests).toContain("/api/bottle-capture-statuses");
     expect(requests).toContain("/api/bottles");
     expect(requests).not.toContain("/api/bottle-captures");
+    expect(requests).toContain("/api/sites");
+    expect(requests).toContain("/api/storage-locations");
     expect(result.current.status).not.toContain("imported");
   });
   it("pauses progress polling in hidden tabs and checks immediately on return", async () => {
@@ -706,6 +708,17 @@ describe("page-scoped catalogue ownership", () => {
       "fetch",
       vi.fn(async (input: string | URL | Request) => {
         requests.push(pathOf(input));
+        if (pathOf(input) === "/api/bottle-capture-statuses")
+          return response({
+            data: [
+              {
+                id: "pending-before-filter",
+                status: "extracting",
+                updatedAt: "now",
+                errorMessage: null,
+              },
+            ],
+          });
         return fixture(input);
       }),
     );
@@ -732,9 +745,35 @@ describe("page-scoped catalogue ownership", () => {
     expect(requests).not.toContain("/api/sites");
     expect(requests).not.toContain("/api/storage-locations");
   });
+  it("refreshes location totals when only the summary knows about a pending import", async () => {
+    vi.useFakeTimers();
+    let imported = false;
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const path = pathOf(input);
+      if (path === "/api/catalogue-summary" && !imported)
+        return response({
+          data: { ...summary, captures: { ...summary.captures, processing: 1, imported: 4 } },
+        });
+      if (imported && path === "/api/storage-locations")
+        return response({ data: locations.map((location) => ({ ...location, bottleCount: 2 })) });
+      return fixture(input);
+    });
+    const { result } = renderHook(() => useCatalogue(auth));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.locations[0]?.subtreeBottleCount).toBe(2);
+    imported = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(result.current.locations[0]?.subtreeBottleCount).toBe(4);
+  });
+
   it("a known import refreshes the current query after filters change during its compact poll", async () => {
     vi.useFakeTimers();
     let resolveStatus: ((response: Response) => void) | undefined;
+    let imported = false;
     const requests: URL[] = [];
     vi.stubGlobal(
       "fetch",
@@ -744,6 +783,10 @@ describe("page-scoped catalogue ownership", () => {
           window.location.origin,
         );
         requests.push(url);
+        if (imported && url.pathname === "/api/storage-locations")
+          return response({ data: locations.map((location) => ({ ...location, bottleCount: 4 })) });
+        if (imported && url.pathname === "/api/sites")
+          return response({ data: sites.map((site) => ({ ...site, bottleCount: 8 })) });
         if (url.pathname === "/api/bottle-capture-statuses")
           return new Promise<Response>((resolve) => {
             resolveStatus = resolve;
@@ -774,6 +817,7 @@ describe("page-scoped catalogue ownership", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     await act(async () => {
+      imported = true;
       resolveStatus?.(
         response({
           data: [{ id: "tracked", status: "imported", updatedAt: "later", errorMessage: null }],
@@ -781,6 +825,8 @@ describe("page-scoped catalogue ownership", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
     });
+    expect(result.current.locations[0]?.subtreeBottleCount).toBe(8);
+    expect(result.current.sites[0]?.bottleCount).toBe(8);
     expect(
       requests.filter(
         (request) =>
@@ -912,6 +958,9 @@ it("rejects stock split across reads after reassignment and refreshes the cellar
           nextPageToken: more ? null : "second",
         });
       }
+      if (changed && url === "/api/storage-locations") return response({ data: [] });
+      if (changed && url === "/api/sites")
+        return response({ data: sites.map((site) => ({ ...site, bottleCount: 5 })) });
       if (url === "/api/catalogue-summary")
         return response({ data: { ...summary, inStockBottleCount: changed ? 5 : 3 } });
       return fixture(url);
@@ -937,6 +986,8 @@ it("rejects stock split across reads after reassignment and refreshes the cellar
   await act(async () => {
     await result.current.retryRefresh("inventory");
   });
+  expect(result.current.locations).toEqual([]);
+  expect(result.current.sites[0]?.bottleCount).toBe(5);
   expect(result.current.summary.inStockBottleCount).toBe(5);
   expect(result.current.inventory.page).toMatchObject({
     bottleCount: 5,

@@ -13,7 +13,13 @@ import type { Area, InventoryGrouping } from "./inventory-model.ts";
 type StockFilter = "" | "reserved" | "put-away";
 type DrinkStatusFilter = "" | "queue" | DrinkStatus;
 
-export type CatalogueUrlState = {
+export type LocationScope = {
+  readonly siteIdFilter: string;
+  readonly storageLocationIdFilter: string;
+  readonly includeNested: boolean;
+};
+
+export type CatalogueUrlState = LocationScope & {
   readonly area: Area;
   readonly linkedCapture?: CaptureLink;
   readonly drinkStatusFilter: DrinkStatusFilter;
@@ -21,8 +27,6 @@ export type CatalogueUrlState = {
   readonly stockFilter?: StockFilter;
   readonly grouping: InventoryGrouping;
   readonly inventoryStatus: InventoryStatus;
-  readonly storageLocationIdFilter: string;
-  readonly siteIdFilter: string;
   readonly varietalFilter: string;
 };
 
@@ -35,8 +39,7 @@ export type CatalogueUrlController = CatalogueUrlState & {
   readonly setFilter: (value: string) => void;
   readonly setGrouping: (value: InventoryGrouping) => void;
   readonly setInventoryStatus: (value: CatalogueUrlState["inventoryStatus"]) => void;
-  readonly setSiteIdFilter: (value: string) => void;
-  readonly setStorageLocationIdFilter: (value: string) => void;
+  readonly setLocationScope: (scope: LocationScope) => void;
   readonly setVarietalFilter: (value: string) => void;
 };
 
@@ -47,6 +50,7 @@ const defaultState: CatalogueUrlState = {
   stockFilter: "",
   grouping: "winery",
   inventoryStatus: "in_stock",
+  includeNested: false,
   storageLocationIdFilter: "",
   siteIdFilter: "",
   varietalFilter: "",
@@ -85,6 +89,9 @@ export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
     filter: url.searchParams.get("q") ?? "",
     grouping: grouping === "storage" ? "storage" : "winery",
     inventoryStatus,
+    includeNested:
+      Boolean(url.searchParams.get("storageLocationId")) &&
+      url.searchParams.get("includeNested") === "true",
     storageLocationIdFilter: url.searchParams.get("storageLocationId") ?? "",
     siteIdFilter: url.searchParams.get("siteId") ?? "",
     varietalFilter: url.searchParams.get("varietal") ?? "",
@@ -101,6 +108,7 @@ export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
   setOptionalParameter(next, "q", state.filter);
   setOptionalParameter(next, "varietal", state.varietalFilter);
   setOptionalParameter(next, "storageLocationId", state.storageLocationIdFilter);
+  setOptionalParameter(next, "includeNested", state.includeNested ? "true" : "");
   setOptionalParameter(next, "siteId", state.siteIdFilter);
   next.searchParams.delete("location");
   setOptionalParameter(
@@ -140,6 +148,7 @@ export function inventoryRead(state: CatalogueUrlState, query = state.filter): I
   if (state.siteIdFilter !== "") parameters.set("siteId", state.siteIdFilter);
   if (state.storageLocationIdFilter !== "")
     parameters.set("storageLocationId", state.storageLocationIdFilter);
+  if (state.includeNested) parameters.set("includeNested", "true");
   if (state.varietalFilter !== "") parameters.set("grapeVariety", state.varietalFilter);
   if (state.inventoryStatus === "in_stock" && state.drinkStatusFilter !== "") {
     if (state.drinkStatusFilter === "queue") parameters.set("drinkQueue", "true");
@@ -173,8 +182,6 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       const current = stateRef.current;
       const next = { ...current, ...changes };
       if (changes.area !== undefined) delete next.linkedCapture;
-      if (next.siteIdFilter !== "" && next.siteIdFilter !== current.siteIdFilter)
-        next.storageLocationIdFilter = "";
       if (next.inventoryStatus !== "in_stock") {
         next.drinkStatusFilter = "";
         next.stockFilter = "";
@@ -198,8 +205,16 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       update({ stockFilter }, "replace");
     },
     openDrinkQueue: (): void => {
+      const { area, grouping, siteIdFilter, storageLocationIdFilter, includeNested } =
+        stateRef.current;
+      // Links outside Inventory advertise the whole cellar queue.
       update(
-        { ...defaultState, grouping: stateRef.current.grouping, drinkStatusFilter: "queue" },
+        {
+          ...defaultState,
+          grouping,
+          drinkStatusFilter: "queue",
+          ...(area === "inventory" ? { siteIdFilter, storageLocationIdFilter, includeNested } : {}),
+        },
         "push",
       );
     },
@@ -221,11 +236,8 @@ export function useCatalogueUrlState(): CatalogueUrlController {
     setInventoryStatus: (value: CatalogueUrlState["inventoryStatus"]): void => {
       update({ inventoryStatus: value }, "push");
     },
-    setSiteIdFilter: (value: string): void => {
-      update({ siteIdFilter: value }, "replace");
-    },
-    setStorageLocationIdFilter: (value: string): void => {
-      update({ storageLocationIdFilter: value }, "replace");
+    setLocationScope(scope) {
+      update(scope, "replace");
     },
     setVarietalFilter: (value: string): void => {
       update({ varietalFilter: value }, "replace");

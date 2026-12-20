@@ -41,6 +41,7 @@ export type CaptureFormState = {
 export type InventoryItem = BottleResource & { readonly drinkStatus: DrinkStatus };
 export type InventorySummaryItem = BottleSummary & { readonly drinkStatus: DrinkStatus };
 export type LocationItem = StorageLocationResource & {
+  readonly subtreeBottleCount: number;
   readonly path: string;
   readonly label: string;
 };
@@ -243,8 +244,9 @@ export function locationItems(
     if (seen.has(key)) duplicates.add(key);
     seen.add(key);
   }
-  return paths.map(({ location, path }) => ({
+  return paths.map(({ location, path, subtreeBottleCount }) => ({
     ...location,
+    subtreeBottleCount,
     path,
     label: duplicates.has(JSON.stringify([location.siteId, path]))
       ? `${path} (${location.id})`

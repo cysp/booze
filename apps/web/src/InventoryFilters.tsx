@@ -6,12 +6,18 @@ import { useMemo, useState, type ReactElement } from "react";
 import { CellarIcon } from "./CellarIcon.tsx";
 import { inventoryStatusSchema, type InventoryPage } from "../shared/inventory-queries.ts";
 import { drinkStatuses } from "../shared/drink-status.ts";
-import { drinkLabel, siteLabel, type LocationItem, type SiteItem } from "./inventory-model.ts";
-import type { CatalogueUrlController } from "./useCatalogueUrlState.ts";
+import { drinkLabel } from "./inventory-model.ts";
+import type { CatalogueUrlController, LocationScope } from "./useCatalogueUrlState.ts";
 
 export type InventoryControls = Omit<
   CatalogueUrlController,
-  "area" | "setArea" | "openDrinkQueue" | "openPutAway" | "linkedCapture"
+  | "area"
+  | "setArea"
+  | "openDrinkQueue"
+  | "openPutAway"
+  | "linkedCapture"
+  | keyof LocationScope
+  | "setLocationScope"
 >;
 
 function filterLabel(
@@ -24,13 +30,9 @@ function filterLabel(
 
 export function InventoryFilters({
   controls,
-  sites,
-  locations,
   facets,
 }: {
   readonly controls: InventoryControls;
-  readonly sites: readonly SiteItem[];
-  readonly locations: readonly LocationItem[];
   readonly facets: InventoryPage["facets"] | undefined;
 }): ReactElement {
   const {
@@ -38,34 +40,16 @@ export function InventoryFilters({
     filter,
     grouping,
     inventoryStatus,
-    storageLocationIdFilter,
-    siteIdFilter,
     varietalFilter,
     setDrinkStatusFilter,
     setFilter,
     setGrouping,
     setInventoryStatus,
-    setStorageLocationIdFilter,
-    setSiteIdFilter,
     setVarietalFilter,
   } = controls;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const queue = drinkStatusFilter === "queue";
   const varietalOptions = facets?.grapeVarieties ?? [];
-  const locationOptions = useMemo(
-    () =>
-      locations
-        .filter((location) => siteIdFilter === "" || location.siteId === siteIdFilter)
-        .map((location) => ({
-          value: location.id,
-          label: `${siteLabel({ id: location.siteId, name: location.siteName }, sites)} / ${location.label}`,
-        })),
-    [locations, sites, siteIdFilter],
-  );
-  const siteOptions = useMemo(
-    () => sites.map((site) => ({ label: siteLabel(site, sites), value: site.id })),
-    [sites],
-  );
   const drinkStatusOptions = useMemo(
     () =>
       drinkStatuses
@@ -86,16 +70,6 @@ export function InventoryFilters({
       clear: () => {
         controls.setStockFilter?.("");
       },
-    },
-    {
-      value: siteIdFilter,
-      label: filterLabel(siteOptions, siteIdFilter, "Site"),
-      clear: setSiteIdFilter,
-    },
-    {
-      value: storageLocationIdFilter,
-      label: filterLabel(locationOptions, storageLocationIdFilter, "Location"),
-      clear: setStorageLocationIdFilter,
     },
     { value: varietalFilter, label: varietalFilter, clear: setVarietalFilter },
     {
@@ -196,28 +170,6 @@ export function InventoryFilters({
             value={varietalFilter}
             onChange={(value: string | null) => {
               setVarietalFilter(value ?? "");
-            }}
-          />
-          <Selector
-            hasClear
-            htmlName="siteIdFilter"
-            label="Site"
-            options={[...siteOptions]}
-            placeholder="All sites"
-            value={siteIdFilter}
-            onChange={(value: string | null) => {
-              setSiteIdFilter(value ?? "");
-            }}
-          />
-          <Selector
-            hasClear
-            htmlName="storageLocationIdFilter"
-            label="Location"
-            options={[...locationOptions]}
-            placeholder="All locations"
-            value={storageLocationIdFilter}
-            onChange={(value: string | null) => {
-              setStorageLocationIdFilter(value ?? "");
             }}
           />
           {inventoryStatus === "in_stock" ? (
