@@ -37,6 +37,7 @@ type StockProps = {
   readonly sites: readonly SiteItem[];
   readonly stock: StockController;
   readonly onClose?: () => void;
+  readonly inspect?: ReactElement;
   readonly more?: ReactElement | null;
 };
 
@@ -86,6 +87,24 @@ function wholeNumber(text: string): number {
   return /^\d+$/u.test(digits) ? Number(digits) : Number.NaN;
 }
 
+function availableActions(source: StockProps["source"], groups: readonly Group[]): Kind[] {
+  const reserved =
+    "stock" in source
+      ? groups.some((row) => row.reservedCount > 0)
+      : (source.reservedFor ?? "") !== "";
+  const canReserve =
+    "stock" in source
+      ? groups.some((row) => row.ordinaryCount > 0 || row.reservedCount === 0)
+      : !reserved;
+  const actions: Kind[] = ["move"];
+  if (canReserve) actions.push("reserve");
+  if (reserved) actions.push("release");
+  if ("stock" in source && canReserve) actions.push("drink");
+  if (canReserve || !("stock" in source)) actions.push("remove");
+  if ("stock" in source) actions.push("count");
+  return actions;
+}
+
 export function StockActions(props: StockProps): ReactElement | null {
   const { source, locations, sites, stock } = props;
   const [selected, setSelected] = useState<Kind | null>(null);
@@ -98,7 +117,8 @@ export function StockActions(props: StockProps): ReactElement | null {
             row.reservedCount !== undefined,
         )
       : [];
-  if ("stock" in source ? groups.length === 0 : source.stockRevision === undefined) return null;
+  if ("stock" in source ? groups.length === 0 : source.stockRevision === undefined)
+    return props.inspect ?? null;
   const first = groups[0];
   const complete = "stock" in source && first?.bottleCount === source.bottleCount;
   const eligible = groups.filter((row) => row.ordinaryCount > 0);
@@ -108,19 +128,7 @@ export function StockActions(props: StockProps): ReactElement | null {
     groups.reduce((sum, row) => sum + row.bottleCount, 0) === source.bottleCount
       ? eligible[0]
       : undefined;
-  const reserved =
-    "stock" in source
-      ? groups.some((row) => row.reservedCount > 0)
-      : (source.reservedFor ?? "") !== "";
-  const canReserve =
-    "stock" in source
-      ? groups.some((row) => row.ordinaryCount > 0 || row.reservedCount === 0)
-      : !reserved;
-  const actions: Kind[] = ["move"];
-  if (canReserve) actions.push("reserve");
-  if (reserved) actions.push("release");
-  if (canReserve || !("stock" in source)) actions.push("drink", "remove");
-  if ("stock" in source) actions.push("count");
+  const actions = availableActions(source, groups);
   return (
     <>
       {direct === undefined ? null : (
@@ -143,6 +151,7 @@ export function StockActions(props: StockProps): ReactElement | null {
           }}
         />
       )}
+      {props.inspect}
       <details
         className="action-disclosure stock-actions"
         onToggle={(event) => {

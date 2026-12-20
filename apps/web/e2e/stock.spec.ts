@@ -140,3 +140,55 @@ test("protects reserved bottles, records discrepancies without guessing and move
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect.poll(rows).toEqual(original);
 });
+
+test("keeps the selected source while loading the ninth size and moves exactly those two", async ({
+  page,
+  request,
+  localCatalogue,
+}) => {
+  const { siteId, firstLocationId, secondLocationId } = localCatalogue;
+  const result = await request.post("/api/additions/bottles", {
+    headers: { "x-dev-user": "local-browser" },
+    data: {
+      operationId: crypto.randomUUID(),
+      siteId,
+      quantity: 9,
+      wine: { wineryName: "Valley", designation: "Vertical" },
+      bottle: { volumeMl: 375 },
+      allocation: {
+        splits: [
+          { quantity: 1, storageLocationId: firstLocationId },
+          ...[500, 700, 750, 1000, 1500, 3000, 4500, 6000].map((volumeMl) => ({
+            quantity: 1,
+            storageLocationId: firstLocationId,
+            bottle: { volumeMl },
+          })),
+        ],
+      },
+    },
+  });
+  expect(result.status(), await result.text()).toBe(201);
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  const card = page.getByRole("article");
+  await card.getByText("Manage stock", { exact: true }).click();
+  await card.getByRole("button", { name: "Move", exact: true }).click();
+  const first = card.getByRole("checkbox", { name: /375 ml/u });
+  const last = card.getByRole("checkbox", { name: /6000 ml/u });
+  await first.check();
+  await expect(last).toHaveCount(0);
+  await card.getByRole("button", { name: "Show more locations and sizes" }).click();
+  await last.check();
+  await expect(first).toBeChecked();
+  await card.getByRole("combobox", { name: "Move to" }).click();
+  await page.getByRole("option", { name: /Second shelf/u }).click();
+  await card.getByRole("button", { name: "Move 2 bottles" }).click();
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
+  expect(
+    nativeRows(
+      "SELECT b.volume_ml FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.site_id=? AND l.storage_location_id=? ORDER BY b.volume_ml",
+      siteId,
+      secondLocationId,
+    ),
+  ).toEqual([{ volume_ml: 375 }, { volume_ml: 6000 }]);
+});

@@ -671,6 +671,8 @@ test("browses a whole case across pages and repeats the selected size and rack",
   const { siteId, firstLocationId, secondLocationId } = localCatalogue;
   const headers = { "x-dev-user": "local-browser" };
   let wineId: string | undefined;
+  const originalIds = new Set<string>();
+  const notedIds: string[] = [];
   for (const [storageLocationId, volumeMl, quantity] of [
     [firstLocationId, 750, 24],
     [firstLocationId, 750, 24],
@@ -692,7 +694,11 @@ test("browses a whole case across pages and repeats the selected size and rack",
       },
     });
     expect(result.status(), await result.text()).toBe(201);
-    wineId = additionSchema.parse(await result.json()).data.wineVintageId;
+    const receipt = additionSchema.parse(await result.json()).data;
+    wineId = receipt.wineVintageId;
+    for (const id of receipt.bottleIds) originalIds.add(id);
+    const first = receipt.bottleIds[0];
+    if (first !== undefined) notedIds.push(first);
   }
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto("/");
@@ -710,13 +716,21 @@ test("browses a whole case across pages and repeats the selected size and rack",
   await page.screenshot({ path: testInfo.outputPath("repeat-form.png") });
   await save.click();
   await expect(card).toContainText("53 bottles");
+  expect(originalIds.size).toBe(52);
   expect(
     nativeRows(
-      "SELECT b.wine_vintage_id,b.volume_ml,l.storage_location_id,l.position_hint FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.site_id=? AND b.notes IS NULL",
+      "SELECT id FROM bottles WHERE site_id=? AND notes='Old notes' ORDER BY id",
       siteId,
-    ),
-  ).toEqual([
+    ).map((row) => row["id"]),
+  ).toEqual(notedIds.toSorted());
+  const repeated = nativeRows(
+    "SELECT b.id,b.wine_vintage_id,b.volume_ml,b.notes,l.storage_location_id,l.position_hint FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.site_id=?",
+    siteId,
+  ).filter((row) => !originalIds.has(String(row["id"])));
+  expect(repeated).toEqual([
     {
+      id: expect.any(String),
+      notes: null,
       wine_vintage_id: wineId,
       volume_ml: 1500,
       storage_location_id: secondLocationId,
