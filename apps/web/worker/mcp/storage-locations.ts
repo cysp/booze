@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import { decodePageCursor, pageFromRows, pageLimit, type Page } from "../read-pagination.ts";
 import type { listStorageLocationsInputSchema, storageLocationSummarySchema } from "./schemas.ts";
-import { andAll, containsAnyText, cursorPredicate, optionalEquals, sqliteLower } from "./sql.ts";
+import { andAll, textQuery, cursorPredicate, optionalEquals, sqliteLower } from "./sql.ts";
 
 const listStorageLocationsToolName = "cellar.list_storage_locations";
 const listStorageLocationsCursorSchema = z.strictObject({
@@ -90,11 +90,7 @@ export async function listStorageLocations({
       andAll([
         eq(siteMemberships.userId, userId),
         optionalEquals(storageLocations.siteId, input.siteId),
-        containsAnyText(input.query, [
-          sites.name,
-          storageLocations.name,
-          storageLocations.locationType,
-        ]),
+        textQuery(input.query, [sites.name, storageLocations.name, storageLocations.locationType]),
         cursorPredicate({
           cursor,
           sortKeys: [

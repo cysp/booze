@@ -14,8 +14,9 @@ import { userIdForClerkUser } from "./api/ids.ts";
 import { drinkStatusExpression, getBottle, queryInventory } from "./api/inventory.ts";
 import { queryWineInventory } from "./api/wine-inventory.ts";
 import { inventoryQuerySchema, wineInventoryQuerySchema } from "./api/read-query-inputs.ts";
+import { listWineVintages } from "./mcp/wines.ts";
 import { listBottleSummaries } from "./mcp/bottles.ts";
-import { searchBottlesInputSchema } from "./mcp/schemas.ts";
+import { listWinesInputSchema, searchBottlesInputSchema } from "./mcp/schemas.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
 import { bottleRoutes } from "./routes/bottles.ts";
 import { wineRoutes } from "./routes/wines.ts";
@@ -331,6 +332,10 @@ await describe("bounded authorized catalogue reads", async () => {
       "Rack, A / Shelf 蓮🍷",
       "Grenache (Garnacha, Alicante)",
       "Étage",
+      "etage   Shelf description-token",
+      "shelf CRITIC-TOKEN Show-token 1500",
+      "Grenache 蓮🍷 étagE",
+      "e\u0301tage",
     ]) {
       const response = await fixture.get(`/bottles?${new URLSearchParams({ query })}`);
       assert.equal(response.status, 200, query);
@@ -360,8 +365,8 @@ await describe("bounded authorized catalogue reads", async () => {
     assert.equal(
       inventoryPageSchema.parse(await (await fixture.get("/bottles?query=%C3%A9tage")).json())
         .totalCount,
-      0,
-      "D1 Unicode casing is deliberately exact; ASCII remains case-insensitive",
+      1,
+      "Discovery folds accents and case",
     );
     assert.equal(
       inventoryPageSchema.parse(
@@ -369,6 +374,91 @@ await describe("bounded authorized catalogue reads", async () => {
       ).totalCount,
       1,
     );
+  });
+
+  await it("matches one bottle, preserves literal punctuation and keeps the original spelling across browser and MCP", async (context) => {
+    const fixture = setup();
+    context.after(() => {
+      fixture.sqlite.close();
+    });
+    fixture.add("pick");
+    fixture.add("sibling");
+    fixture.add("outside", "private-wine");
+    fixture.sqlite.exec(`update wineries set name='E\u0301toile ΣΑΜΟΣ ВИНО' where id='winery';
+      update wine_vintages set display_name='Blanc' where id='wine';
+      insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('pick','site','leaf');
+      update bottles set notes='≠↛ *?[%]_"' where id='pick';
+      update bottles set notes='Other Notes' where id='sibling';`);
+    const read = async (query: string) =>
+      wineInventoryPageSchema.parse(
+        await (
+          await fixture.get("/wine-inventory?" + new URLSearchParams({ query }).toString())
+        ).json(),
+      );
+    for (const query of [
+      "etoile Blanc Shelf",
+      "Étoile  Shelf",
+      "Σάμος вино Shelf",
+      "≠",
+      "↛",
+      "*",
+      "?",
+      "[",
+      "]",
+      "%",
+      "_",
+      '"',
+      '*?[%]_"',
+    ]) {
+      const page = await read(query);
+      assert.equal(page.bottleCount, 1, query);
+      assert.equal(page.data[0]?.singleBottleId, "pick");
+      assert.equal(page.data[0]?.wineryName, "E\u0301toile ΣΑΜΟΣ ВИНО");
+    }
+    for (const query of ["other shelf", "?*", "[a-z]", "\u0301", "\u0000", "O".repeat(500)]) {
+      assert.equal((await read(query)).bottleCount, 0, query);
+    }
+    for (const query of ["etoile blanc", "Σάμος Grenache", "вино  etOILE"]) {
+      const options = wineOptionsPageSchema.parse(
+        await (await fixture.get("/wines?" + new URLSearchParams({ query }).toString())).json(),
+      );
+      assert.deepEqual(
+        options.data.map((w) => w.wineVintageId),
+        ["wine"],
+      );
+      const mcp = await listWineVintages({
+        database: fixture.database,
+        userId: fixture.userId,
+        input: listWinesInputSchema.parse({ query }),
+      });
+      assert.deepEqual(
+        mcp.items.map((w) => w.wineId),
+        ["wine"],
+      );
+    }
+    fixture.sqlite.exec(`update grape_varieties set name='Cabernet Franc' where id='grape';
+      update grape_varieties set name='Sauvignon Blanc' where id='other-grape';
+      insert into wine_constituents(site_id,wine_vintage_id,grape_variety_id) values ('site','wine','other-grape');`);
+    const filter = { grapeVariety: "Cabernet Sauvignon" };
+    const actor = { database: fixture.database, userId: fixture.userId };
+    assert.equal(
+      (await listWineVintages({ ...actor, input: listWinesInputSchema.parse(filter) })).items
+        .length,
+      0,
+    );
+    assert.equal(
+      (
+        await listBottleSummaries({
+          ...actor,
+          input: searchBottlesInputSchema.parse(filter),
+          storageLocationId: undefined,
+        })
+      ).items.length,
+      0,
+    );
+    assert.equal((await read("Cabernet Sauvignon")).bottleCount, 2);
+    fixture.sqlite.prepare("update bottles set notes=? where id='pick'").run("ô".repeat(500));
+    assert.equal((await read("o".repeat(500))).bottleCount, 1);
   });
 
   await it("rejects invalid bounds and cursor contexts before any partial page is served", async (context) => {

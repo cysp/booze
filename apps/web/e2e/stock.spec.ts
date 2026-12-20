@@ -18,7 +18,7 @@ test("receives a delivery into two racks, puts stock away and reverses a drink o
   const dialog = page.getByRole("dialog", { name: "Add bottle", exact: true });
   await dialog.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { name: siteName + " / First rack", exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Winery", exact: true }).fill("Creek");
+  await dialog.getByRole("textbox", { name: "Winery", exact: true }).fill("CréeK");
   await dialog.getByRole("textbox", { name: "Designation (optional)", exact: true }).fill("Shiraz");
   await dialog.locator("input[name='quantity']").fill("6");
   await dialog.getByRole("button", { name: "Split quantity" }).click();
@@ -61,6 +61,10 @@ test("receives a delivery into two racks, puts stock away and reverses a drink o
   await page.getByRole("button", { name: /^Filters/u }).click();
   await page.getByRole("combobox", { name: "Location", exact: true }).click();
   await page.getByRole("option", { name: /Second shelf/u }).click();
+  await expect(card).toContainText("2 bottles");
+  await page.goto("/");
+  await expect(card).toContainText("6 bottles");
+  await page.getByRole("textbox", { name: "Search bottles" }).fill("creek shiraz SHELF");
   await expect(card).toContainText("2 bottles");
   const original = rows();
   const drink = card.getByRole("button", { name: "Drink one", exact: true });

@@ -1,3 +1,4 @@
+import { wineTextSearch } from "../api/catalogue-search.ts";
 import { storedVintageLabel } from "../api/wine-vintage.ts";
 import {
   bottles,
@@ -85,21 +86,7 @@ export async function listWineVintages({
         jsonArrayContainsText(grapeVarietiesByWine.grapeVarieties, input.grapeVariety),
         optionalContains(wineVintages.region, input.region),
         optionalEquals(wineVintages.vintageYear, input.vintageYear),
-        containsAnyText(
-          input.query,
-          [
-            sites.name,
-            wineries.name,
-            wineVintages.brandName,
-            wineVintages.baseName,
-            wineVintages.displayName,
-            storedVintageLabel,
-            wineVintages.region,
-            wineVintages.wineType,
-            wineVintages.wineColor,
-          ],
-          grapeVarietiesByWine.grapeVarieties,
-        ),
+        wineTextSearch(input.query),
         cursorPredicate({
           cursor,
           sortKeys: [

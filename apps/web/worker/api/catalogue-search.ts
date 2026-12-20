@@ -6,14 +6,10 @@ import {
   wineries,
   wineVintages,
 } from "@chikachow/booze-db";
-import { or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { storedVintageLabel } from "./wine-vintage.ts";
 
-// D1 lower() folds ASCII only. Other Unicode text remains a literal,
-// case-sensitive substring. instr keeps %, _ and quotes literal as well.
-function contains(expression: SQLWrapper, query: string): SQL {
-  return sql`instr(lower(coalesce(${expression}, '')), lower(${query})) > 0`;
-}
+import { discover, fieldMatch } from "./discovery.ts";
 
 function wineTextFields(): readonly SQLWrapper[] {
   return [
@@ -43,51 +39,29 @@ function wineTextFields(): readonly SQLWrapper[] {
   ];
 }
 
-export function wineTextSearch(query: string | undefined): SQL | undefined {
-  if (query === undefined || query === "") return undefined;
-  return or(
-    ...wineTextFields().map((field) => contains(field, query)),
-    sql`exists (
+function wineMatches(pattern: SQL): SQL {
+  return sql`(${fieldMatch(wineTextFields(), pattern)}
+    or exists (
       select 1 from wine_constituents constituent
       join grape_varieties grape on grape.id = constituent.grape_variety_id
       where constituent.site_id = ${wineVintages.siteId}
         and constituent.wine_vintage_id = ${wineVintages.id}
-        and ${contains(sql`grape.name`, query)}
-    )`,
-    sql`exists (
+        and ${fieldMatch([sql`grape.name`], pattern)}
+    )
+    or exists (
       select 1 from critic_reviews review join review_sources source on source.id = review.review_source_id
       where review.site_id = ${wineVintages.siteId} and review.wine_vintage_id = ${wineVintages.id}
-        and (${or(
-          ...[
-            sql`source.name || ': ' || review.rating_text`,
-            sql`review.rating_value`,
-            sql`review.rating_scale`,
-            sql`review.source_url`,
-            sql`review.reviewed_at`,
-            sql`review.provenance`,
-            sql`review.notes`,
-          ].map((field) => contains(field, query)),
-        )})
-    )`,
-    sql`exists (
+        and ${fieldMatch([sql`source.name || ': ' || review.rating_text`, sql`review.rating_value`, sql`review.rating_scale`, sql`review.source_url`, sql`review.reviewed_at`, sql`review.provenance`, sql`review.notes`], pattern)}
+    )
+    or exists (
       select 1 from wine_awards award
       where award.site_id = ${wineVintages.siteId} and award.wine_vintage_id = ${wineVintages.id}
-        and (${or(
-          ...[
-            sql`award.award_name`,
-            sql`award.award_level`,
-            sql`award.award_year`,
-            sql`award.award_body`,
-            sql`award.category`,
-            sql`award.points`,
-            sql`award.source_url`,
-            sql`award.provenance`,
-            sql`award.notes`,
-            sql`award.award_level || ' - ' || coalesce(award.award_year || ' - ', '') || award.award_name`,
-          ].map((field) => contains(field, query)),
-        )})
-    )`,
-  );
+        and ${fieldMatch([sql`award.award_name`, sql`award.award_level`, sql`award.award_year`, sql`award.award_body`, sql`award.category`, sql`award.points`, sql`award.source_url`, sql`award.provenance`, sql`award.notes`, sql`award.award_level || ' - ' || coalesce(award.award_year || ' - ', '') || award.award_name`], pattern)}
+    ))`;
+}
+
+export function wineTextSearch(query: string | undefined): SQL | undefined {
+  return discover(query, wineMatches);
 }
 
 // Traverse only this bottle's location chain. JSON membership makes the cycle
@@ -109,19 +83,22 @@ export function bottleLocationPath(): SQL<string | null> {
 }
 
 export function bottleTextSearch(query: string | undefined): SQL | undefined {
-  if (query === undefined || query === "") return undefined;
-  return or(
-    wineTextSearch(query),
-    ...[
-      sql`coalesce(${bottleLocationPath()}, 'No storage location')`,
-      bottleLocations.positionHint,
-      bottles.bottleNumber,
-      bottles.volumeMl,
-      bottles.barcode,
-      bottles.lotCode,
-      bottles.notes,
-      bottles.supplier,
-      bottles.reservedFor,
-    ].map((field) => contains(field, query)),
+  return discover(
+    query,
+    (pattern) =>
+      sql`${wineMatches(pattern)} or ${fieldMatch(
+        [
+          sql`coalesce(${bottleLocationPath()}, 'No storage location')`,
+          bottleLocations.positionHint,
+          bottles.bottleNumber,
+          bottles.volumeMl,
+          bottles.barcode,
+          bottles.lotCode,
+          bottles.notes,
+          bottles.supplier,
+          bottles.reservedFor,
+        ],
+        pattern,
+      )}`,
   );
 }

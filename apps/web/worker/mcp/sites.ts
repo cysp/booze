@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { decodePageCursor, pageFromRows, pageLimit, type Page } from "../read-pagination.ts";
 import type { listSitesInputSchema, siteSummarySchema } from "./schemas.ts";
-import { andAll, cursorPredicate, optionalContains, sqliteLower } from "./sql.ts";
+import { andAll, cursorPredicate, textQuery, sqliteLower } from "./sql.ts";
 
 export type SiteSummary = z.infer<typeof siteSummarySchema>;
 
@@ -53,7 +53,7 @@ export async function listSites({
     .where(
       andAll([
         eq(siteMemberships.userId, userId),
-        optionalContains(sites.name, input.query),
+        textQuery(input.query, [sites.name]),
         cursorPredicate({
           cursor,
           sortKeys: [

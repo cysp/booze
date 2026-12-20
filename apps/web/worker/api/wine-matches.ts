@@ -10,7 +10,7 @@ import {
 import { authorisedWineQuery, readGrapeVarieties, wineColumns } from "./catalogue-projections.ts";
 
 // SQLite equality gives 1 for evidence, 0 for conflict and NULL for a missing
-// fact. As in catalogue search, lower() folds ASCII and keeps other text literal.
+// fact. Unlike discovery, lower() folds ASCII and keeps other text literal.
 type Comparison = SQL<number | null>;
 
 function compareText(stored: SQLWrapper, draft: string | null | undefined): Comparison {
