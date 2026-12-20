@@ -323,12 +323,14 @@ function WineChoice({
           Record ID <bdi>{wine.wineVintageId}</bdi>
         </p>
         {repeating ? null : (
-          <p>
-            Only bottle details will be saved. Choose Change wine to return to any draft wine facts,
-            reviews or awards.
-          </p>
+          <>
+            <p>
+              Only bottle details will be saved. Choose Change wine to return to any draft wine
+              facts, reviews or awards.
+            </p>
+            <WineComparison match={wine} getAuthHeaders={getAuthHeaders} />
+          </>
         )}
-        <WineComparison match={wine} getAuthHeaders={getAuthHeaders} />
         <Button
           label="Change wine"
           onClick={() => {
