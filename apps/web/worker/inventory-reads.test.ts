@@ -152,8 +152,14 @@ await describe("bounded authorized catalogue reads", async () => {
     assert.equal(queries.length, 3);
     assert.match(queries[0] ?? "", /"bottles"\."id" = \?/u);
     assert.match(queries[0] ?? "", /limit \?/u);
-    assert.match(queries[1] ?? "", /"critic_reviews"\."wine_vintage_id" = \?/u);
-    assert.match(queries[2] ?? "", /"wine_awards"\."wine_vintage_id" = \?/u);
+    assert.match(
+      queries[1] ?? "",
+      /"critic_reviews"\."wine_vintage_id" = \(select wine_vintage_id from bottles where id=\?\)/u,
+    );
+    assert.match(
+      queries[2] ?? "",
+      /"wine_awards"\."wine_vintage_id" = \(select wine_vintage_id from bottles where id=\?\)/u,
+    );
     const missing = await fixture.get("/bottles/missing");
     const hidden = await fixture.get("/bottles/hidden");
     assert.equal(missing.status, 404);

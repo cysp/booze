@@ -401,3 +401,28 @@ await it("retains distinct historical scores on undated awards when editing anot
   );
   sqlite.close();
 });
+
+await it("rejects ambiguous awards on reassignment without creating or moving stock", async () => {
+  const { sqlite, item, request } = setup();
+  const patch = formEditPayload("reassign", item, {
+    ...formStateForItem(item),
+    designation: "Separate",
+  });
+  const award = { awardName: "Show", awardLevel: "Gold" };
+  const response = await request({
+    ...patch,
+    awards: [
+      { ...award, category: "Red", points: 91 },
+      { ...award, category: "Shiraz", points: 95 },
+    ],
+  });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /Distinguish awards/u);
+  assert.equal(sqlite.prepare("select count(*) n from wine_vintages").get()?.["n"], 1);
+  assert.equal(
+    sqlite.prepare("select count(*) n from bottles where wine_vintage_id='wine'").get()?.["n"],
+    2,
+  );
+  assert.equal(sqlite.prepare("select count(*) n from wine_awards").get()?.["n"], 0);
+  sqlite.close();
+});
