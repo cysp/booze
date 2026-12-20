@@ -259,7 +259,7 @@ describe("InventoryArea", () => {
     if (secondRow === null) throw new Error("Missing physical bottle row");
     await user.click(within(secondRow).getByRole("button", { name: "View details for bottle 2" }));
     expect(onOpenBottle).toHaveBeenCalledExactlyOnceWith({ id: second.id });
-    expect(screen.queryByRole("button", { name: "Add bottle" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add bottles" })).not.toBeInTheDocument();
   });
 
   it("offers consumed history with its full count and no drink-window controls", async () => {
@@ -313,7 +313,7 @@ describe("InventoryArea", () => {
     const onOpenBottle = vi.fn<OpenBottle>();
     renderInventory(new Set(), [item], onOpenBottle);
 
-    expect(screen.queryByRole("button", { name: "Add bottle" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add bottles" })).not.toBeInTheDocument();
     expect(screen.queryByText("Add more")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "View details" }));

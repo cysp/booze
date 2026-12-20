@@ -16,6 +16,8 @@ import {
   type ReactElement,
 } from "react";
 
+import { IntakeWine } from "./IntakeWine.tsx";
+import { useDelivery } from "./Delivery.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 import type { CaptureImportAction, CaptureReviewSaveAction } from "../shared/capture-import.ts";
 import { loadCapture, photoDate, UnavailableCaptureError } from "./capture-detail.ts";
@@ -45,6 +47,7 @@ import { useCapturePhotos, useCaptureReviews } from "./CaptureDrafts.tsx";
 import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
+  readonly unfinished?: boolean;
   readonly focusQueue?: boolean;
   readonly onShowAll: () => void;
   readonly onAddBottle?: () => void;
@@ -99,6 +102,7 @@ export type CaptureSubmitResult =
     };
 
 export function CaptureArea({
+  unfinished = false,
   focusQueue = false,
   linkedCapture,
   onShowAll,
@@ -130,6 +134,7 @@ export function CaptureArea({
   onSubmit,
 }: CaptureAreaProps): ReactElement {
   const photos = useCapturePhotos(form.siteId);
+  const delivery = useDelivery();
   const destination = (capture: CaptureSummary | CaptureResource) =>
     storagePath(capture, locations, sites);
   if (photos.restoring) return <p role="status">Checking for unfinished captures…</p>;
@@ -152,8 +157,9 @@ export function CaptureArea({
     <section className="workspace" aria-labelledby="capture-title">
       <div className="workspace-header">
         <div>
-          <h2 id="capture-title">Photograph bottles</h2>
-          <p>Photograph one wine at a time. Review the details before adding bottles.</p>
+          <h2 id="capture-title" tabIndex={-1}>
+            {writableSiteIds.size > 0 ? "Add bottles" : "Label photos"}
+          </h2>
         </div>
         <div className="card-actions">
           {counts.actionable + counts.processing > 0 ? (
@@ -170,16 +176,28 @@ export function CaptureArea({
               }}
             />
           ) : null}
-          {onAddBottle && writableSiteIds.size > 0 ? (
-            <Button variant="ghost" label="Enter manually" onClick={onAddBottle} />
+          {writableSiteIds.size > 0 &&
+          delivery.deliveryId === undefined &&
+          !photos.retryUnchanged ? (
+            <Button
+              variant="ghost"
+              label="Start a delivery"
+              isDisabled={isSaving}
+              onClick={delivery.start}
+            />
           ) : null}
         </div>
       </div>
 
+      {unfinished && onAddBottle ? (
+        <Button label="Resume bottle draft" onClick={onAddBottle} isDisabled={isSaving} />
+      ) : null}
       {writableSiteIds.size === 0 ? (
         <p className="field-hint">You have read-only access to these captures.</p>
       ) : (
         <CaptureForm
+          getAuthHeaders={getAuthHeaders}
+          onAddBottle={unfinished ? undefined : onAddBottle}
           form={form}
           photos={photos}
           sites={sites}
@@ -218,7 +236,56 @@ export function CaptureArea({
 
 type CaptureDestination = (capture: CaptureSummary | CaptureResource) => string;
 
+function IntakeDelivery({
+  form,
+  setForm,
+  locked,
+}: Pick<CaptureAreaProps, "form" | "setForm"> & { readonly locked: boolean }): ReactElement | null {
+  const { deliveryId, supplier, acquiredAt } = useDelivery();
+  const current = form.delivery;
+  if (!current && deliveryId === undefined) return null;
+  const same =
+    current?.deliveryId === deliveryId &&
+    (current?.supplier ?? "") === supplier.trim() &&
+    (current?.acquiredAt ?? "") === acquiredAt;
+  const label =
+    current === undefined
+      ? "Outside this delivery"
+      : current.deliveryId === deliveryId
+        ? "Current delivery"
+        : "Previous delivery";
+  return (
+    <div className="card-actions">
+      <p className="field-hint">
+        {[label, current?.supplier, current?.acquiredAt].filter(Boolean).join(" · ")}
+      </p>
+      {locked || same ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          label={deliveryId === undefined ? "Remove from delivery" : "Use current delivery details"}
+          onClick={() => {
+            setForm({
+              ...form,
+              delivery:
+                deliveryId === undefined
+                  ? undefined
+                  : {
+                      deliveryId,
+                      supplier: supplier.trim() || undefined,
+                      acquiredAt: acquiredAt || undefined,
+                    },
+            });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 function CaptureForm({
+  getAuthHeaders,
+  onAddBottle,
   form,
   photos,
   sites,
@@ -227,23 +294,34 @@ function CaptureForm({
   isSaving,
   onSubmit,
   onCancelAddition,
-}: Pick<CaptureAreaProps, "form" | "sites" | "locations" | "setForm" | "isSaving" | "onSubmit"> & {
+}: Pick<
+  CaptureAreaProps,
+  "getAuthHeaders" | "form" | "sites" | "locations" | "setForm" | "isSaving" | "onSubmit"
+> & {
+  readonly onAddBottle: CaptureAreaProps["onAddBottle"];
   readonly photos: ReturnType<typeof useCapturePhotos>;
   readonly onCancelAddition: CaptureAreaProps["onCancelAddition"];
 }): ReactElement {
-  const { files, result: submitResult } = photos;
+  const { files } = photos;
   const [isQuantityTouched, setIsQuantityTouched] = useState(false);
   const quantityValidation = validateBottleQuantity(form.quantity);
   const missingLocation =
     !photos.retryUnchanged && missingBottleLocation(form.siteId, form.storageLocationId, locations);
-  const locked = isSaving || photos.retryUnchanged;
+  const missingPhotos = photos.reselect && files.length === 0;
+  const withPhotos = files.length > 0 || photos.retryUnchanged || missingPhotos;
+  const locked = isSaving || photos.retryUnchanged || missingPhotos;
 
   async function submitCapture(): Promise<void> {
-    if (isSaving || missingLocation || files.length === 0) return;
+    if (isSaving || missingLocation) return;
     if (!quantityValidation.ok) {
       setIsQuantityTouched(true);
       return;
     }
+    if (!withPhotos) {
+      onAddBottle?.();
+      return;
+    }
+    if (files.length === 0) return;
     await photos.submit(async (selected) =>
       photos.expectedOperationId === undefined
         ? onSubmit(form, selected)
@@ -259,6 +337,14 @@ function CaptureForm({
         void submitCapture();
       }}
     >
+      <fieldset className="capture-inputs intake-identity" disabled={locked}>
+        <IntakeWine
+          form={form}
+          setForm={setForm}
+          getAuthHeaders={getAuthHeaders}
+          key={form.siteId}
+        />
+      </fieldset>
       <fieldset
         className="capture-inputs"
         disabled={isSaving || (photos.retryUnchanged && !photos.reselect)}
@@ -270,6 +356,13 @@ function CaptureForm({
           }}
         />
       </fieldset>
+      {missingPhotos && !photos.retryUnchanged ? (
+        <Button
+          type="button"
+          label="Continue without the missing photos"
+          onClick={photos.clearResult}
+        />
+      ) : null}
       <fieldset className="capture-inputs" disabled={locked}>
         <BottleLocationPicker
           idPrefix="capture-storage"
@@ -284,7 +377,12 @@ function CaptureForm({
               site: selection.site,
               storageLocationId: selection.storageLocationId,
               location: selection.location,
-              position: selection.storageLocationId === "" ? "" : form.position,
+              search: selection.siteId === form.siteId ? form.search : undefined,
+              wine: selection.siteId === form.siteId ? form.wine : undefined,
+              position:
+                selection.storageLocationId === "" || selection.siteId !== form.siteId
+                  ? ""
+                  : form.position,
             });
           }}
         />
@@ -315,19 +413,61 @@ function CaptureForm({
             }}
           />
         </div>
+        <TextInput
+          label="Label or bottle note"
+          autoComplete="off"
+          placeholder="What you can read or want to remember"
+          value={form.description ?? ""}
+          description={
+            withPhotos ? "Saved with the photos for review." : "Applies to the first bottle only."
+          }
+          onChange={(description) => {
+            setForm({ ...form, description });
+          }}
+        />
       </fieldset>
       {missingLocation ? (
         <p role="alert">
           The saved location is unavailable. Refresh locations or choose a destination.
         </p>
       ) : null}
+      <IntakeDelivery form={form} setForm={setForm} locked={locked} />
+      {withPhotos ? (
+        <p className="field-hint">
+          Review these photos before confirming stock. Sending adds no bottles.
+        </p>
+      ) : null}
       <Button
-        isDisabled={files.length === 0 || missingLocation}
+        isDisabled={missingLocation || (withPhotos ? files.length === 0 : !onAddBottle)}
         isLoading={isSaving}
-        label="Submit capture"
+        label={withPhotos ? "Send photos for review" : "Review bottle details"}
         type="submit"
-        variant={files.length === 0 ? "secondary" : "primary"}
+        variant="primary"
       />
+      <SubmissionStatus
+        photos={photos}
+        isSaving={isSaving}
+        siteId={form.siteId}
+        onCancelAddition={onCancelAddition}
+      />
+    </form>
+  );
+}
+
+function SubmissionStatus({
+  photos,
+  isSaving,
+  siteId,
+  onCancelAddition,
+}: {
+  readonly photos: ReturnType<typeof useCapturePhotos>;
+  readonly siteId: string;
+  readonly isSaving: boolean;
+  readonly onCancelAddition: CaptureAreaProps["onCancelAddition"];
+}): ReactElement {
+  const submitResult = photos.result;
+  return (
+    <>
       {submitResult === null ||
       (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
       onCancelAddition === undefined ? null : (
@@ -336,7 +476,7 @@ function CaptureForm({
           isDisabled={isSaving}
           type="button"
           onClick={() => {
-            onCancelAddition(form.siteId);
+            onCancelAddition(siteId);
             photos.clearResult();
           }}
         />
@@ -354,7 +494,7 @@ function CaptureForm({
           title={submitResult.message}
         />
       )}
-    </form>
+    </>
   );
 }
 
@@ -567,9 +707,7 @@ function PhotoPicker({
     <>
       <div className="capture-file-control">
         <div>
-          <label htmlFor="capture-bottle-photos">
-            Bottle photos <span>· Required</span>
-          </label>
+          <label htmlFor="capture-bottle-photos">Bottle photos</label>
           <p id="capture-bottle-photos-description">
             Front, back or detail of the same wine. {files.length} of {MAX_CAPTURE_FILES} selected.
           </p>
@@ -578,7 +716,7 @@ function PhotoPicker({
           <Button
             label="Take photo"
             icon={<CellarIcon name="camera" />}
-            variant={files.length === 0 ? "primary" : "secondary"}
+            variant="secondary"
             isDisabled={files.length >= MAX_CAPTURE_FILES}
             onClick={() => {
               cameraRef.current?.click();
@@ -638,10 +776,12 @@ function PhotoPicker({
           ))}
         </ul>
       )}
-      <p className="field-hint">
-        {photos.recoveryMessage ??
-          "Unfinished photos can be recovered in this tab for up to 24 hours."}
-      </p>
+      {files.length > 0 || photos.recoveryMessage !== null ? (
+        <p className="field-hint">
+          {photos.recoveryMessage ??
+            "Unfinished photos can be recovered in this tab for up to 24 hours."}
+        </p>
+      ) : null}
     </>
   );
 }

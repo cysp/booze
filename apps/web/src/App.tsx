@@ -15,6 +15,7 @@ import {
   type ReactElement,
 } from "react";
 
+import { recoverBottleDraft } from "./bottle-draft.ts";
 import { LocationScopePicker } from "./LocationScopePicker.tsx";
 import { DeliveryProvider, DeliveryProgress } from "./Delivery.tsx";
 import { StockFeedback } from "./StockFeedback.tsx";
@@ -213,6 +214,13 @@ function CatalogueWorkspace({
     getAuthHeaders,
   });
   const bottleDialog = bottleController.dialog;
+  const unfinished = useMemo(
+    () =>
+      area === "captures" &&
+      bottleDialog.kind === "closed" &&
+      recoverBottleDraft(additionScope, writableSites) !== undefined,
+    [area, bottleDialog, additionScope, writableSites],
+  );
   const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";
   const captureBottleDialogTrigger = useReturnFocus(
     isBottleDialogOpen,
@@ -224,8 +232,7 @@ function CatalogueWorkspace({
   }
 
   function addBottle(): void {
-    captureBottleDialogTrigger();
-    bottleController.openAddBottle();
+    openPhotos("photograph");
   }
 
   function firstBottleAction(): (() => void) | undefined {
@@ -384,7 +391,12 @@ function CatalogueWorkspace({
               />
             ) : area === "captures" ? (
               <CaptureArea
-                onAddBottle={addBottle}
+                unfinished={unfinished}
+                onAddBottle={() => {
+                  captureBottleDialogTrigger();
+                  if (unfinished) bottleController.openAddBottle();
+                  else bottleController.reviewIntake(captureController.captureForm);
+                }}
                 onShowAll={() => {
                   openPhotos("all");
                 }}
@@ -417,9 +429,6 @@ function CatalogueWorkspace({
             ) : (
               <ManagementArea
                 onAddFirstBottle={firstBottleAction()}
-                onPhotograph={() => {
-                  openPhotos("photograph");
-                }}
                 locationController={locationController}
                 locations={locations}
                 siteController={siteController}
@@ -469,7 +478,13 @@ function CatalogueWorkspace({
                 locations={locations}
                 sites={writableSites}
                 onClose={bottleController.cancelAddition}
-                onSubmit={bottleController.saveBottle}
+                onSubmit={async (submission) =>
+                  bottleController.saveBottle(submission, (saved) => {
+                    if (bottleDialog.intake)
+                      captureController.finishManual(bottleDialog.intake, saved);
+                    if (area === "captures") setArea("inventory");
+                  })
+                }
               />
             ) : bottleDialog.kind === "details" ? (
               <BottleDetails
@@ -505,6 +520,8 @@ function CatalogueWorkspace({
         form: captureController.captureForm,
         setForm: captureController.setCaptureForm,
         sitesReady: sitesLoaded,
+        edited: captureController.edited,
+        reviewing: bottleController.addAction.intake !== undefined,
       }}
       siteId={captureController.captureForm.siteId}
       writableSiteIds={writableSiteIds}

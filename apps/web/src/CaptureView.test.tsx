@@ -518,13 +518,13 @@ it("preserves invalid capture quantity drafts and submits corrected full-width d
   for (const draft of ["25", "1.5", "", "2 bottles"]) {
     await user.clear(input);
     if (draft !== "") await user.type(input, draft);
-    await user.click(screen.getByRole("button", { name: "Submit capture" }));
+    await user.click(screen.getByRole("button", { name: "Send photos for review" }));
     expect(input).toHaveValue(draft);
     expect(onSubmit).not.toHaveBeenCalled();
   }
   await user.clear(input);
   await user.paste("１２");
-  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  await user.click(screen.getByRole("button", { name: "Send photos for review" }));
   expect(input).toHaveValue("１２");
   expect(onSubmit).toHaveBeenCalledWith(
     expect.objectContaining({ quantity: "１２" }),
@@ -851,7 +851,7 @@ it("retains incomplete submission photos and exposes deliberate start-another in
   }));
   renderCapture({ onSubmit, onCancelAddition });
   await user.upload(screen.getByLabelText(/Bottle photos/u), photo("label.jpg"));
-  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  await user.click(screen.getByRole("button", { name: "Send photos for review" }));
   expect(screen.getByText(/1 of 4 selected/u)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Start another capture" }));
   expect(onCancelAddition).toHaveBeenCalledExactlyOnceWith("site-owner");
@@ -865,7 +865,7 @@ it("keeps a photo selected while the previous submission was pending", async () 
   renderCapture({ onSubmit });
   const input = screen.getByLabelText(/Bottle photos/u);
   await user.upload(input, photo("first.jpg"));
-  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  await user.click(screen.getByRole("button", { name: "Send photos for review" }));
   await user.upload(input, photo("second.jpg"));
   submitted.resolve({ kind: "submitted", message: "Saved" });
   await waitFor(() => {
@@ -1139,7 +1139,7 @@ it("keeps incomplete upload photos and retry controls when an acknowledgement ar
   const { rerender } = renderCapture({ onSubmit, onCancelAddition });
   const file = photo("still-here.jpg");
   await user.upload(screen.getByLabelText(/Bottle photos/u), file);
-  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  await user.click(screen.getByRole("button", { name: "Send photos for review" }));
   rerender(captureElement({ hidden: true }));
   await act(async () => {
     pending.resolve({ kind: "pending", message: "Retry this capture." });
@@ -1147,7 +1147,7 @@ it("keeps incomplete upload photos and retry controls when an acknowledgement ar
   });
   rerender(captureElement({ onSubmit, onCancelAddition }));
   expect(screen.getByText("Retry this capture.")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Submit capture" }));
+  await user.click(screen.getByRole("button", { name: "Send photos for review" }));
   expect(onSubmit).toHaveBeenCalledTimes(2);
   expect(onSubmit.mock.calls[1]?.[1]?.[0]).toBe(file);
   expect(onCancelAddition).not.toHaveBeenCalled();
@@ -1158,7 +1158,7 @@ it("keeps a rejected upload retryable", async () => {
   const onSubmit = vi.fn(resolvedCapture).mockRejectedValueOnce(new Error("connection lost"));
   renderCapture({ onSubmit });
   await user.upload(screen.getByLabelText(/Bottle photos/u), photo("retry.jpg"));
-  const submit = screen.getByRole("button", { name: "Submit capture" });
+  const submit = screen.getByRole("button", { name: "Send photos for review" });
   await user.click(submit);
   expect(screen.getByText(/1 of 4 selected/u)).toBeVisible();
   await user.click(submit);

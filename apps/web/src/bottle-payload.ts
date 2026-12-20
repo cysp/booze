@@ -7,6 +7,7 @@ import {
   parseOptionalVolumeMl,
   parseOptionalYear,
   type BottlePatch,
+  type CaptureFormState,
   type CriticReviewInput,
   type FormState,
   type InventoryItem,
@@ -18,6 +19,7 @@ export type BottleAddAction = {
   readonly kind: "add";
   readonly form: FormState;
   readonly scope?: string;
+  readonly intake?: CaptureFormState;
   readonly wine?: WineOption | undefined;
 };
 export type BottleFormAction =

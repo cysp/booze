@@ -523,6 +523,50 @@
     list-style: none;
   }
 
+  .intake-wine,
+  .intake-match {
+    display: grid;
+    gap: var(--spacing-1);
+    overflow-wrap: anywhere;
+  }
+
+  .intake-match,
+  .quantity-presets button {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-container);
+    background: var(--color-background-surface);
+    color: var(--color-text-primary);
+    cursor: pointer;
+    font: inherit;
+    min-height: 44px;
+    padding: var(--spacing-2);
+  }
+
+  .intake-match {
+    text-align: start;
+  }
+  .intake-match span {
+    color: var(--color-text-secondary);
+    font-size: 0.875rem;
+  }
+  .intake-match:hover,
+  .quantity-presets button:is(:hover, [aria-pressed="true"]) {
+    border-color: currentColor;
+  }
+
+  .quantity-input {
+    min-width: 0;
+  }
+  .quantity-presets {
+    display: grid;
+    gap: var(--spacing-1);
+    margin-top: var(--spacing-1);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .quantity-presets button {
+    padding: 0;
+  }
+
   .capture-inputs {
     margin: 0;
     padding: 0;
@@ -724,7 +768,7 @@
       column-gap: var(--spacing-6);
     }
 
-    .capture-form > :not(.capture-inputs) {
+    .capture-form > :is(.intake-identity, :not(.capture-inputs)) {
       grid-column: 1 / -1;
     }
 

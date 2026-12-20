@@ -5,7 +5,7 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
 
-import { AddBottleMenu } from "./AddBottleMenu.tsx";
+import { AddBottles } from "./AddBottles.tsx";
 import { LocationCreateForm } from "./LocationCreateForm.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import {
@@ -23,7 +23,6 @@ import { ProgressiveListStatus, PROGRESSIVE_PAGE_SIZE } from "./ProgressiveListS
 
 export function ManagementArea({
   onAddFirstBottle,
-  onPhotograph,
   locationController,
   locations,
   siteController,
@@ -31,7 +30,6 @@ export function ManagementArea({
   writableSiteIds,
   onUseLocation,
 }: {
-  readonly onPhotograph: () => void;
   readonly onAddFirstBottle?: (() => void) | undefined;
   readonly locationController: LocationController;
   readonly locations: readonly LocationItem[];
@@ -46,9 +44,7 @@ export function ManagementArea({
         <div>
           <h2 id="management-title">Sites and locations</h2>
         </div>
-        {onAddFirstBottle ? (
-          <AddBottleMenu onAddBottle={onAddFirstBottle} onPhotograph={onPhotograph} />
-        ) : null}
+        {onAddFirstBottle ? <AddBottles onClick={onAddFirstBottle} /> : null}
       </div>
       {sites.length > 0 ? (
         <LocationArea

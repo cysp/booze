@@ -34,6 +34,29 @@ function signal() {
   return { promise, resolve };
 }
 await describe("recoverable capture image intake", async () => {
+  await it("binds the submitted note and wine to the receipt and rejects an unavailable wine", async () => {
+    const { input, sqlite, objects } = setup();
+    await assert.rejects(
+      createBottleCapture({ ...input, suggestedWineVintageId: "missing" }),
+      /Wine is not in the capture site/u,
+    );
+    assert.equal(objects.size, 0);
+    const request = { ...input, intakeNote: "Old label" };
+    const saved = await createBottleCapture(request);
+    assert.equal((await createBottleCapture(request)).captureId, saved.captureId);
+    await assert.rejects(createBottleCapture({ ...input, intakeNote: "New label" }), {
+      status: 409,
+    });
+    await assert.rejects(createBottleCapture({ ...request, suggestedWineVintageId: "different" }), {
+      status: 409,
+    });
+    assert.equal(
+      sqlite.prepare("SELECT intake_note FROM bottle_captures").get()?.["intake_note"],
+      "Old label",
+    );
+    assert.equal(objects.size, 1);
+  });
+
   await it("resumes an interrupted saved intake with the same capture and original files", async () => {
     let fail = true;
     const fixture = setup({

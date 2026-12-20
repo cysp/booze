@@ -68,12 +68,14 @@ export function CaptureDrafts({
     readonly form: CaptureFormState;
     readonly setForm: (form: CaptureFormState) => void;
     readonly sitesReady: boolean;
+    readonly edited?: boolean;
+    readonly reviewing?: boolean;
   };
   readonly siteId: string;
   readonly writableSiteIds: ReadonlySet<string>;
   readonly children: ReactElement;
 }): ReactElement {
-  const { scope, form, setForm, sitesReady } = recovery ?? {};
+  const { scope, form, setForm, sitesReady, edited = false, reviewing = false } = recovery ?? {};
   const [restoring, setRestoring] = useState(() => scope !== undefined && hasCaptureDraft(scope));
   const reviewsUnavailable = useRef(false);
   const [reviewWarning, setReviewWarning] = useState<string | null>(null);
@@ -126,7 +128,9 @@ export function CaptureDrafts({
             message:
               selection.files.length > 0
                 ? "Photos and details restored. Check the details before submitting."
-                : "Photos could not be restored. Reselect the original photos to retry.",
+                : selection.reselect
+                  ? "Photos could not be restored. Reselect the original photos to retry."
+                  : null,
           });
         }
         setRestoring(false);
@@ -151,6 +155,7 @@ export function CaptureDrafts({
       restoring ||
       scope === undefined ||
       sitesReady !== true ||
+      reviewing ||
       !form ||
       photos.pending !== undefined
     )
@@ -162,6 +167,7 @@ export function CaptureDrafts({
         photos.files,
         retryId(photos.result),
         photos.reselect,
+        edited,
       );
       if (!saved)
         setPhotos((current) =>
@@ -169,12 +175,16 @@ export function CaptureDrafts({
             ? {
                 ...current,
                 message:
-                  "Photos are only in memory. Keep this page open until the upload is confirmed.",
+                  photos.files.length > 0
+                    ? "Photos are only in memory. Keep this page open until the upload is confirmed."
+                    : "These details are only available until the page reloads.",
               }
             : current,
         );
     })();
   }, [
+    edited,
+    reviewing,
     form,
     photos.files,
     photos.pending,
@@ -186,7 +196,8 @@ export function CaptureDrafts({
   ]);
 
   const recoveryMessage = photos.message ?? null;
-  const hasEdits = photos.files.length > 0 || [...reviews.values()].some((edit) => dirty(edit));
+  const hasEdits =
+    edited || photos.files.length > 0 || [...reviews.values()].some((edit) => dirty(edit));
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -244,6 +255,7 @@ export function useCapturePhotos(siteId: string): {
         ...current,
         message: null,
         files: next,
+        reselect: current.reselect === true && retryId(current.result) !== undefined,
         result: current.result?.kind === "submitted" ? null : current.result,
       }));
     },

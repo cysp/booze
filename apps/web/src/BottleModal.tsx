@@ -27,6 +27,7 @@ import {
   storeBottleDraft,
   type BottleDraft,
 } from "./bottle-draft.ts";
+import { clearIntakeDetails, storeIntakeDetails } from "./capture-recovery.ts";
 import { useDelivery } from "./Delivery.tsx";
 import { AllocationFields } from "./AllocationFields.tsx";
 import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
@@ -258,6 +259,7 @@ function useBottleDraft({
   const [storageFailed, setStorageFailed] = useState(false);
   const { siteId } = draft.form;
   const previousSite = useRef(siteId);
+  const transferred = useRef(false);
   const hasUnsavedChanges = recovery !== undefined || retryUnchanged || dirty;
 
   useEffect(() => {
@@ -271,8 +273,15 @@ function useBottleDraft({
   }, [hasUnsavedChanges]);
 
   function persistCurrent(form: FormState): void {
-    if (scope !== undefined && !retryUnchanged)
-      setStorageFailed(!storeBottleDraft(scope, { ...draft, form }));
+    if (scope !== undefined && !retryUnchanged) {
+      // Once the full review owns recovery, never also restore its starting quantities.
+      const stored = storeBottleDraft(scope, { ...draft, form });
+      if (stored && !transferred.current && action.kind === "add" && action.intake) {
+        clearIntakeDetails(scope);
+        transferred.current = true;
+      }
+      setStorageFailed(!stored);
+    }
   }
 
   const lostAccess =
@@ -289,7 +298,13 @@ function useBottleDraft({
       onDismiss?.();
     } else if (!isBusy) {
       if (hasUnsavedChanges) persistCurrent(draft.form);
-      else clearBottleDraft(scope, siteId);
+      else {
+        if (transferred.current && action.kind === "add" && action.intake) {
+          setStorageFailed(!storeIntakeDetails(scope, action.intake));
+          transferred.current = false;
+        }
+        clearBottleDraft(scope, siteId);
+      }
     }
   });
 
@@ -318,7 +333,7 @@ function WineChoice({
   readonly onChange: (wine?: WineOption) => void;
 }): ReactElement {
   if (wine !== undefined) {
-    const repeating = action.kind === "add" && action.wine === wine;
+    const repeating = action.kind === "add" && action.intake === undefined && action.wine === wine;
     return (
       <section className="selected-wine" aria-label="Selected wine details">
         <h3 title={wine.wineVintageId}>{wineOptionLabel(wine)}</h3>
@@ -365,7 +380,15 @@ function useManualAllocation(
 ) {
   const delivery = useDelivery();
   const [originalAllocation] = useState(
-    () => recovery?.allocation ?? initialAllocation(recovery === undefined ? delivery : {}),
+    () =>
+      recovery?.allocation ??
+      initialAllocation(
+        recovery === undefined && action.kind === "add"
+          ? action.intake === undefined
+            ? delivery
+            : (action.intake.delivery ?? {})
+          : {},
+      ),
   );
   const [allocation, setAllocation] = useState(originalAllocation);
   const legacyOperationId = recovery?.allocation === undefined ? recovery?.operationId : undefined;

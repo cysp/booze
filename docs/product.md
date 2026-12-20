@@ -125,7 +125,11 @@ Manual entry, photo review and reassignment suggest up to five same-site records
 
 New browser selections include the displayed wine identity at commit. Manual additions and photo imports send `expectedWine`, and reassignment includes `expected.targetWine`. A changed destination requires a new choice. A rejected manual selection returns 422 so the user can edit the draft. Capture and reassignment conflicts return 409. Committed receipts take precedence on replay. Older manual drafts retain their original ID-only selection contract across retries.
 
-From bottle details, “Add more” starts a confirmed addition using the same wine vintage, size, site and location. The new bottles start with no position note, identifiers or bottle notes. Choosing Find or enter a wine under Add bottle after a reload offers to resume or discard unfinished manual entry for a writable site in the same signed-in tab.
+From bottle details, “Add more” starts a confirmed addition using the same wine vintage, size, site and location. The new bottles start with no position note, identifiers or bottle notes. “Add bottles” opens one intake draft. Search the selected site, choose a wine, enter a note and attach label photos in any order. Search terms stay separate from evidence. Focus Quantity for shortcuts to 1, 3, 6 or 12. Changing sites clears the wine selection and position. The quantity and note stay with the draft.
+
+Without photos, “Review bottle details” opens an editable confirmation. The note applies to the first bottle. With photos, “Send photos for review” saves the note and suggested wine ID with the capture. Neither contributes to extraction or confirms stock. Review shows the original note separately and looks up the selected wine again. Check the current facts and explicitly confirm the import.
+
+The same signed-in tab restores unfinished intake for a writable site. “Resume bottle draft” offers to resume or discard an unfinished manual confirmation independently of a pending upload. An acknowledged save clears its own draft immediately, even while inventory is refreshing.
 
 Adding bottles or submitting photos requires an operation ID and an explicit site ID. Repeating the same operation returns its original result; changing its content under the same ID conflicts. The receipt and catalogue writes commit together. A lost acknowledgement must not create additional stock, and deleting the result must not make replay recreate it.
 

@@ -7,14 +7,13 @@ test("receives a delivery into two racks, puts stock away and reverses a drink o
   const { siteId, siteName, firstLocationId, secondLocationId } = localCatalogue;
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto("/");
-  const add = page.getByRole("button", { name: "Add bottle", exact: true });
+  const add = page.getByRole("button", { name: "Add bottles", exact: true });
   await add.click();
-  await page.getByRole("menuitem", { name: /Start a delivery/u }).click();
+  await page.getByRole("button", { name: "Start a delivery" }).click();
   await page.getByText("Delivery details", { exact: true }).click();
   await page.getByRole("textbox", { name: "Supplier" }).fill("Estate store");
   await page.locator('input[type="date"]').fill("2026-01-19");
-  await add.click();
-  await page.getByRole("menuitem", { name: /Find or enter/u }).click();
+  await page.getByRole("button", { name: "Review bottle details" }).click();
   const dialog = page.getByRole("dialog", { name: "Add bottle", exact: true });
   await dialog.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { name: siteName + " / First rack", exact: true }).click();

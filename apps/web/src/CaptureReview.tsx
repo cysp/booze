@@ -5,6 +5,7 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,7 +31,8 @@ import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
 import { AllocationFields } from "./AllocationFields.tsx";
 import { useReviewDraft } from "./CaptureDrafts.tsx";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
-import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
+import { loadWine } from "./wine-detail.ts";
+import { wineOptionLabel, wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
 import {
   displayField,
   facts,
@@ -381,6 +383,7 @@ export function CaptureReview({
                 revision,
                 dirty,
               ])}
+              suggestedId={capture.suggestedWineVintageId}
               disabled={!canAdd}
               identified={identified}
               invalidWine={invalidWine}
@@ -608,7 +611,61 @@ function historicalWineCandidates(
     : [];
 }
 
+function SuggestedWine({
+  siteId,
+  id,
+  getAuthHeaders,
+  onSelect,
+  disabled,
+}: {
+  readonly siteId: string;
+  readonly id: string;
+  readonly getAuthHeaders: AuthHeadersProvider;
+  readonly onSelect: (wine: WineOption) => void;
+  readonly disabled: boolean;
+}): ReactElement {
+  const [wine, setWine] = useState<WineOption | null>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const data = await loadWine(siteId, id, getAuthHeaders);
+        if (active) setWine(wineOptionSchema.parse({ ...data, wineVintageId: data.id }));
+      } catch {
+        if (active) setWine(null);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [siteId, id, getAuthHeaders, attempt]);
+  if (wine === undefined) return <p role="status">Checking the wine chosen at intake…</p>;
+  if (wine === null)
+    return (
+      <p role="status">
+        The wine chosen at intake could not be loaded.
+        <Button
+          label="Retry selected wine"
+          onClick={() => {
+            retry((value) => value + 1);
+          }}
+        />
+      </p>
+    );
+  return (
+    <Button
+      label={"Review selected wine · " + wineOptionLabel(wine)}
+      isDisabled={disabled}
+      onClick={() => {
+        onSelect(wine);
+      }}
+    />
+  );
+}
+
 function CaptureWineChoice({
+  suggestedId,
   disabled,
   identified,
   invalidWine,
@@ -619,6 +676,7 @@ function CaptureWineChoice({
 }: {
   readonly disabled: boolean;
   readonly identified: boolean;
+  readonly suggestedId: string | null | undefined;
   readonly invalidWine: boolean;
   readonly wine: CaptureReviewCandidate["wine"];
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -639,6 +697,16 @@ function CaptureWineChoice({
       />
       {selected === null ? (
         <>
+          {suggestedId === undefined || suggestedId === null ? null : (
+            <SuggestedWine
+              key={suggestedId}
+              id={suggestedId}
+              siteId={siteId}
+              getAuthHeaders={getAuthHeaders}
+              disabled={disabled}
+              onSelect={setSelected}
+            />
+          )}
           <WineMatches
             siteId={siteId}
             wine={wine}
@@ -722,6 +790,11 @@ function CaptureEvidence({
   const reasons = stringValues(objectField(capture.latestRun?.importResult, "reviewReasons"));
   return (
     <>
+      {(capture.intakeNote ?? "") === "" ? null : (
+        <p>
+          <strong>Note from intake</strong> · {capture.intakeNote}
+        </p>
+      )}
       {reasons.length === 0 ? null : (
         <ul className="review-warning" aria-label="Reasons this capture needs review">
           {reasons.map((reason, index) => (
