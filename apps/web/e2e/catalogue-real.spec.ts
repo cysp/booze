@@ -630,15 +630,40 @@ test("compares identical labels by record and protects a shared correction from 
   await expect(correction).toBeDisabled();
   await changes.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("phone-conflict.png") });
-  await page.getByRole("button", { name: "Discard edits and view latest" }).click();
-  await expect(
-    page.getByText("Saved elsewhere", { exact: true }).filter({ visible: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Correct shared wine", exact: true }).click();
-  await designation.fill("Reviewed name");
+  await changes.getByRole("radio", { name: /Mine.*My new name/u }).click();
+  const apply = changes.getByRole("button", { name: "Update draft" });
+  await apply.click();
+  await expect(changes).toHaveCount(0);
+  await expect(designation).toHaveValue("My new name");
+  const third = await request.patch("/api/bottles", {
+    headers,
+    data: {
+      id,
+      wineEditScope: "shared",
+      expectedWineVintageId: original.wineVintageId,
+      expectedAffectedBottleCount: 2,
+      wine: { designation: "Third edit", notes: "Keep this note" },
+    },
+  });
+  expect(third.ok(), await third.text()).toBe(true);
+  const again = page.waitForResponse((r) => r.request().method() === "PATCH");
   await correction.click();
+  expect((await again).status()).toBe(409);
+  await expect(changes).toContainText("Saved elsewhere → Third edit");
+  await expect(apply).toBeDisabled();
+  await changes.getByRole("radio", { name: /Mine.*My new name/u }).click();
+  await apply.click();
+  await expect(designation).toHaveValue("My new name");
+  const commit = page.waitForResponse((r) => r.request().method() === "PATCH");
+  await correction.click();
+  const response = await commit;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toMatchObject({
+    expected: { designation: "Third edit" },
+    wine: { designation: "My new name" },
+  });
   await expect(
-    page.getByText("Reviewed name", { exact: true }).filter({ visible: true }),
+    page.getByText("My new name", { exact: true }).filter({ visible: true }),
   ).toBeVisible();
   expect(
     nativeRows(
@@ -646,8 +671,8 @@ test("compares identical labels by record and protects a shared correction from 
       siteId,
     ),
   ).toEqual([
+    { designation: "My new name", notes: "Keep this note" },
     { designation: "Native integration Shiraz", notes: null },
-    { designation: "Reviewed name", notes: "Stored tasting note" },
   ]);
 });
 

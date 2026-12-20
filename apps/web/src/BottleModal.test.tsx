@@ -74,6 +74,7 @@ describe("focused bottle action drafts", () => {
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith({
         kind: "edit-bottle",
+        original: historical,
         bottle: { notes: "Inspected" },
       });
     });
@@ -235,6 +236,8 @@ describe("explicit wine operations", () => {
     await user.click(save);
     expect(load).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Discard edits and view latest" }));
+    expect(load).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
     expect(load).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
     expect(onSubmit).toHaveBeenCalledOnce();
@@ -290,6 +293,12 @@ describe("explicit wine operations", () => {
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith({
         kind: "correct-wine",
+        original: inventoryItemFixture({
+          vintageYear: 1700,
+          alcoholPercent: 140,
+          drinkFromYear: 1600,
+          drinkToYear: 1500,
+        }),
         wine: { notes: "Historical record inspected" },
         allowUnidentified: false,
       });
@@ -380,6 +389,28 @@ describe("explicit wine operations", () => {
       expect(screen.getByText("Shiraz · 100% · Estate row")).toBeVisible();
     },
   );
+  it("confirms changed measurements before carrying them into a separate wine", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderAction({ kind: "reassign", item: measured(50) });
+    const load = vi.fn<() => void>();
+    onSubmit.mockResolvedValueOnce({
+      ok: false,
+      message: "Changed",
+      conflict: { latest: measured(90), load },
+    });
+    await user.type(screen.getByRole("textbox", { name: "Winery" }), "Test");
+    await user.click(screen.getByRole("button", { name: "Add grape variety" }));
+    await user.type(screen.getByRole("textbox", { name: "Grape variety 1" }), "Shiraz");
+    await user.click(screen.getByRole("button", { name: "Reassign bottle" }));
+    const apply = await screen.findByRole("button", { name: "Update draft" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Shiraz 50% → Shiraz 90%")).toBeVisible();
+    await user.click(screen.getByRole("checkbox", { name: /Use the latest blend/u }));
+    await user.click(apply);
+    expect(load).toHaveBeenCalledOnce();
+    expect(screen.getByRole("textbox", { name: "Winery" })).toHaveValue("Test");
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
   it("starts a reassignment with blank wine facts and evidence", async () => {
     const user = userEvent.setup();
     const { onSubmit } = renderAction({ kind: "reassign", item });
@@ -460,6 +491,7 @@ describe("explicit wine operations", () => {
     await user.click(screen.getByRole("button", { name: "Reassign bottle" }));
     expect(onSubmit).toHaveBeenCalledWith({
       kind: "reassign",
+      original: item,
       targetWine: target,
     });
   });
@@ -491,3 +523,40 @@ describe("explicit wine operations", () => {
     );
   });
 });
+it("requires an explicit scope decision after reassignment and guards the next edit with the newly reviewed wine", async () => {
+  const latest = inventoryItemFixture({
+    wineVintageId: "reassigned",
+    wineBottleCount: 4,
+    designation: "New wine",
+    wineNotes: "Remote",
+  });
+  const user = userEvent.setup();
+  const { onSubmit } = renderAction({ kind: "correct-wine", item });
+  const load = vi.fn<() => void>();
+  onSubmit.mockResolvedValueOnce({ ok: false, message: "Changed", conflict: { latest, load } });
+  await openReference(user);
+  await user.type(screen.getByRole("textbox", { name: "Wine notes" }), "Local");
+  const save = screen.getByRole("button", { name: "Save wine corrections" });
+  await user.click(save);
+  const apply = await screen.findByRole("button", { name: "Update draft" });
+  await user.click(screen.getByRole("radio", { name: /Mine.*Local/u }));
+  expect(apply).toHaveAttribute("aria-disabled", "true");
+  await user.click(screen.getByRole("checkbox", { name: /4 linked bottles/u }));
+  await user.click(apply);
+  expect(load).toHaveBeenCalledOnce();
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(screen.getByRole("textbox", { name: "Designation (optional)" })).toHaveValue("New wine");
+  await user.click(save);
+  expect(onSubmit).toHaveBeenLastCalledWith({
+    kind: "correct-wine",
+    original: latest,
+    wine: { notes: "Local" },
+    allowUnidentified: false,
+  });
+});
+
+function measured(percentage: number) {
+  return inventoryItemFixture({
+    grapeConstituents: [{ name: "Shiraz", percentage, blendText: null }],
+  });
+}

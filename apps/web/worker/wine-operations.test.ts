@@ -231,3 +231,25 @@ await describe("drinking-window operations", async () => {
     }
   });
 });
+await it("rejects a competing endpoint at the committing batch without changing the other endpoint or writing audit", async () => {
+  const sqlite = cellar();
+  const context = operationContext(sqlite, {
+    beforeBatch: () => {
+      sqlite.exec("update wine_vintages set drink_to_year=2042");
+    },
+  });
+  await assert.rejects(
+    setDrinkingWindow({
+      context,
+      wineVintageId: "wine",
+      drinkFromYear: 2027,
+      drinkToYear: 2034,
+      expected: { drinkFromYear: null, drinkToYear: null, bottleCount: 2 },
+    }),
+    (e: unknown) => e instanceof HTTPException && e.status === 409,
+  );
+  assert.equal(wine(sqlite)["drink_from_year"], null);
+  assert.equal(wine(sqlite)["drink_to_year"], 2042);
+  assert.equal(auditCount(sqlite), 0);
+  sqlite.close();
+});

@@ -67,7 +67,10 @@ export type ReviewSourceResource = {
 
 export type { CriticReviewResource } from "../../shared/catalogue-resources.ts";
 
-export type CriticReviewFact = Omit<CriticReviewResource, "createdAt" | "updatedAt">;
+export type CriticReviewFact = Omit<
+  CriticReviewResource,
+  "createdAt" | "updatedAt" | "reviewSourceSiteId"
+>;
 
 const reviewSourceSnapshotSchema = z.object({
   id: z.string(),
@@ -211,7 +214,9 @@ function createReviewSourceUpsert({
     });
 }
 
-export async function listCriticReviews({
+// oxlint-disable-next-line typescript/explicit-module-boundary-types -- Keep the Drizzle query composable in a bottle snapshot batch.
+export function listCriticReviews({
+  includeSourceSite = false,
   database,
   limit,
   wineVintageId,
@@ -220,12 +225,22 @@ export async function listCriticReviews({
 }: {
   readonly database: BoozeDatabase;
   readonly limit?: number;
-  readonly wineVintageId?: string | undefined;
+  readonly includeSourceSite?: boolean;
+  readonly wineVintageId?: string | SQL | undefined;
   readonly userId: string;
   readonly where?: SQL | undefined;
-}): Promise<readonly CriticReviewResource[]> {
+}) {
   const query = database
-    .select(criticReviewColumns())
+    .select({
+      ...criticReviewColumns(),
+      ...(includeSourceSite
+        ? {
+            reviewSourceSiteId: sql<string | null>`${reviewSources.siteId}`.as(
+              "review_source_site_id",
+            ),
+          }
+        : {}),
+    })
     .from(criticReviews)
     .innerJoin(siteMemberships, eq(criticReviews.siteId, siteMemberships.siteId))
     .innerJoin(reviewSources, eq(criticReviews.reviewSourceId, reviewSources.id))
@@ -331,11 +346,11 @@ async function prepareCriticReviewChanges({
   readonly overwriteExisting?: boolean;
 }): Promise<{
   readonly statements: ReviewStatement[];
-  readonly reviewIds: readonly string[];
+  readonly writes: readonly { reviewId: string; sourceId: string }[];
   readonly existingSourceIds: readonly string[];
 }> {
   const statements: ReviewStatement[] = [];
-  const reviewIds: string[] = [];
+  const writes: { reviewId: string; sourceId: string }[] = [];
   const sources = [...(await listReviewSources({ database, siteId, userId }))];
   const storedSourceIds = new Set(sources.map((source) => source.id));
   const existingReviewIds = new Map(
@@ -378,12 +393,14 @@ async function prepareCriticReviewChanges({
     if (!source.isActive)
       throw new HTTPException(400, { message: "Review source is not available for this site" });
     statements.push(reviewSourceGuard(database, siteId, source.id));
+    if (removeMissing && overwriteExisting && keptReviewSourceIds.includes(source.id))
+      throw new HTTPException(400, { message: "Keep one review per source before saving." });
     keptReviewSourceIds.push(source.id);
     const previous = existingReviewIds.get(source.id);
     if (previous !== undefined && !overwriteExisting) continue;
     const reviewId = previous ?? generatedId("critic-review");
     existingReviewIds.set(source.id, reviewId);
-    reviewIds.push(reviewId);
+    writes.push({ reviewId, sourceId: source.id });
     statements.push(
       createCriticReviewUpsert({
         database,
@@ -414,7 +431,7 @@ async function prepareCriticReviewChanges({
   }
   return {
     statements,
-    reviewIds,
+    writes,
     existingSourceIds: [...new Set(keptReviewSourceIds.filter((id) => storedSourceIds.has(id)))],
   };
 }
@@ -471,11 +488,47 @@ function criticReviewValues(review: CriticReviewInput) {
   };
 }
 
+type ReviewExpectation = { readonly review: CriticReviewFact | null; readonly bottleCount: number };
+function reviewChanged(cause?: unknown): HTTPException {
+  return new HTTPException(409, {
+    message: "Review or linked bottle count changed. Read the wine and reviews again.",
+    cause,
+  });
+}
+
+// Pin the whole observed row, including its source, or require the specific
+// source slot to be empty. A competing insert must not turn into an overwrite.
+function unchangedReview(
+  expected: ReviewExpectation | undefined,
+  wineId: string,
+  sourceId: string,
+  reviewId: string,
+): SQL {
+  if (!expected) return sql`1`;
+  const count = sql`(select count(*) from bottles where wine_vintage_id=${wineId})=${expected.bottleCount}`;
+  const { review } = expected;
+  if (review === null)
+    return sql`${count} and not exists(select 1 from critic_reviews where wine_vintage_id=${wineId} and review_source_id=${sourceId})`;
+  if (
+    review.id !== reviewId ||
+    review.reviewSourceId !== sourceId ||
+    review.wineVintageId !== wineId
+  )
+    throw reviewChanged();
+  const columns = criticReviewColumns();
+  const fields = criticReviewFactSchema
+    .keyof()
+    .options.map((key) => sql`${columns[key]} is ${review[key]}`);
+  return sql`${count} and exists(select 1 from critic_reviews join review_sources on review_sources.id=critic_reviews.review_source_id where ${sql.join(fields, sql` and `)})`;
+}
+
 export async function upsertCriticReview({
+  expected,
   review,
   wineVintageId,
   ...context
 }: OperationContext & {
+  readonly expected?: ReviewExpectation | undefined;
   readonly review: CriticReviewInput;
   readonly wineVintageId: string;
 }): Promise<ReviewMutationResult<CriticReviewFact> & { readonly after: CriticReviewFact }> {
@@ -483,15 +536,16 @@ export async function upsertCriticReview({
   const siteId = wine.siteId;
   await requireSitePermission({ ...context, permission: "site.content.write", siteId });
   return retryCatalogueTransaction(async () => {
-    const { statements, reviewIds, existingSourceIds } = await prepareCriticReviewChanges({
+    const { statements, writes, existingSourceIds } = await prepareCriticReviewChanges({
       ...context,
       reviews: [review],
       siteId,
       wineVintageId,
       removeMissing: false,
     });
-    const reviewId = reviewIds[0];
-    if (reviewId === undefined) throw new Error("Critic review requires a write");
+    const write = writes[0];
+    if (!write) throw new Error("Critic review requires a write");
+    const { reviewId, sourceId } = write;
     const snapshot = criticReviewSnapshot(reviewId);
     const audit = createOperationAudit({
       context,
@@ -503,7 +557,12 @@ export async function upsertCriticReview({
       before: snapshot,
     });
     const results = await commitReviewOperation(context, siteId, wineVintageId, existingSourceIds, [
-      wineVintageGuard(context.database, siteId, wineVintageId),
+      wineVintageGuard(
+        context.database,
+        siteId,
+        wineVintageId,
+        unchangedReview(expected, wineVintageId, sourceId, reviewId),
+      ),
       audit.begin,
       ...statements,
       audit.finish(snapshot),
@@ -517,9 +576,13 @@ export async function upsertCriticReview({
 
 export async function deleteCriticReview({
   reviewId,
+  expected,
   ...context
 }: OperationContext & {
   readonly reviewId: string;
+  readonly expected?:
+    | { readonly review: CriticReviewFact; readonly bottleCount: number }
+    | undefined;
 }): Promise<ReviewMutationResult<CriticReviewFact> & { readonly before: CriticReviewFact }> {
   const { database, userId } = context;
   const lookup = { database, userId, where: eq(criticReviews.id, reviewId), limit: 1 };
@@ -543,7 +606,7 @@ export async function deleteCriticReview({
         .insert(criticReviews)
         .values({
           id: reviewId,
-          siteId: sql`(select site_id from critic_reviews where id = ${reviewId} and site_id = ${siteId})`,
+          siteId: sql`(select site_id from critic_reviews where id = ${reviewId} and site_id = ${siteId} and ${unchangedReview(expected, review.wineVintageId, review.reviewSourceId, reviewId)})`,
           wineVintageId: review.wineVintageId,
           reviewSourceId: review.reviewSourceId,
           ratingText: "",
@@ -561,6 +624,7 @@ export async function deleteCriticReview({
     return { ...result, before: result.before };
   } catch (error) {
     if (operationConstraintFailed(error, "NOT NULL constraint failed: critic_reviews.site_id")) {
+      if (expected) throw reviewChanged(error);
       const [existing] = await listCriticReviews(lookup);
       if (existing?.siteId !== siteId) {
         throw new HTTPException(404, { message: "Critic review not found" });
@@ -697,12 +761,13 @@ function wineVintageGuard(
   database: BoozeDatabase,
   siteId: string,
   wineVintageId: string,
+  unchanged: SQL = sql`1`,
 ): ReviewStatement {
   return database
     .insert(wineVintages)
     .values({
       id: wineVintageId,
-      siteId: sql`(select site_id from wine_vintages where id = ${wineVintageId} and site_id = ${siteId})`,
+      siteId: sql`(select site_id from wine_vintages where id = ${wineVintageId} and site_id = ${siteId} and ${unchanged})`,
       baseName: "",
       displayName: "",
       vintageLabel: "",
@@ -722,6 +787,7 @@ async function commitReviewOperation<T extends readonly [ReviewStatement, ...Rev
   } catch (error) {
     if (operationConstraintFailed(error, "NOT NULL constraint failed: wine_vintages.site_id")) {
       await assertWineVintageInSite({ ...context, siteId, wineVintageId });
+      throw reviewChanged(error);
     }
     if (operationConstraintFailed(error, "NOT NULL constraint failed: review_sources.name")) {
       const sources = await listReviewSources({ ...context, siteId });

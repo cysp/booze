@@ -181,64 +181,6 @@ export const listCriticReviewsInputSchema = z.strictObject({
   ...paginationInputSchema,
 });
 
-export const upsertCriticReviewInputSchema = z.strictObject({
-  wineId: wineIdInputSchema,
-  reviewSourceId: reviewSourceIdInputSchema.optional(),
-  reviewSourceName: z
-    .string()
-    .trim()
-    .min(1)
-    .max(160)
-    .optional()
-    .describe("Review source name to create or reuse when reviewSourceId is not supplied."),
-  ratingText: z
-    .string()
-    .trim()
-    .min(1)
-    .max(160)
-    .describe("Source-expressed rating, such as 95 points, 4 stars, Gold, or Recommended."),
-  ratingValue: z
-    .number()
-    .min(0)
-    .max(1000)
-    .nullable()
-    .optional()
-    .describe("Optional numeric value for the source-expressed rating."),
-  ratingScale: z
-    .string()
-    .trim()
-    .max(80)
-    .nullable()
-    .optional()
-    .describe("Optional source-expressed scale, such as 100 points or 5 stars."),
-  sourceUrl: z.string().trim().max(500).nullable().optional().describe("Optional review URL."),
-  reviewedAt: z
-    .string()
-    .trim()
-    .max(80)
-    .nullable()
-    .optional()
-    .describe("Optional source review date or edition label."),
-  provenance: z
-    .string()
-    .trim()
-    .max(500)
-    .nullable()
-    .optional()
-    .describe("Optional provenance for where this fact came from."),
-  notes: z
-    .string()
-    .trim()
-    .max(1_000)
-    .nullable()
-    .optional()
-    .describe("Optional user-authored notes. Do not copy full critic prose by default."),
-});
-
-export const deleteCriticReviewInputSchema = z.strictObject({
-  criticReviewId: criticReviewIdInputSchema,
-});
-
 export const listWineriesInputSchema = z.strictObject({
   query: searchQueryInputSchema.optional(),
   siteId: siteIdInputSchema.optional(),
@@ -278,9 +220,22 @@ export const listDrinkQueueInputSchema = z.strictObject({
   ...paginationInputSchema,
 });
 
+const linkedCount = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe("Total bottleCount from get_wine, including consumed bottles.");
 export const setDrinkingWindowInputSchema = z
   .strictObject({
     wineId: wineIdInputSchema,
+    expected: z
+      .strictObject({
+        drinkFromYear: z.number().nullable(),
+        drinkToYear: z.number().nullable(),
+        bottleCount: linkedCount,
+      })
+      .optional()
+      .describe("Both observed window endpoints and total bottleCount from get_wine."),
     drinkFromYear: drinkYearInputSchema
       .nullable()
       .describe("First drinking-window year, or null to clear the start year."),
@@ -492,6 +447,77 @@ export const criticReviewSummarySchema = z.object({
   siteId: siteIdOutputSchema,
   sourceUrl: nullableStringSchema,
   wineId: wineIdOutputSchema,
+});
+
+export const upsertCriticReviewInputSchema = z.strictObject({
+  wineId: wineIdInputSchema,
+  expected: z
+    .strictObject({
+      bottleCount: linkedCount,
+      review: criticReviewSummarySchema.strict().nullable(),
+    })
+    .optional()
+    .describe(
+      "Pass the review from list_critic_reviews or null to require no review for this source.",
+    ),
+  reviewSourceId: reviewSourceIdInputSchema.optional(),
+  reviewSourceName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe("Review source name to create or reuse when reviewSourceId is not supplied."),
+  ratingText: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .describe("Source-expressed rating, such as 95 points, 4 stars, Gold, or Recommended."),
+  ratingValue: z
+    .number()
+    .min(0)
+    .max(1000)
+    .nullable()
+    .optional()
+    .describe("Optional numeric value for the source-expressed rating."),
+  ratingScale: z
+    .string()
+    .trim()
+    .max(80)
+    .nullable()
+    .optional()
+    .describe("Optional source-expressed scale, such as 100 points or 5 stars."),
+  sourceUrl: z.string().trim().max(500).nullable().optional().describe("Optional review URL."),
+  reviewedAt: z
+    .string()
+    .trim()
+    .max(80)
+    .nullable()
+    .optional()
+    .describe("Optional source review date or edition label."),
+  provenance: z
+    .string()
+    .trim()
+    .max(500)
+    .nullable()
+    .optional()
+    .describe("Optional provenance for where this fact came from."),
+  notes: z
+    .string()
+    .trim()
+    .max(1_000)
+    .nullable()
+    .optional()
+    .describe("Optional user-authored notes. Do not copy full critic prose by default."),
+});
+
+export const deleteCriticReviewInputSchema = z.strictObject({
+  criticReviewId: criticReviewIdInputSchema,
+  expected: z
+    .strictObject({ bottleCount: linkedCount, review: criticReviewSummarySchema.strict() })
+    .optional()
+    .describe("Pass the review from list_critic_reviews to delete only those observed facts."),
 });
 
 export const createReviewSourceOutputSchema = z.object({

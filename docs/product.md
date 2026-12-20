@@ -117,7 +117,7 @@ The drinking window is edited as one fact: both endpoints are submitted together
 
 Opening a bottle shows its stored details without creating an edit draft. Explicit actions own separate drafts: move, edit individual bottle facts, correct shared wine facts, and reassign this bottle. Status changes and deletion never edit shared wine facts. Owners and editors can use these actions; viewers can read the same details. Shared corrections preview the changed facts and the number of linked bottles, including consumed bottles. The expected wine ID and count must still match at commit. Removing a measured grape or carrying its measurements into a new wine is disclosed before saving.
 
-Browser bottle edits and deletes include `expected` values from the opened record. The transaction compares the affected facts and their dependencies, including paired values such as location and position. A concurrent edit to an unrelated fact can still succeed. A conflict returns 409 without writing stock or audit changes. An edit draft stays open for comparison with a fresh authorised read. Discarding it is explicit. Individual fact comparisons alone cannot detect a change restored to its original value. Browser moves, status changes and deletion also check the stock revision. Calls that omit expectations retain last-commit replacement of individual facts, subject to status and reservation guards.
+Browser bottle edits and deletes include `expected` values from the opened record. The transaction compares the affected facts and their dependencies, including paired values such as location and position. A concurrent edit to an unrelated fact can still succeed. A conflict returns 409 without writing stock or audit changes. Individual fact comparisons alone cannot detect a change restored to its original value. Browser moves, status changes and deletion also check the stock revision. Calls that omit expectations retain last-commit replacement of individual facts, subject to status and reservation guards.
 
 Changing a bottle's wine identity can reuse an existing wine vintage or create a new one. Reusing an existing vintage preserves its grape blend. A new vintage can inherit the original wine's constituent measurements; the original vintage's reviews and awards remain attached to it unless explicitly edited.
 
@@ -132,6 +132,14 @@ Adding bottles or submitting photos requires an operation ID and an explicit sit
 HTTP and MCP bottle, location, wine-window, and critic-review operations share complete domain operations. Their permission guard, mutation, and audit facts commit in one batch. Audit snapshots describe the state at that commit, rather than a later resource read. An unchanged request reports a successful no-op with no invented mutation.
 
 Resource representations keep stored IDs, numeric values, and array elements intact. New-entry validation is separate from reading historical values: an old value outside today's entry limits remains visible for deliberate correction. Browser edits, deletions, and capture actions carry the stored ID in JSON so a dot segment or a long ID can address the same record returned by a read. Focused edits submit changed facts only, preserving unchanged historical values. Neither renaming a site or location nor punctuation within a grape name changes its identity.
+
+### Resolving competing edits
+
+When a move, individual correction, shared correction or reassignment conflicts, keep the open draft and compare it with the latest bottle and evidence. `POST /api/bottles/edit-review` takes the stored bottle ID in `id`. It reads permissions, assignment, linked count and evidence in one batch and only returns the comparison to a current editor or owner. Retry a failed comparison without submitting the edit again.
+
+Keep unrelated changes from both editors. Choose between competing values as complete facts, including the drinking window, vintage and location with its position. Review critic reviews by source and awards by competition, level and year, including additions and removals. Check changed measurements before dropping grapes or copying them into a new wine. Confirm a changed assignment or shared bottle count explicitly. Recheck a previously selected destination before reassigning a bottle. Both wine records survive.
+
+**Update draft** applies decisions locally. A separate save compares the resulting changes against that reviewed record at commit. Another conflict repeats the comparison. Discarding edits is explicit. This recovery lasts for the open form.
 
 ## Catalogue Reads
 
@@ -236,6 +244,8 @@ MCP tools must authenticate callers, enforce site membership, return structured 
 MCP read and write authorisation requires valid Clerk OAuth identity plus server-side site membership and domain-action checks. Audit event identifiers stay server-private and are not exposed in tool results. Mutation results return committed before/after facts and affected-record counts.
 
 Manual stock entry accepts either an existing wine ID or new wine details. Each distinct addition uses a fresh operation ID. Retrying the same addition returns its original receipt, including the bottle IDs and affected count. Bottle search defaults to in-stock bottles and accepts `status: "consumed"` to find a bottle to restore.
+
+For `cellar.set_drinking_window`, optional `expected` contains the two observed nullable endpoints `drinkFromYear` and `drinkToYear` and the total `bottleCount` from `cellar.get_wine`. For `cellar.upsert_critic_review` and `cellar.delete_critic_review`, pass `expected` with the same total `bottleCount` and the complete `review` from `cellar.list_critic_reviews`. Upsert accepts `review: null` to require an empty slot for that source. A mismatch rejects the operation without a mutation or success audit. Read the facts again before deciding whether to retry. Existing clients can omit `expected`.
 
 MCP clients can list photo captures, read the original extracted facts and saved draft, and correct individual fields at the revision they read. Omitted fields keep their values. An explicit null clears a field. Correcting the designation updates its extracted copies while independently supplied names stay editable. The browser shows differences between a saved draft and the latest reading. The user confirms the wine and quantity in the browser’s Captures screen before a photo capture adds stock.
 

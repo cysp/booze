@@ -35,7 +35,11 @@ import {
   wineAwardResourceSchema,
 } from "../shared/catalogue-resources.ts";
 import { entityIdSchema } from "../shared/entity-id.ts";
-import { formatWineDisplayName, hasWineIdentity } from "../shared/wine-identity.ts";
+import {
+  changesWineIdentity,
+  formatWineDisplayName,
+  hasWineIdentity,
+} from "../shared/wine-identity.ts";
 import { additionReceiptStatement, getAdditionReceipt } from "./addition-receipts.ts";
 import { requireSitePermission } from "./api/auth.ts";
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
@@ -450,6 +454,7 @@ async function commitBottleEdit(
         ...(await prepareWineAwardStatements({
           database,
           awards: payload.awards,
+          expected: payload.wineEditScope === "shared" ? payload.expectedAwards : undefined,
           siteId,
           userId,
           wineVintageId: vintage.wineVintageId,
@@ -1079,15 +1084,6 @@ function validateWineEditScope(payload: BottlePatch, existing: CurrentBottle) {
         "Choose shared wine correction or enter the different wine's details before changing reviews or awards",
     });
   }
-}
-
-function changesWineIdentity(wine: BottlePatch["wine"]): boolean {
-  return (
-    wine !== undefined &&
-    ["wineryName", "brandName", "designation", "grapeVarieties", "appellation"].some((key) =>
-      Object.hasOwn(wine, key),
-    )
-  );
 }
 
 function requireIdentifiedWine(

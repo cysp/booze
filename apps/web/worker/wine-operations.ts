@@ -37,8 +37,12 @@ export async function setDrinkingWindow({
   wineVintageId,
   drinkFromYear,
   drinkToYear,
+  expected,
 }: {
   readonly context: OperationContext;
+  readonly expected?:
+    | Pick<WineWindowSnapshot, "drinkFromYear" | "drinkToYear" | "bottleCount">
+    | undefined;
   readonly wineVintageId: string;
   readonly drinkFromYear: number | null;
   readonly drinkToYear: number | null;
@@ -63,6 +67,10 @@ export async function setDrinkingWindow({
   const { siteId } = row;
   await requireSitePermission({ database, permission: "site.content.write", siteId, userId });
 
+  const matches =
+    expected === undefined
+      ? sql`1`
+      : sql`drink_from_year is ${expected.drinkFromYear} and drink_to_year is ${expected.drinkToYear} and (select count(*) from bottles where wine_vintage_id=${wineVintageId} and site_id=${siteId})=${expected.bottleCount}`;
   const audit = createOperationAudit({
     context,
     siteId,
@@ -71,7 +79,7 @@ export async function setDrinkingWindow({
     targetId: wineVintageId,
     input: { wineVintageId, ...input },
     before: wineWindowSnapshot(wineVintageId),
-    condition: sql`exists (select 1 from wine_vintages where id = ${wineVintageId} and site_id = ${siteId})`,
+    condition: sql`exists (select 1 from wine_vintages where id = ${wineVintageId} and site_id = ${siteId} and ${matches})`,
   });
   const results = await commitOperation(context, siteId, [
     audit.begin,
@@ -94,6 +102,10 @@ export async function setDrinkingWindow({
     audit.read,
   ]);
   const event = z.array(operationAuditResultSchema).parse(results.at(-1))[0];
+  if (event === undefined && expected)
+    throw new HTTPException(409, {
+      message: "Wine or linked bottle count changed. Read the wine again before saving.",
+    });
   if (event === undefined) throw new HTTPException(404, { message: "Wine vintage not found" });
   const before = wineWindowSnapshotSchema.parse(JSON.parse(event.beforeJson));
   const after = wineWindowSnapshotSchema.parse(JSON.parse(event.afterJson));

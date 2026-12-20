@@ -37,7 +37,7 @@ export type BottleAddSubmit = WineEvidence & {
   readonly form: FormState;
   readonly targetWine?: WineOption | undefined;
 };
-export type BottleEditSubmit =
+type Edit =
   | {
       readonly kind: "move";
       readonly storageLocationId: string | null;
@@ -51,16 +51,19 @@ export type BottleEditSubmit =
       })
   | { readonly kind: "reassign"; readonly targetWine: WineOption }
   | (WineEvidence & { readonly kind: "reassign"; readonly wine: WineInput });
+export type BottleEditSubmit = Edit & { readonly original: InventoryItem };
 export type BottleModalSubmit = BottleAddSubmit | BottleEditSubmit;
 export type BottleModalSubmitResult =
   | { readonly ok: true }
   | {
       readonly message: string;
+      readonly retryRead?: () => Promise<BottleModalFailure>;
       readonly conflict?: { readonly latest: InventoryItem; readonly load: () => void };
       readonly ok: false;
       readonly retryOperationId?: string | undefined;
     };
 
+export type BottleModalFailure = Extract<BottleModalSubmitResult, { ok: false }>;
 export function bottleCreatePayload(
   submission: BottleAddSubmit,
 ): BottlePatch & { readonly expectedWine?: WineOption } {
@@ -98,7 +101,8 @@ export function bottleCreatePayload(
   };
 }
 
-export function bottleEditPayload(submission: BottleEditSubmit, item: InventoryItem): BottlePatch {
+export function bottleEditPayload(submission: BottleEditSubmit): BottlePatch {
+  const item = submission.original;
   switch (submission.kind) {
     case "move":
       return {
@@ -158,6 +162,15 @@ export function bottleFormSubmission(
   targetWine?: WineOption,
 ): BottleModalSubmit {
   if (action.kind === "add") return { kind: "add", form: draft, ...evidence, targetWine };
+  return { original: action.item, ...editSubmission(action, draft, evidence, targetWine) };
+}
+
+function editSubmission(
+  action: Exclude<BottleFormAction, BottleAddAction>,
+  draft: FormState,
+  evidence: WineEvidence,
+  targetWine?: WineOption,
+): Edit {
   switch (action.kind) {
     case "move":
       return {
@@ -185,7 +198,7 @@ export function bottleFormSubmission(
         ? { kind: "reassign", wine: newWineFacts(draft), ...evidence }
         : { kind: "reassign", targetWine };
     default: {
-      const exhaustive: never = action;
+      const exhaustive: never = action.kind;
       return exhaustive;
     }
   }

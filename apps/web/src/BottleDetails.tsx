@@ -64,7 +64,7 @@ export function BottleDetails({
         );
         const disclosure = trigger?.closest("details");
         if (disclosure) disclosure.open = true;
-        trigger?.focus();
+        (trigger ?? document.querySelector<HTMLElement>(".bottle-details"))?.focus();
       });
     });
   }
@@ -144,7 +144,12 @@ export function BottleDetails({
           if (!open) onClose();
         }}
       />
-      <div className="form-stack bottle-details">
+      <div
+        className="form-stack bottle-details"
+        tabIndex={-1}
+        aria-label="Bottle details"
+        role="group"
+      >
         {physicalStockStatus(item) === "" ? null : <strong>{physicalStockStatus(item)}</strong>}
         {canEdit ? (
           <>

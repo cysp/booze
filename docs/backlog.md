@@ -1,6 +1,6 @@
 # Booze delivery backlog
 
-**Next release — resolve competing edits.** Keep corrections usable when someone else has updated the same stock or wine.
+**Next release — explain how a bottle got here.** Connect the stock history people can verify to the individual bottle they are holding.
 
 The order below is a recommendation. [Product requirements](product.md) define current behaviour and [implementation status](status.md) records what ships. The acceptance examples here are proposed tests. Use synthetic cellars for development and keep private records and photos out of the repository.
 
@@ -10,14 +10,7 @@ The order below is a recommendation. [Product requirements](product.md) define c
 
 | Order | Outcome                         | Why here                                                                                        |
 | ----- | ------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 6     | Resolve competing edits         | Keep local work through shared corrections and reconfirm changed scope.                         |
 | 7     | Explain the history of a bottle | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
-
-### 6. Finish a correction without copying and retyping
-
-The [conflict comparison](../apps/web/src/BottleChanges.tsx) currently asks people to copy work before discarding it. Offer an explicit review against the latest authorised read. Preserve unrelated changes and let the user resolve competing values. Keep coupled facts such as drinking windows together. Reconfirm any changed bottle count or wine assignment. Extend optional expectations to corresponding MCP writes without breaking existing clients.
-
-**Acceptance.** Two editors change the same fact, then a third write lands during resolution. No silent overwrite, duplicate stock or lost draft. A revoked editor sees no fresh private data. Reviews, awards and measured blends require deliberate resolution. Support reassignment of a misidentified bottle while retaining both wine records. Defer destructive duplicate merging.
 
 ### 7. Explain how a bottle got here
 

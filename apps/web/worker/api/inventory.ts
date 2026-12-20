@@ -20,6 +20,9 @@ import {
 import type { InventoryPage } from "../../shared/inventory-queries.ts";
 import type { CatalogueSummary } from "../../shared/catalogue-summary.ts";
 import type { InventoryQuery } from "./read-query-inputs.ts";
+import { listWineAwards } from "./wine-awards.ts";
+import { listCriticReviews } from "./critic-reviews.ts";
+import { siteRoleSchema, roleHasSitePermission } from "./auth.ts";
 import { getCaptureCounts } from "../capture-store.ts";
 import { pageFromRows, pageLimit, readPaginationCursor } from "../read-pagination.ts";
 import {
@@ -27,7 +30,6 @@ import {
   bottleColumns,
   bottleSummaryColumns,
   readGrapeVarieties,
-  readWineEvidence,
 } from "./catalogue-projections.ts";
 import { bottleTextSearch } from "./catalogue-search.ts";
 
@@ -208,15 +210,17 @@ export async function queryInventory({
 }
 
 export async function getBottle({
+  forEdit = false,
   bottleId,
   database,
   userId,
 }: {
+  readonly forEdit?: boolean;
   readonly bottleId: string;
   readonly database: BoozeDatabase;
   readonly userId: string;
 }): Promise<BottleResource> {
-  const [result] = await authorisedBottleQuery({
+  const details = authorisedBottleQuery({
     database,
     columns: {
       ...bottleColumns,
@@ -228,8 +232,30 @@ export async function getBottle({
         ),
     },
     userId,
-    where: eq(bottles.id, bottleId),
+    where: and(
+      eq(bottles.id, bottleId),
+      forEdit
+        ? inArray(
+            siteMemberships.role,
+            siteRoleSchema.options.filter((role) =>
+              roleHasSitePermission(role, "site.content.write"),
+            ),
+          )
+        : undefined,
+    ),
   }).limit(1);
+  // Bind the evidence to the bottle assignment at the same instant as the
+  // displayed facts and permissions, even during a concurrent reassignment.
+  const scope = {
+    database,
+    userId,
+    wineVintageId: sql`(select wine_vintage_id from bottles where id=${bottleId})`,
+  };
+  const [[result], criticReviews, awards] = await database.batch([
+    details,
+    listCriticReviews({ ...scope, includeSourceSite: forEdit }),
+    listWineAwards(scope),
+  ]);
   const row = result?.resource;
   if (row === undefined) throw new HTTPException(404, { message: "Bottle not found" });
   const grapeConstituents = z.array(grapeConstituentSchema).parse(JSON.parse(row.grapeVarieties));
@@ -237,7 +263,8 @@ export async function getBottle({
     ...row,
     grapeConstituents,
     grapeVarieties: grapeConstituents.map((grape) => grape.name),
-    ...(await readWineEvidence({ database, userId, wineVintageId: row.wineVintageId })),
+    criticReviews,
+    awards,
   };
 }
 

@@ -31,6 +31,8 @@ import { useDelivery } from "./Delivery.tsx";
 import { AllocationFields } from "./AllocationFields.tsx";
 import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
 import { missingBottleLocation } from "./bottle-location.ts";
+import { BottleEditReview } from "./BottleEditReview.tsx";
+import type { EditDraft } from "./bottle-review.ts";
 import { BlendImpact, BottleChanges } from "./BottleChanges.tsx";
 import { WineMatches, WineComparison } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
@@ -48,6 +50,7 @@ import {
   type BottleFormAction,
   type BottleModalSubmit,
   type BottleModalSubmitResult,
+  type BottleModalFailure,
 } from "./bottle-payload.ts";
 import {
   formStateForItem,
@@ -217,7 +220,7 @@ export function BottleModal(props: BottleModalProps): ReactElement {
   return <BottleForm {...props} recovery={resumed ? recovery : undefined} />;
 }
 
-function initialDraft(action: BottleFormAction, recovery: BottleDraft | undefined) {
+function initialDraft(action: BottleFormAction, recovery?: BottleDraft) {
   const sharedItem = action.kind === "correct-wine" ? action.item : undefined;
   const originalReviews = criticReviewInputsForItem(sharedItem);
   const originalAwards = awardInputsForItem(sharedItem);
@@ -396,8 +399,8 @@ function BottleForm({
   onClose,
   onSubmit,
 }: BottleModalProps & { readonly recovery: BottleDraft | undefined }): ReactElement {
-  // A fixed action is a draft's lifetime; callers mount a new key to choose another action.
-  const [initial] = useState(() => initialDraft(action, recovery));
+  // Only an explicit review advances the original facts of an open edit.
+  const [initial, setInitial] = useState(() => initialDraft(action, recovery));
   const { draftAction, defaults, originalReviews, originalAwards } = initial;
   const [criticReviews, setCriticReviews] = useState<readonly CriticReviewInput[]>(
     initial.criticReviews,
@@ -406,7 +409,7 @@ function BottleForm({
   const [wine, setWine] = useState(initial.wine);
   const [reviewErrors, setReviewErrors] = useState<readonly ReviewErrors[]>([]);
   const [awardErrors, setAwardErrors] = useState<readonly AwardErrors[]>([]);
-  const [failure, setFailure] = useState<Extract<BottleModalSubmitResult, { ok: false }>>();
+  const [failure, setFailure] = useState<BottleModalFailure>();
   const [isDiscardOpen, setIsDiscardOpen] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const pendingRef = useRef(false);
@@ -415,11 +418,13 @@ function BottleForm({
   const {
     control,
     handleSubmit,
+    reset,
     setValue,
     watch,
     formState: { isDirty },
   } = useForm<FormState>({ defaultValues: defaults });
   const values = watch();
+  const { conflict, locked } = reviewState(failure);
   const {
     allocation,
     setAllocation,
@@ -453,15 +458,12 @@ function BottleForm({
   });
   const fields = fieldsForAction(draftAction, values, locations, wine, retryUnchanged, defaults);
   const controlsDisabled = isBusy || isDiscardOpen;
-  const fieldsDisabled = controlsDisabled || retryUnchanged;
+  const fieldsDisabled = [controlsDisabled, retryUnchanged, locked].some(Boolean);
   const legacyRetry = retryUnchanged && retryOperationId === legacyOperationId;
 
-  const saveDisabled = [
-    controlsDisabled,
-    failure?.conflict !== undefined,
-    fields.missingLocation,
-    invalidSplit,
-  ].some(Boolean);
+  const saveDisabled = [controlsDisabled, locked, fields.missingLocation, invalidSplit].some(
+    Boolean,
+  );
   const { wineEditable, wineFacts, unidentified, originalForm } = fields;
   function revealErrors(): void {
     if (advancedRef.current !== null) advancedRef.current.open = true;
@@ -508,6 +510,32 @@ function BottleForm({
       setRetryOperationId(result.retryOperationId);
     } else if (draftAction.kind !== "add") onClose(current.siteId);
   }, revealErrors);
+
+  const saveArea = useRef<HTMLDivElement>(null);
+  function applyReview(draft: EditDraft, selected: WineOption | undefined) {
+    if (!conflict || draftAction.kind === "add") return;
+    const next = initialDraft({ kind: draftAction.kind, item: conflict.latest });
+    conflict.load();
+    setInitial(next);
+    reset(next.defaults);
+    reset(draft.form, { keepDefaultValues: true });
+    setCriticReviews(draft.criticReviews);
+    setAwards(draft.awards);
+    setWine(selected);
+    setFailure(undefined);
+    requestAnimationFrame(() => saveArea.current?.focus());
+  }
+  async function retryRead() {
+    if (!failure?.retryRead || pendingRef.current) return;
+    pendingRef.current = true;
+    setIsPending(true);
+    try {
+      setFailure(await failure.retryRead());
+    } finally {
+      pendingRef.current = false;
+      setIsPending(false);
+    }
+  }
 
   function discard(): void {
     failure?.conflict?.load();
@@ -565,8 +593,22 @@ function BottleForm({
           {storageFailed ? (
             <p role="status">This draft is only available until the page reloads.</p>
           ) : null}
+          {conflict && draftAction.kind !== "add" ? (
+            <BottleEditReview
+              kind={draftAction.kind}
+              original={draftAction.item}
+              latest={conflict.latest}
+              draft={{ form: values, criticReviews, awards }}
+              target={wine}
+              getAuthHeaders={getAuthHeaders}
+              onApply={applyReview}
+              onDiscard={() => {
+                setIsDiscardOpen(true);
+              }}
+            />
+          ) : null}
           <fieldset className="form-stack bottle-form-fields" disabled={fieldsDisabled}>
-            <ActionExplanation action={draftAction} />
+            <ActionExplanation action={draftAction} reviewing={locked} />
             {fields.storage ? (
               <BottleStorageFields
                 control={control}
@@ -674,23 +716,25 @@ function BottleForm({
               />
             ) : null}
           </fieldset>
-          <ReviewChanges
-            action={draftAction}
-            values={values}
-            reviewsChanged={reviewsChanged}
-            awardsChanged={awardsChanged}
-            failure={failure}
-            disabled={controlsDisabled}
-            onDiscard={discard}
-          />
-          <div className="dialog-actions">
-            <Button
-              isDisabled={saveDisabled}
-              isLoading={isBusy}
-              label={saveLabel(draftAction.kind, unidentified)}
-              type="submit"
-              variant="primary"
+          <div className="form-stack" ref={saveArea} tabIndex={-1}>
+            <BeforeSave
+              action={draftAction}
+              failure={failure}
+              values={values}
+              reviewsChanged={reviewsChanged}
+              awardsChanged={awardsChanged}
+              isBusy={isBusy}
+              retryRead={retryRead}
             />
+            <div className="dialog-actions">
+              <Button
+                isDisabled={saveDisabled}
+                isLoading={isBusy}
+                label={saveLabel(draftAction.kind, unidentified)}
+                type="submit"
+                variant="primary"
+              />
+            </div>
           </div>
         </form>
       </Dialog>
@@ -708,7 +752,14 @@ function BottleForm({
   );
 }
 
-function ActionExplanation({ action }: { readonly action: BottleFormAction }): ReactElement | null {
+function ActionExplanation({
+  action,
+  reviewing,
+}: {
+  readonly action: BottleFormAction;
+  readonly reviewing: boolean;
+}): ReactElement | null {
+  if (reviewing) return <h3>Original draft</h3>;
   if (action.kind === "correct-wine")
     return (
       <Banner
@@ -727,48 +778,50 @@ function ActionExplanation({ action }: { readonly action: BottleFormAction }): R
   return null;
 }
 
-function ReviewChanges({
-  action,
+function reviewState(failure: BottleModalFailure | undefined) {
+  const conflict = failure?.conflict;
+  return { conflict, locked: conflict !== undefined || failure?.retryRead !== undefined };
+}
+
+function BeforeSave({
+  action: draftAction,
   values,
   reviewsChanged,
   awardsChanged,
   failure,
-  disabled,
-  onDiscard,
+  isBusy,
+  retryRead,
 }: {
   readonly action: BottleFormAction;
   readonly values: FormState;
   readonly reviewsChanged: boolean;
   readonly awardsChanged: boolean;
-  readonly failure: Extract<BottleModalSubmitResult, { ok: false }> | undefined;
-  readonly disabled: boolean;
-  readonly onDiscard: () => void;
+  readonly failure: BottleModalFailure | undefined;
+  readonly isBusy: boolean;
+  readonly retryRead: () => Promise<void>;
 }): ReactElement {
-  const conflict = failure?.conflict;
+  const { conflict, locked } = reviewState(failure);
   return (
     <>
-      {action.kind === "correct-wine" ? (
+      {" "}
+      {draftAction.kind === "correct-wine" && !locked ? (
         <BottleChanges
-          original={action.item}
+          original={draftAction.item}
           draft={values}
           reviewsChanged={reviewsChanged}
           awardsChanged={awardsChanged}
         />
       ) : null}
-      {failure === undefined ? null : (
-        <Banner role="alert" status="error" title={failure.message} />
-      )}
-      {conflict === undefined || action.kind === "add" ? null : (
-        <>
-          <BottleChanges original={action.item} latest={conflict.latest} />
-          <Button
-            label="Discard edits and view latest"
-            variant="destructive"
-            isDisabled={disabled}
-            onClick={onDiscard}
-          />
-        </>
-      )}
+      {failure && !conflict ? <Banner role="alert" status="error" title={failure.message} /> : null}
+      {failure?.retryRead ? (
+        <Button
+          label="Retry comparison"
+          isDisabled={isBusy}
+          onClick={() => {
+            void retryRead();
+          }}
+        />
+      ) : null}
     </>
   );
 }

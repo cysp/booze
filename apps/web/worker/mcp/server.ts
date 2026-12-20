@@ -345,13 +345,14 @@ export function createBoozeMcpServer({
       inputSchema: setDrinkingWindowInputSchema,
       outputSchema: setDrinkingWindowOutputSchema.shape,
     },
-    async ({ wineId, drinkFromYear, drinkToYear }) =>
+    async ({ wineId, drinkFromYear, drinkToYear, expected }) =>
       toolJson(
         await setDrinkingWindow({
           context: { database, userId, source: "mcp" },
           wineVintageId: await resolveWineVintageId({ database, userId, wineId }),
           drinkFromYear,
           drinkToYear,
+          expected,
         }),
       ),
   );

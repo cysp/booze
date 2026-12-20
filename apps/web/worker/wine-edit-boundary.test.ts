@@ -15,13 +15,23 @@ import {
   bottleFormSubmission,
   type BottleActionKind,
 } from "../src/bottle-payload.ts";
-import { formStateForItem, type FormState, type InventoryItem } from "../src/inventory-model.ts";
+import {
+  formStateForItem,
+  type FormState,
+  type CriticReviewInput,
+  type InventoryItem,
+} from "../src/inventory-model.ts";
+import { validateAwards } from "../src/bottle-metadata.ts";
+import { reviewEdit } from "../src/bottle-review.ts";
+import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
+import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
+import { inventoryItem } from "../src/inventory-model.ts";
 import { inventoryItemFixture } from "../src/test/catalogue-fixtures.ts";
 
 function formEditPayload(kind: BottleActionKind, item: InventoryItem, form: FormState) {
   const submission = bottleFormSubmission({ kind, item }, form, { awards: [], criticReviews: [] });
   assert.ok(submission.kind !== "add");
-  return bottleEditPayload(submission, item);
+  return bottleEditPayload(submission);
 }
 
 function setup() {
@@ -65,6 +75,21 @@ function setup() {
     sqlite,
     item,
     d1,
+    review: async () => {
+      const response = await app.request(
+        "http://localhost/bottles/edit-review",
+        {
+          method: "POST",
+          headers: { "x-dev-user": "tester", "content-type": "application/json" },
+          body: JSON.stringify({ id: "one" }),
+        },
+        { DB: d1 },
+      );
+      assert.equal(response.status, 200);
+      return inventoryItem(
+        z.object({ data: bottleResourceSchema }).parse(await response.json()).data,
+      );
+    },
     read: async () =>
       app.request(
         "http://localhost/bottles/one",
@@ -241,4 +266,138 @@ await it("rejects a partial bottle clone when source grape membership changes be
     sqlite.prepare("SELECT wine_vintage_id FROM bottles WHERE id='one'").get()?.["wine_vintage_id"],
     "wine",
   );
+});
+
+await it("keeps a same-named global review when resolving a site review by name", async () => {
+  const { sqlite, review, request } = setup();
+  const original = await review();
+  const draft = {
+    form: formStateForItem(original),
+    criticReviews: [{ reviewSourceName: "Guide", ratingText: "95" }],
+    awards: [],
+  };
+  const save = async (item: InventoryItem, reviews: readonly CriticReviewInput[]) => {
+    const submit = bottleFormSubmission({ kind: "correct-wine", item }, draft.form, {
+      criticReviews: reviews,
+    });
+    assert.ok(submit.kind !== "add");
+    const patch = bottleEditPayload(submit);
+    return request({ ...patch, expected: expectedBottleFacts(item, patch) });
+  };
+  sqlite.exec(`insert into review_sources(id,site_id,name) values ('global',null,'Guide'),('local','site','Guide');
+ insert into critic_reviews(id,site_id,wine_vintage_id,review_source_id,rating_text) values ('a','site','wine','global','99'),('b','site','wine','local','81')`);
+  assert.equal((await save(original, draft.criticReviews)).status, 409);
+  const latest = await review();
+  const compare = reviewEdit("correct-wine", original, draft, latest, new Map());
+  const conflict = compare.differences.find((row) => row.choice);
+  assert.ok(conflict?.choice);
+  assert.match(conflict.latest, /81/u);
+  const next = reviewEdit(
+    "correct-wine",
+    original,
+    draft,
+    latest,
+    new Map([[conflict.choice.key, "mine"]]),
+  ).resolved;
+  assert.ok(next);
+  const response = await save(latest, next.criticReviews);
+  assert.equal(response.status, 200, await response.text());
+  assert.deepEqual(
+    sqlite
+      .prepare("select id,rating_text from critic_reviews order by id")
+      .all()
+      .map((r) => ({ ...r })),
+    [
+      { id: "a", rating_text: "99" },
+      { id: "b", rating_text: "95" },
+    ],
+  );
+  sqlite.close();
+});
+await it("requires a decision before recomposing a title independently corrected by another editor", async () => {
+  const { sqlite, review, request } = setup();
+  const original = await review();
+  const draft = {
+    form: { ...formStateForItem(original), designation: "My name" },
+    criticReviews: [],
+    awards: [],
+  };
+  const patch = formEditPayload("correct-wine", original, draft.form);
+  assert.equal(
+    (
+      await request({
+        wineEditScope: "shared",
+        expectedAffectedBottleCount: 2,
+        expectedWineVintageId: "wine",
+        wine: { displayName: "Other title", baseName: "Other base" },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await request({ ...patch, expected: expectedBottleFacts(original, patch) })).status,
+    409,
+  );
+  const latest = await review();
+  const result = reviewEdit("correct-wine", original, draft, latest, new Map());
+  assert.equal(result.resolved, undefined);
+  assert.ok(result.differences.some((change) => change.latest === "Other title"));
+  const choice = result.differences.find((change) => change.choice)?.choice;
+  assert.ok(choice);
+  const kept = reviewEdit(
+    "correct-wine",
+    original,
+    draft,
+    latest,
+    new Map([[choice.key, "latest"]]),
+  ).resolved;
+  assert.equal(kept?.form.designation, "Reserve");
+  assert.equal(
+    sqlite.prepare("select display_name title from wine_vintages").get()?.["title"],
+    "Other title",
+  );
+  sqlite.close();
+});
+
+await it("retains distinct historical scores on undated awards when editing another award", async () => {
+  const { sqlite, review, request } = setup();
+  const original = await review();
+  const draft = {
+    form: formStateForItem(original),
+    criticReviews: [],
+    awards: [{ awardName: "New", awardLevel: "Gold", awardYear: "", points: "98" }],
+  };
+  sqlite.exec(
+    `insert into wine_awards(id,site_id,wine_vintage_id,award_name,award_level,points) values ('a','site','wine','Old','Gold',94),('b','site','wine','Old','Gold',91)`,
+  );
+  const latest = await review();
+  const change = reviewEdit("correct-wine", original, draft, latest, new Map()).differences.find(
+    (row) => row.choice,
+  )?.choice;
+  assert.ok(change);
+  const next = reviewEdit(
+    "correct-wine",
+    original,
+    draft,
+    latest,
+    new Map([[change.key, "mine"]]),
+  ).resolved;
+  assert.ok(next);
+  const awards = validateAwards(next.awards);
+  assert.ok(awards.ok);
+  const submission = bottleFormSubmission({ kind: "correct-wine", item: latest }, next.form, {
+    awards: awards.values,
+  });
+  assert.ok(submission.kind !== "add");
+  const patch = bottleEditPayload(submission);
+  const response = await request({ ...patch, expected: expectedBottleFacts(latest, patch) });
+  assert.equal(response.status, 200, await response.text());
+  assert.deepEqual(
+    sqlite
+      .prepare("select points from wine_awards order by id")
+      .all()
+      .map((row) => row["points"]),
+    [94, 91, 98],
+  );
+  sqlite.close();
 });

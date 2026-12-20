@@ -78,7 +78,7 @@ describe("structured resource to form submission", () => {
     });
     const correction = bottleFormSubmission({ kind: "correct-wine", item }, form, {});
     if (correction.kind === "add") throw new Error("Expected wine correction");
-    expect(bottleEditPayload(correction, item)).toEqual({});
+    expect(bottleEditPayload(correction)).toEqual({});
   });
 
   it("trims draft entries and removes empty rows while preserving order, case and duplicates", () => {

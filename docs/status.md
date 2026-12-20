@@ -30,7 +30,7 @@ D1 is the source of truth. Original images and extraction artifacts live in R2. 
 
 ## Delivery priorities and verification limits
 
-See the [delivery backlog](backlog.md) for proposed work, tradeoffs and acceptance criteria. Browser edits compare the original facts at commit. Older API clients and MCP operations without these expectations can still replace an intervening edit. See the [bottle management contract](product.md) for scope and retry behavior.
+See the [delivery backlog](backlog.md) for proposed work, tradeoffs and acceptance criteria. Browser editors can [resolve competing edits](product.md#resolving-competing-edits) in the open form. API and MCP clients that omit expectations can still replace an intervening edit. See the [bottle management contract](product.md) for scope and retry behavior.
 
 Hosted Clerk/OAuth configuration, real model accuracy and latency, and production Workflow behavior require environment-specific validation. Local native D1/R2/Workflow checks establish the exercised binding behavior, not those hosted outcomes. Historical partial imports are left intact rather than guessed into a new state.
 
