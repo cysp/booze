@@ -12,18 +12,24 @@ const rack = {
   bottles: [{ ...inventoryItemFixture(), ordinary: true, reservedFor: null, stockRevision: 0 }],
 };
 const key = countKey("actor", rack.siteId, rack.rackId);
-function open(unsaved = new Map<string, CountDraft>()) {
+function open(
+  drafts = new Map<string, CountDraft | null>(),
+  onClose = vi.fn<() => void>(),
+  outcome = false,
+) {
   return render(
     <RackCheckDialog
       actor="actor"
       initialRack={rack.rackId}
-      unsaved={unsaved}
+      drafts={drafts}
       sites={sitesFixture}
       locations={locationsFixture}
       getAuthHeaders={async () => ({})}
-      onClose={vi.fn<() => void>()}
+      onClose={onClose}
       stock={{
-        feedback: null,
+        feedback: outcome
+          ? { message: "Moved one bottle.", siteId: rack.siteId, rackId: rack.rackId }
+          : null,
         query: "",
         blocked: false,
         filtered: false,
@@ -72,8 +78,8 @@ it("keeps the latest count in the workspace when storage fills and never adverti
     "fetch",
     vi.fn(async () => Response.json(rack)),
   );
-  const unsaved = new Map<string, CountDraft>();
-  const view = open(unsaved);
+  const drafts = new Map<string, CountDraft | null>();
+  const view = open(drafts);
   const input = await screen.findByLabelText("Seen");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("Full");
@@ -82,6 +88,67 @@ it("keeps the latest count in the workspace when storage fills and never adverti
   expect(screen.getByRole("alert").textContent).toContain("Reloading");
   expect(screen.queryByText(/Saved in this tab/u)).toBeNull();
   view.unmount();
-  open(unsaved);
+  open(drafts);
   expect(await screen.findByDisplayValue("2")).toBeTruthy();
+});
+
+it("retains a count when storage becomes unreadable and lets the user clear it in memory", async () => {
+  const user = userEvent.setup();
+  const drafts = new Map<string, CountDraft | null>();
+  const close = vi.fn<() => void>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(rack)),
+  );
+  const view = open(drafts, close);
+  await user.type(await screen.findByLabelText("Seen"), "3");
+  for (const method of ["getItem", "setItem", "removeItem"] as const)
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+      throw new Error("Blocked");
+    });
+  await user.click(screen.getByText("Review count"));
+  await screen.findByText("2 extra");
+  await user.click(screen.getByText("Finish and clear count"));
+  await user.click(screen.getByText("Clear count"));
+  expect(close).toHaveBeenCalledOnce();
+  view.unmount();
+  vi.restoreAllMocks();
+  open(drafts);
+  expect(await screen.findByLabelText("Seen")).toHaveValue("");
+});
+it("retains a scoped correction outcome on transient failure but hides it on denial", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ ...rack, canEdit: true }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 })),
+  );
+  open(new Map(), vi.fn<() => void>(), true);
+  await user.click(await screen.findByText("Review count"));
+  await screen.findByText("Retry rack");
+  expect(screen.queryByText("Moved one bottle.")).toBeTruthy();
+  await user.click(screen.getByText("Retry rack"));
+  await screen.findByText("Retry rack");
+  expect(screen.queryByText("Moved one bottle.")).toBeNull();
+});
+it("keeps observations editable if too many exact identities were requested", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(rack))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(Response.json(rack)),
+  );
+  open();
+  await user.click(await screen.findByText(/Identify a bottle/u));
+  await user.click(await screen.findByText("Seen here"));
+  await user.click(screen.getByText("Review count"));
+  await user.click(await screen.findByText("Edit count"));
+  await user.click(screen.getByText("Unlink from count"));
+  expect(screen.getByLabelText("Seen")).toHaveValue("1");
 });

@@ -28,7 +28,7 @@ import "./RackCheck.css";
 
 type Props = {
   readonly actor: string;
-  readonly unsaved: Map<string, CountDraft>;
+  readonly drafts: Map<string, CountDraft | null>;
   readonly initialRack: string;
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
@@ -54,7 +54,7 @@ export function RackCheckDialog(props: Props): ReactElement {
     .map((item) => {
       const name = siteLabel({ id: item.siteId, name: item.siteName }, sites) + " / " + item.label;
       const key = countKey(actor, item.siteId, item.id);
-      const saved = props.unsaved.has(key) || hasCount(key);
+      const saved = props.drafts.has(key) ? props.drafts.get(key) !== null : hasCount(key);
       return { item, name, saved, value: item.id, label: saved ? name + " · Paused" : name };
     });
   const target = options.find((row) => row.value === open);
@@ -114,10 +114,10 @@ export function RackCheckDialog(props: Props): ReactElement {
 }
 
 type ActiveProps = Props & { readonly location: LocationItem; readonly label: string };
-type Result = { rack: RackCheck; draft: CountDraft };
-type Failure = "large" | "unavailable" | "denied" | "invalid";
+type Result = { rack: RackCheck; draft: CountDraft; limited: boolean };
+type Failure = "unavailable" | "denied" | "invalid";
 
-function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: ActiveProps) {
+function useRackCount({ actor, drafts, location, stock, getAuthHeaders }: ActiveProps) {
   const { siteId, id: rackId } = location;
   const key = countKey(actor, siteId, rackId);
   const [result, setResult] = useState<Result | null>(null);
@@ -129,24 +129,23 @@ function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: Activ
     setLoading(true);
     setVersion((v) => v + 1);
   };
-  function save(draft: CountDraft | null): boolean {
+  // Keep the current workspace authoritative even if access to tab storage
+  // changes. A null entry also masks earlier data we could not remove.
+  function save(draft: CountDraft | null) {
+    drafts.set(key, draft);
     try {
       if (draft) sessionStorage.setItem(key, JSON.stringify(draft));
       else sessionStorage.removeItem(key);
-      unsaved.delete(key);
       setSaved(true);
-      return true;
     } catch {
       setSaved(false);
       if (draft) {
-        unsaved.set(key, draft);
         try {
           sessionStorage.removeItem(key);
         } catch {
           /* Storage is unavailable in this tab. */
         }
       }
-      return false;
     }
   }
   // Reauthorise before showing saved observations. A confirmation, retry or
@@ -154,8 +153,8 @@ function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: Activ
   useEffect(() => {
     let current = true;
     async function load() {
-      let draft = unsaved.get(key) ?? null;
-      if (!draft) {
+      let draft = drafts.get(key) ?? null;
+      if (!drafts.has(key)) {
         try {
           draft = restoreCount(key, { siteId, rackId });
         } catch (error) {
@@ -171,19 +170,19 @@ function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: Activ
         }
       }
       try {
-        const response = await writeCatalogueJson(
-          "/api/stock/rack-check",
-          "POST",
-          await getAuthHeaders(),
-          { siteId, rackId, tracked: [...trackedBottles(draft)] },
-        );
+        const headers = await getAuthHeaders();
+        const read = async (tracked: string[]) =>
+          writeCatalogueJson("/api/stock/rack-check", "POST", headers, { siteId, rackId, tracked });
+        const tracked = [...trackedBottles(draft)];
+        let response = await read(tracked);
         if (!current) return;
-        if (response.status === 413) {
-          setFailure("large");
-          return;
-        }
+        // Keep the full count editable. Unverified outsiders stay ambiguous
+        // and cannot be used for a correction.
+        const limited = response.status === 413 && tracked.length > 0;
+        if (limited) response = await read([]);
+        if (!current) return;
+        if (response.status === 401) setResult(null);
         if ([403, 404].includes(response.status)) {
-          unsaved.delete(key);
           save(null);
           setResult(null);
           setFailure("denied");
@@ -195,7 +194,7 @@ function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: Activ
         if (rack.siteId !== siteId || rack.rackId !== rackId) throw new Error("Wrong rack");
         const next = reconcile(rack, draft);
         save(next);
-        setResult({ rack, draft: next });
+        setResult({ rack, draft: next, limited });
         setFailure(null);
       } catch {
         if (current) setFailure("unavailable");
@@ -208,7 +207,7 @@ function useRackCount({ actor, unsaved, location, stock, getAuthHeaders }: Activ
     return () => {
       current = false;
     };
-  }, [key, siteId, rackId, getAuthHeaders, unsaved, version, stock.feedback]);
+  }, [key, siteId, rackId, getAuthHeaders, drafts, version, stock.feedback]);
   return { save, reload, loading, saved, result, failure, setResult };
 }
 function ActiveCheck(props: ActiveProps): ReactElement {
@@ -221,20 +220,22 @@ function ActiveCheck(props: ActiveProps): ReactElement {
   return (
     <>
       <strong>{label}</strong>
-      {saved ? null : <p role="alert">Tab storage unavailable. Reloading may lose changes.</p>}
+      {saved ? null : (
+        <p role="alert">
+          Tab storage unavailable. Reloading can lose changes or bring back an earlier count.
+        </p>
+      )}
+      {result ? <RackFeedback stock={stock} writable={writable} rack={result.rack} /> : null}
       {loading ? (
         <p role="status">Checking current stock…</p>
-      ) : failure === "invalid" || failure === "large" ? (
+      ) : failure === "invalid" ? (
         <>
-          <p role="alert">
-            {failure === "large"
-              ? "Too many identified bottles to check at once."
-              : "The saved count is unreadable."}
-          </p>
+          <p role="alert">The saved count is unreadable.</p>
           <Button
             label="Discard saved count"
             onClick={() => {
-              if (save(null)) reload();
+              save(null);
+              reload();
             }}
           />
         </>
@@ -247,7 +248,12 @@ function ActiveCheck(props: ActiveProps): ReactElement {
         </>
       ) : result ? (
         <>
-          <RackFeedback stock={stock} writable={writable} rack={result.rack} />
+          {result.limited ? (
+            <p role="alert">
+              Too many identities to check other locations. Unlink bottles in Edit count and
+              recheck.
+            </p>
+          ) : null}
           <RackSheet
             draft={result.draft}
             saved={saved}
@@ -287,7 +293,8 @@ function ActiveCheck(props: ActiveProps): ReactElement {
                   label="Clear count"
                   variant="secondary"
                   onClick={() => {
-                    if (save(null)) onClose();
+                    save(null);
+                    onClose();
                   }}
                 />
                 <Button
