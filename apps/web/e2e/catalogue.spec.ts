@@ -1268,9 +1268,15 @@ test("can photograph the next wine while the previous one is processing", async 
   await page.screenshot({ path: testInfo.outputPath("phone-acquisition.png"), fullPage: true });
   await expect(choose).toBeInViewport();
   const camera = page.locator('input[capture="environment"]');
-  const requests: string[] = [];
+  const requests: FormData[] = [];
   await page.route("**/api/additions/bottle-captures", async (route) => {
-    requests.push(route.request().postDataBuffer()?.toString() ?? "");
+    const request = route.request();
+    const body = request.postDataBuffer();
+    if (body === null) throw new Error("Missing photo upload");
+    requests.push(
+      // oxlint-disable-next-line typescript/no-deprecated -- Only parse this test's tiny synthetic files, never untrusted server uploads.
+      await new Response(new Uint8Array(body), { headers: request.headers() }).formData(),
+    );
     await route.fulfill({
       status: 201,
       json: { data: { captureId: "queued-" + requests.length, intakeComplete: true } },
@@ -1290,10 +1296,16 @@ test("can photograph the next wine while the previous one is processing", async 
     await expect(position).toHaveValue("");
   }
   expect(requests).toHaveLength(2);
-  for (const body of requests) expect(body).toContain("location-rack");
-  expect(requests[0]).toContain("first.jpg");
-  expect(requests[0]).toContain("A2");
-  expect(requests[1]).toContain("second.jpg");
-  expect(requests[1]).not.toContain("first.jpg");
-  expect(requests[1]).not.toContain("A2");
+  for (const [index, form] of requests.entries()) {
+    const name = index === 0 ? "first.jpg" : "second.jpg";
+    expect(form.getAll("storageLocationId")).toEqual(["location-rack"]);
+    expect(form.getAll("quantity")).toEqual([index === 0 ? "3" : "1"]);
+    expect(form.getAll("positionHint")).toEqual([index === 0 ? "A2" : ""]);
+    const files = form.getAll("images");
+    expect(files).toHaveLength(1);
+    const [file] = files;
+    if (!(file instanceof File)) throw new TypeError("Missing photo file");
+    expect(file.name).toBe(name);
+    expect(await file.text()).toBe(name);
+  }
 });
