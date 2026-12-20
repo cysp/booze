@@ -49,6 +49,7 @@ async function setup() {
     .onError(problemResponseForError);
   return {
     client,
+    d1,
     call: async (name: string, args: Record<string, unknown>) =>
       client.callTool({ name, arguments: args }),
     sqlite,
@@ -651,4 +652,134 @@ await it("protects reported removals and new reservations across older clients a
   assert.equal((await call("cellar.restore_bottle", id)).isError, true);
   assert.equal((await request("/bottles/bottle", "PATCH", { status: "in_stock" })).status, 409);
   assert.equal(revision(), 4);
+});
+
+await it("checks linked scope and both observed endpoints through MCP, with no stale audit", async (context) => {
+  const { call, sqlite, close } = await setup();
+  context.after(close);
+  const window = {
+    wineId: "wine",
+    drinkFromYear: 2026,
+    drinkToYear: 2030,
+    expected: { drinkFromYear: null, drinkToYear: null, bottleCount: 1 },
+  };
+  const save = async (args: Record<string, unknown>) => call("cellar.set_drinking_window", args);
+  const first = await save(window);
+  assert.notEqual(first.isError, true, JSON.stringify(first));
+  assert.equal((await save(window)).isError, true);
+  sqlite.exec(
+    "insert into bottles(id,site_id,wine_vintage_id,status) values ('new','site','wine','consumed')",
+  );
+  assert.equal(
+    (
+      await save({
+        ...window,
+        drinkToYear: 2040,
+        expected: { drinkFromYear: 2026, drinkToYear: 2030, bottleCount: 1 },
+      })
+    ).isError,
+    true,
+  );
+  assert.equal(sqlite.prepare("select drink_to_year y from wine_vintages").get()?.["y"], 2030);
+  assert.equal(sqlite.prepare("select count(*) n from mcp_tool_audit_events").get()?.["n"], 1);
+});
+await it("guards MCP review insertion, replacement and deletion against the observed source and facts", async (context) => {
+  const { call, sqlite, close } = await setup();
+  context.after(close);
+  const write = async (expected: unknown, ratingText = "Gold") =>
+    call("cellar.upsert_critic_review", {
+      wineId: "wine",
+      reviewSourceName: "Guide",
+      ratingText,
+      expected,
+    });
+  const initial = { review: null, bottleCount: 1 };
+  assert.equal((await write({ ...initial, bottleCount: 2 })).isError, true);
+  assert.equal(sqlite.prepare("select count(*) n from review_sources").get()?.["n"], 0);
+  const created = await write(initial);
+  assert.notEqual(created.isError, true, JSON.stringify(created));
+  const result = z.object({ criticReview: z.object({ criticReviewId: z.string() }).loose() });
+  const review = result.parse(created.structuredContent).criticReview;
+  const expected = { review, bottleCount: 1 };
+  assert.equal((await write(initial)).isError, true);
+  const changed = await write(expected, "Silver");
+  assert.notEqual(changed.isError, true, JSON.stringify(changed));
+  assert.equal((await write(expected)).isError, true);
+  const remove = async (row: unknown) =>
+    call("cellar.delete_critic_review", {
+      criticReviewId: review.criticReviewId,
+      expected: { review: row, bottleCount: 1 },
+    });
+  assert.equal((await remove(review)).isError, true);
+  assert.equal(sqlite.prepare("select rating_text r from critic_reviews").get()?.["r"], "Silver");
+  assert.notEqual(
+    (await remove(result.parse(changed.structuredContent).criticReview)).isError,
+    true,
+  );
+  assert.equal(sqlite.prepare("select count(*) n from critic_reviews").get()?.["n"], 0);
+  assert.equal(sqlite.prepare("select count(*) n from mcp_tool_audit_events").get()?.["n"], 3);
+});
+
+await it("limits fresh resolution reads to current editors, even when permission changes at the batch", async (context) => {
+  const { request, sqlite, d1, close } = await setup();
+  context.after(close);
+  const latest = async () => request("/bottles/edit-review", "POST", { id: "bottle" });
+  assert.equal((await latest()).status, 200);
+  const batch = d1.batch.bind(d1);
+  d1.batch = async (statements) => {
+    d1.batch = batch;
+    sqlite.exec("update site_memberships set role='viewer';update bottles set notes='private'");
+    return batch(statements);
+  };
+  const denied = await latest();
+  assert.equal(denied.status, 404);
+  assert.doesNotMatch(await denied.text(), /private/u);
+  assert.equal((await request("/bottles/detail", "POST", { id: "bottle" })).status, 200);
+  sqlite.exec("delete from site_memberships");
+  assert.equal((await latest()).status, 404);
+});
+
+await it("rejects a review replaced between MCP preparation and commit even on delete", async (context) => {
+  const { d1, call, sqlite, close } = await setup();
+  context.after(close);
+  const name = "cellar.upsert_critic_review";
+  const original = await call(name, {
+    wineId: "wine",
+    ratingText: "90",
+    reviewSourceName: "Guide",
+  });
+  const review = z
+    .object({
+      criticReview: z.looseObject({ criticReviewId: z.string(), reviewSourceId: z.string() }),
+    })
+    .parse(original.structuredContent).criticReview;
+  function race() {
+    const batch = d1.batch.bind(d1);
+    d1.batch = async (statements) => {
+      d1.batch = batch;
+      sqlite.exec("update critic_reviews set notes='third editor'");
+      return batch(statements);
+    };
+  }
+  const expected = { review, bottleCount: 1 };
+  race();
+  const update = await call(name, {
+    wineId: "wine",
+    reviewSourceId: review.reviewSourceId,
+    ratingText: "94",
+    expected,
+  });
+  assert.equal(update.isError, true);
+  sqlite.exec("update critic_reviews set notes=null");
+  race();
+  assert.equal(
+    (await call("cellar.delete_critic_review", { criticReviewId: review.criticReviewId, expected }))
+      .isError,
+    true,
+  );
+  assert.deepEqual(
+    { ...sqlite.prepare("select rating_text,notes from critic_reviews").get() },
+    { rating_text: "90", notes: "third editor" },
+  );
+  assert.equal(sqlite.prepare("select count(*) n from mcp_tool_audit_events").get()?.["n"], 1);
 });

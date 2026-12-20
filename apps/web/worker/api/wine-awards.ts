@@ -1,5 +1,5 @@
 import { siteMemberships, wineAwards, wineVintages, type BoozeDatabase } from "@chikachow/booze-db";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 
 import { requireSitePermission } from "./auth.ts";
@@ -23,15 +23,16 @@ export type { WineAwardResource } from "../../shared/catalogue-resources.ts";
 
 type WineAwardIdentity = Pick<WineAwardResource, "awardName" | "awardLevel" | "awardYear">;
 
-export async function listWineAwards({
+// oxlint-disable-next-line typescript/explicit-module-boundary-types -- Keep the Drizzle query composable in a bottle snapshot batch.
+export function listWineAwards({
   database,
   userId,
   wineVintageId,
 }: {
   readonly database: BoozeDatabase;
   readonly userId: string;
-  readonly wineVintageId?: string | undefined;
-}): Promise<readonly WineAwardResource[]> {
+  readonly wineVintageId?: string | SQL | undefined;
+}) {
   return database
     .select({
       id: wineAwards.id,
@@ -117,9 +118,11 @@ export async function prepareWineAwardStatements({
   siteId,
   userId,
   wineVintageId,
+  expected,
   overwriteExisting = true,
   removeMissing = true,
 }: {
+  readonly expected?: readonly WineAwardResource[] | undefined;
   readonly overwriteExisting?: boolean;
   readonly removeMissing?: boolean;
   readonly awards: readonly WineAwardInput[];
@@ -129,7 +132,7 @@ export async function prepareWineAwardStatements({
   readonly wineVintageId: string;
 }): Promise<Parameters<BoozeDatabase["batch"]>[0][number][]> {
   const statements: Parameters<BoozeDatabase["batch"]>[0][number][] = [];
-  const keptAwards: WineAwardIdentity[] = [];
+  const keptAwards: (WineAwardIdentity & { id?: string | undefined })[] = [];
   for (const input of awards) {
     const awardName = input.awardName.trim();
     const awardLevel = input.awardLevel.trim();
@@ -138,7 +141,21 @@ export async function prepareWineAwardStatements({
     }
 
     const awardYear = input.awardYear ?? null;
-    keptAwards.push({ awardName, awardLevel, awardYear });
+    // A guarded replacement has an exact snapshot. Only an existing duplicate
+    // with the same stored ID may share an undated natural key.
+    const matches = (row: WineAwardIdentity) =>
+      row.awardName === awardName && row.awardLevel === awardLevel && row.awardYear === awardYear;
+    const previous = expected?.filter((row) => matches(row)) ?? [];
+    const duplicate = previous.length > 1;
+    const id = duplicate ? previous.find((row) => row.id === input.id)?.id : undefined;
+    if (
+      expected &&
+      ((duplicate && id === undefined) || keptAwards.some((row) => matches(row) && row.id === id))
+    )
+      throw new HTTPException(400, {
+        message: "Distinguish awards by competition, level or year before saving.",
+      });
+    keptAwards.push({ awardName, awardLevel, awardYear, id });
 
     // Resolve the stored ID during the INSERT: nullable years are part of award
     // identity even though SQLite's natural-key constraint treats NULLs as distinct.
@@ -148,6 +165,7 @@ export async function prepareWineAwardStatements({
             where site_id = ${siteId} and wine_vintage_id = ${wineVintageId}
               and award_name = ${awardName} and award_level = ${awardLevel}
               and award_year is ${awardYear}
+              ${id === undefined ? sql`` : sql`and id=${id}`}
             order by created_at, id limit 1
           ), ${generatedId("wine-award")})`,
       siteId,
@@ -195,6 +213,7 @@ export async function prepareWineAwardStatements({
               where ${wineAwards.awardName} = json_extract(retained.value, '$.awardName')
                 and ${wineAwards.awardLevel} = json_extract(retained.value, '$.awardLevel')
                 and ${wineAwards.awardYear} is json_extract(retained.value, '$.awardYear')
+                and (json_extract(retained.value,'$.id') is null or ${wineAwards.id}=json_extract(retained.value,'$.id'))
             )`,
         ),
       ),

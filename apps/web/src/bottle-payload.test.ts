@@ -22,7 +22,7 @@ function edit(
 ) {
   const submission = bottleFormSubmission({ kind, item }, form, evidence);
   if (submission.kind === "add") throw new Error("Expected existing bottle action");
-  return JSON.parse(JSON.stringify(bottleEditPayload(submission, item))) as unknown;
+  return JSON.parse(JSON.stringify(bottleEditPayload(submission))) as unknown;
 }
 const sharedGuard = {
   wineEditScope: "shared",
@@ -120,7 +120,7 @@ describe("focused bottle action payloads", () => {
       { ...item, wineVintageId: "target-wine" },
     );
     if (submission.kind === "add") throw new Error("Unexpected addition");
-    expect(bottleEditPayload(submission, item)).toEqual({
+    expect(bottleEditPayload(submission)).toEqual({
       wineEditScope: "bottle",
       expectedWineVintageId: item.wineVintageId,
       wineVintageId: "target-wine",

@@ -65,3 +65,14 @@ function nonempty(value: string | null | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed === "" ? undefined : trimmed;
 }
+
+export const wineTitleFields: ReadonlySet<string> = new Set([
+  "wineryName",
+  "brandName",
+  "designation",
+  "grapeVarieties",
+  "appellation",
+]);
+export function changesWineIdentity(wine: object | undefined): boolean {
+  return wine !== undefined && Object.keys(wine).some((key) => wineTitleFields.has(key));
+}

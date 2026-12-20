@@ -13,6 +13,7 @@ export const criticReviewResourceSchema = z
     siteId: text,
     wineVintageId: text,
     reviewSourceId: text,
+    reviewSourceSiteId: nullableText.optional(),
     reviewSourceName: text,
     ratingText: text,
     ratingValue: nullableNumber,

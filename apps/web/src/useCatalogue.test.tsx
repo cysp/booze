@@ -867,6 +867,7 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       await act(async () => {
         expect(
           await result.current.bottle.saveBottleEdit({
+            original: inventoryItemFixture({ id: bottle.id, siteId: bottle.siteId }),
             kind: "edit-bottle",
             bottle: { notes: "Saved" },
           }),

@@ -4,7 +4,7 @@ import {
   markBottleDraftSent,
   purgeInaccessibleBottleDrafts,
 } from "./bottle-draft.ts";
-import type { BottleAddAction } from "./bottle-payload.ts";
+import type { BottleModalFailure, BottleAddAction } from "./bottle-payload.ts";
 import { useDelivery } from "./Delivery.tsx";
 import { expectedBottleFacts } from "../shared/bottle-expectations.ts";
 import { wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
@@ -296,6 +296,52 @@ export function useBottleController({
     showDialog({ kind: "closed" });
   }
 
+  async function readConflict(
+    original: InventoryItem,
+    message: string,
+  ): Promise<BottleModalFailure> {
+    const denied = {
+      ok: false,
+      message: "The bottle or edit access is no longer available. Your draft is still open.",
+    } as const;
+    if (detailView.current !== dialog) return denied;
+    try {
+      const response = await writeCatalogueJson(
+        "/api/bottles/edit-review",
+        "POST",
+        await getAuthHeaders(),
+        { id: original.id },
+      );
+      if (response.status === 403 || response.status === 404) return denied;
+      if (!response.ok) throw new Error("Review unavailable");
+      const latest = inventoryItem(
+        bottleResourceSchema.parse(objectProperty(await response.json(), "data")),
+      );
+      if (
+        detailView.current !== dialog ||
+        latest.id !== original.id ||
+        latest.siteId !== original.siteId
+      )
+        return denied;
+      return {
+        ok: false,
+        message,
+        conflict: {
+          latest,
+          load: () => {
+            if (detailView.current === dialog) showDialog({ kind: "details", item: latest });
+          },
+        },
+      };
+    } catch {
+      return {
+        ok: false,
+        message: "Could not load the latest details. Your edits are still here.",
+        retryRead: async () => readConflict(original, message),
+      };
+    }
+  }
+
   async function patchBottle(
     {
       item: original,
@@ -326,31 +372,7 @@ export function useBottleController({
         payload.status === undefined &&
         detailView.current === dialog
       ) {
-        try {
-          const latest = await readBottleDetails(bottleId);
-          if (
-            detailView.current === dialog &&
-            latest.id === bottleId &&
-            latest.siteId === original.siteId
-          ) {
-            return {
-              ok: false,
-              message,
-              conflict: {
-                latest,
-                load: () => {
-                  if (detailView.current === dialog) showDialog({ kind: "details", item: latest });
-                },
-              },
-            };
-          }
-        } catch {
-          return {
-            ok: false,
-            message:
-              "Could not load the latest details. Your edits are still here. Try again to compare.",
-          };
-        }
+        return readConflict(original, message);
       }
       return { ok: false, message };
     }
@@ -405,7 +427,12 @@ export function useBottleController({
   }
 
   async function saveBottleEdit(submission: BottleModalSubmit): Promise<BottleModalSubmitResult> {
-    if (dialog.kind !== "details" || submission.kind === "add") {
+    if (
+      dialog.kind !== "details" ||
+      submission.kind === "add" ||
+      submission.original.id !== dialog.item.id ||
+      submission.original.siteId !== dialog.item.siteId
+    ) {
       return { message: "Bottle is no longer available for this action.", ok: false };
     }
     const operation = beginOperation();
@@ -414,9 +441,9 @@ export function useBottleController({
       const { bottleEditPayload } = await import("./bottle-payload.ts");
       return await patchBottle(
         {
-          item: dialog.item,
+          item: submission.original,
           targetWine: "targetWine" in submission ? submission.targetWine : undefined,
-          payload: bottleEditPayload(submission, dialog.item),
+          payload: bottleEditPayload(submission),
         },
         operation,
       );

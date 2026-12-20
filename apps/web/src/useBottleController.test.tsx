@@ -114,6 +114,7 @@ describe("direct bottle detail and explicit mutations", () => {
     await act(async () => {
       expect(
         await result.current.saveBottleEdit({
+          original,
           kind: "edit-bottle",
           bottle: { notes: "Saved note" },
         }),
@@ -240,6 +241,7 @@ describe("direct bottle detail and explicit mutations", () => {
     let saving: Promise<unknown> | undefined;
     act(() => {
       saving = result.current.saveBottleEdit({
+        original: inventoryItemFixture(),
         kind: "edit-bottle",
         bottle: { notes: "Old actor mutation" },
       });
@@ -275,11 +277,47 @@ describe("direct bottle detail and explicit mutations", () => {
       await result.current.openBottleDetails({ id: "bottle-1" });
     });
     await act(async () => {
-      expect(await result.current.saveBottleEdit({ kind: "edit-bottle", bottle: {} })).toEqual({
+      expect(
+        await result.current.saveBottleEdit({
+          original: inventoryItemFixture(),
+          kind: "edit-bottle",
+          bottle: {},
+        }),
+      ).toEqual({
         ok: true,
       });
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(shared.completeMutation).not.toHaveBeenCalled();
   });
+});
+it("retries a failed comparison using only reads and rejects a response for another bottle", async () => {
+  const item = inventoryItemFixture();
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: item }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data: { ...item, id: "another" } }));
+  vi.stubGlobal("fetch", send);
+  const shared = context();
+  const { result } = renderHook(() => useBottleController(shared));
+  await act(async () => result.current.openBottleDetails(item));
+  await act(async () => {
+    const response = await result.current.saveBottleEdit({
+      kind: "edit-bottle",
+      original: item,
+      bottle: { notes: "Keep" },
+    });
+    if (response.ok || !response.retryRead) throw new Error("Expected a read retry");
+    const denied = await response.retryRead();
+    expect(denied.conflict).toBeUndefined();
+  });
+  expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+    ["/api/bottles/bottle-1", undefined],
+    ["/api/bottles", "PATCH"],
+    ["/api/bottles/edit-review", "POST"],
+    ["/api/bottles/edit-review", "POST"],
+  ]);
+  expect(shared.completeMutation).not.toHaveBeenCalled();
 });

@@ -136,7 +136,7 @@ await describe("focused browser actions across HTTP", async () => {
       );
       assert.equal(submission.kind, "edit-bottle");
       assert.notEqual(submission.kind, "add");
-      const payload = bottleEditPayload(submission, item);
+      const payload = bottleEditPayload(submission);
       await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       const updated = await read();
       assert.equal(updated.bottleNotes, "New bottle note");
@@ -163,7 +163,7 @@ await describe("focused browser actions across HTTP", async () => {
       );
       assert.equal(submission.kind, "correct-wine");
       assert.notEqual(submission.kind, "add");
-      const payload = bottleEditPayload(submission, item);
+      const payload = bottleEditPayload(submission);
       await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       for (const id of ["bottle", "other"]) {
         const updated = await read(id);
@@ -197,7 +197,7 @@ await describe("focused browser actions across HTTP", async () => {
       );
       assert.equal(submission.kind, "reassign");
       assert.notEqual(submission.kind, "add");
-      const payload = bottleEditPayload(submission, item);
+      const payload = bottleEditPayload(submission);
       await patch({ ...payload, expected: expectedBottleFacts(item, payload) });
       const updated = await read();
       assert.notEqual(updated.wineVintageId, item.wineVintageId);

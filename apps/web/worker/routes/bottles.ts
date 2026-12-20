@@ -25,8 +25,9 @@ export const bottleRoutes = new Hono<{ Bindings: Bindings }>()
   .on("POST", "/wine-inventory/query", readInventory("wine"))
   .on("GET", "/bottles", readInventory("bottle"))
   .on("POST", "/bottles/query", readInventory("bottle"))
-  .on("GET", "/bottles/:bottleId", readBottle)
-  .on("POST", "/bottles/detail", readBottle)
+  .on("GET", "/bottles/:bottleId", async (c) => readBottle(c, false))
+  .on("POST", "/bottles/detail", async (c) => readBottle(c, false))
+  .post("/bottles/edit-review", async (c) => readBottle(c, true))
   .get("/catalogue-summary", async (context) => {
     const database = createD1Client(context.env.DB);
     const { userId } = await requireAuthenticatedUser({
@@ -112,7 +113,7 @@ function readInventory(kind: "bottle" | "wine") {
   };
 }
 
-async function readBottle(context: Context<{ Bindings: Bindings }>) {
+async function readBottle(context: Context<{ Bindings: Bindings }>, forEdit: boolean) {
   const database = createD1Client(context.env.DB);
   const { userId } = await requireAuthenticatedUser({
     database,
@@ -122,6 +123,7 @@ async function readBottle(context: Context<{ Bindings: Bindings }>) {
   });
   return context.json({
     data: await getBottle({
+      forEdit,
       database,
       userId,
       bottleId: await readDetailId(context.req.raw, context.req.param("bottleId")),

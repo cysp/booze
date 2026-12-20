@@ -14,6 +14,7 @@ import { HTTPException } from "hono/http-exception";
 import { allocationProblem, type Allocation } from "../../shared/allocation.ts";
 import { generatedId, optionalInteger, optionalText } from "./ids.ts";
 import {
+  changesWineIdentity,
   formatWineDisplayName,
   vintageLabel,
   wineVintageStatus,
@@ -227,13 +228,7 @@ function prepareVintageRow({
     sourceUrl: optionalText(wine.sourceUrl),
     notes: optionalText(wine.notes),
   };
-  const editsIdentity = [
-    "wineryName",
-    "brandName",
-    "designation",
-    "grapeVarieties",
-    "appellation",
-  ].some((key) => Object.hasOwn(updates, key));
+  const editsIdentity = changesWineIdentity(updates);
   const editsVintage = updates.vintageYear !== undefined || updates.vintageStatus !== undefined;
   const changes = {
     wineryId:

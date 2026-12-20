@@ -155,10 +155,13 @@ export function registerCriticReviewTools({
       inputSchema: deleteCriticReviewInputSchema,
       outputSchema: deleteCriticReviewOutputSchema.shape,
     },
-    async ({ criticReviewId }) => {
+    async ({ criticReviewId, expected }) => {
       const result = await deleteCriticReview({
         database,
         reviewId: criticReviewId,
+        expected: expected
+          ? { bottleCount: expected.bottleCount, review: observedReview(expected.review) }
+          : undefined,
         source: "mcp",
         userId,
       });
@@ -181,7 +184,14 @@ async function upsertCriticReviewTool({
     input.reviewSourceId === undefined
       ? undefined
       : await resolveReviewSourceId({ database, reviewSourceId: input.reviewSourceId, userId });
+  const { expected } = input;
   const result = await upsertCriticReview({
+    expected: expected
+      ? {
+          bottleCount: expected.bottleCount,
+          review: expected.review === null ? null : observedReview(expected.review),
+        }
+      : undefined,
     database,
     review: {
       notes: input.notes ?? undefined,
@@ -382,6 +392,14 @@ export function reviewSourceSummary(
   };
 }
 
+function observedReview({
+  criticReviewId,
+  wineId,
+  reviewSource,
+  ...facts
+}: z.infer<typeof criticReviewSummarySchema>): CriticReviewFact {
+  return { ...facts, id: criticReviewId, wineVintageId: wineId, reviewSourceName: reviewSource };
+}
 export function criticReviewSummary(
   review: CriticReviewFact,
 ): z.infer<typeof criticReviewSummarySchema> {

@@ -165,7 +165,7 @@ await it("preserves accepted OCR text through later separate-wine and shared cor
       criticReviews: [],
     });
     assert.ok(submission.kind !== "add");
-    const clone = await request("PATCH", "/bottles/one", bottleEditPayload(submission, item));
+    const clone = await request("PATCH", "/bottles/one", bottleEditPayload(submission));
     assert.equal(clone.status, 200, await clone.text());
     assert.deepEqual(
       {
