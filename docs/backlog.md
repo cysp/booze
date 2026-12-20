@@ -6,7 +6,18 @@ The order below is a recommendation. [Product requirements](product.md) define c
 
 [Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
 
-## Priorities after bottle history
+## Sequence the cellar redesign
+
+Use the [cellar design](cellar-design.md) to guide changes. Deliver each step with the current stock, identity and permission guarantees intact.
+
+1. Measure the mixed case below. Unify the acquisition draft across search, typing and photography. Preserve the two-tap repeat for a single known source.
+2. Separate physical receipt from identification. Verify six alike and six assorted, historical identification, correction, competing edits and replay across browser and MCP before changing existing data.
+3. Link delivery receipts, expected counts, corrections and unfinished work across sessions. Exercise interrupted camera receiving and accountable retries before allowing offline submission.
+4. Introduce consolidated review and evidence-backed catalogue suggestions. Establish accuracy by field before accepting supplementary facts automatically.
+5. Link successive vintages and simplify inventory browsing. Prove that grouping never changes which bottles a stock action may select.
+6. Separate collection ownership from physical storage. Rehearse preservation of each existing access boundary before changing site semantics.
+
+## Validation and maintenance
 
 | Work                              | Start now                                                                                                                                                                                                                                                                                                                   | Evidence that changes priority                                                                                                                                                          |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
