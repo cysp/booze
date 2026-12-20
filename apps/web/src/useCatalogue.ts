@@ -56,6 +56,15 @@ const emptySummary = {
 const lightNames = ["locations", "sites", "summary"] as const;
 type LightName = (typeof lightNames)[number];
 
+// Counts for the location picker come from both directories. Invalidate them
+// with changed stock, never just because the user changed a search or filter.
+function inventoryRequests(
+  load: (name: LightName) => Promise<RefreshResult>,
+  refresh: () => Promise<RefreshResult>,
+) {
+  return [load("locations"), load("sites"), refresh()];
+}
+
 export type CatalogueOperation = {
   readonly setStatus: (message: string) => void;
   readonly completeMutation: (completion: MutationCompletion) => Promise<void>;
@@ -130,7 +139,7 @@ export function useCatalogue(
     setIssues((current) => ({ ...current, [name]: message }));
   }, []);
   const loadLight = useCallback(
-    async (name: LightName, invalidateInventory = false): Promise<RefreshResult> => {
+    async function load(name: LightName, invalidateInventory = false): Promise<RefreshResult> {
       versions.current[name] += 1;
       const version = versions.current[name];
       const current = () =>
@@ -162,13 +171,7 @@ export function useCatalogue(
               (summaryRef.current.captures.processing > data.captures.processing ||
                 summaryRef.current.captures.imported !== data.captures.imported)
             )
-              void (async () => {
-                try {
-                  await latestInventoryRefresh.current();
-                } catch {
-                  /* Inventory owns its refresh warning. */
-                }
-              })();
+              void Promise.allSettled(inventoryRequests(load, latestInventoryRefresh.current));
             hasLoadedSummary.current = true;
             summaryRef.current = data;
             setSummary(data);
@@ -224,11 +227,7 @@ export function useCatalogue(
         // Inactive page controllers skip their reads.
         const requests: Promise<unknown>[] = [loadLight("summary"), latestCaptureRefresh.current()];
         if (refresh === "catalogue")
-          requests.push(
-            loadLight("locations"),
-            loadLight("sites"),
-            latestInventoryRefresh.current(),
-          );
+          requests.push(...inventoryRequests(loadLight, latestInventoryRefresh.current));
         const results = await Promise.allSettled(requests);
         setStatus(
           results.some((result) => result.status === "rejected")
@@ -303,7 +302,8 @@ export function useCatalogue(
       setPendingVersion((value) => value + 1);
       const requests: Promise<unknown>[] = [loadLight("summary", !invalidateInventory)];
       if (changed) requests.push(latestCaptureRefresh.current());
-      if (invalidateInventory) requests.push(latestInventoryRefresh.current());
+      if (invalidateInventory)
+        requests.push(...inventoryRequests(loadLight, latestInventoryRefresh.current));
       await Promise.allSettled(requests);
     } catch (cause) {
       if (!current()) return;
@@ -384,7 +384,7 @@ export function useCatalogue(
       const requests: Promise<unknown>[] = lightNames
         .filter(
           (name) =>
-            (name === "summary" && retryInventory) ||
+            retryInventory ||
             (issues[name] !== undefined && (collection === undefined || collection === name)),
         )
         .map(async (name) => loadLight(name));

@@ -527,7 +527,8 @@ test("persists navigation and filters while remaining accessible at reduced moti
 
   await page.setViewportSize({ width: 960, height: 720 });
   const desktopFilters = page.locator(".filter-row").getByRole("combobox");
-  await expect(desktopFilters).toHaveCount(5);
+  await expect(desktopFilters).toHaveCount(3);
+  await expect(page.getByRole("combobox", { name: "Location", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Stock", exact: true })).toBeVisible();
   const segments = page.locator(".inventory-filters").getByRole("radio");
   const labels = ["Wines", "By location", "In stock", "Consumed", "Removed"];

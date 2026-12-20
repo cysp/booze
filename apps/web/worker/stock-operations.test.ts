@@ -74,6 +74,49 @@ async function group(
 }
 
 await describe("stock commands", async () => {
+  await it("keeps a nested rack exact and rejects stock moved outside the reviewed location before commit", async () => {
+    const { db, post, interleave, d1 } = setup();
+    db.exec(`insert into storage_locations(id,site_id,name) values ('parent','site','Parent'),('target','site','Target');
+      update storage_locations set parent_id='parent' where id='rack';
+      insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('old','site','rack'),('new','site','parent')`);
+    const filters = { storageLocationId: "parent", includeNested: "true" };
+    const drink = {
+      ...command({ kind: "drink" }, { ...(await group(["old"])), storageLocationId: "rack" }),
+      filters,
+    };
+    interleave("update storage_locations set parent_id=null where id='rack'");
+    assert.equal((await post(drink)).status, 409);
+    assert.equal(
+      db.prepare("select status from bottles where id='old'").get()?.["status"],
+      "in_stock",
+    );
+    db.exec("update storage_locations set parent_id='parent' where id='rack'");
+    assert.equal((await post(drink)).status, 200);
+    assert.equal((await post(undo(drink))).status, 200);
+    const response = await rackPreview(d1);
+    const preview = rackPreviewSchema.parse((await response.json<{ data: unknown }>()).data);
+    const move = {
+      ...command({ kind: "move", storageLocationId: "target" }, preview.line),
+      filters,
+    };
+    interleave("update storage_locations set parent_id=null where id='rack'");
+    assert.equal((await post(move)).status, 409);
+    db.exec("update storage_locations set parent_id='parent' where id='rack'");
+    assert.equal((await post(move)).status, 200);
+    assert.equal(
+      db.prepare("select storage_location_id from bottle_locations where bottle_id='new'").get()?.[
+        "storage_location_id"
+      ],
+      "parent",
+    );
+    assert.equal(
+      db.prepare("select storage_location_id from bottle_locations where bottle_id='old'").get()?.[
+        "storage_location_id"
+      ],
+      "target",
+    );
+  });
+
   await it("takes the oldest eligible bottle and undoes exactly that ID", async () => {
     const { post, db } = setup();
     const drink = command({ kind: "drink" }, await group());

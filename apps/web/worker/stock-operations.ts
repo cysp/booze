@@ -15,7 +15,7 @@ import {
 import { requireSitePermission } from "./api/auth.ts";
 import { receiptGuardFailed } from "./api/catalogue-preconditions.ts";
 import { authorisedBottleQuery } from "./api/catalogue-projections.ts";
-import { inventorySelection } from "./api/inventory.ts";
+import { inventoryLocationWhere, inventorySelection } from "./api/inventory.ts";
 import { inventoryQuerySchema } from "./api/read-query-inputs.ts";
 import { ordinaryBottle, stockKey, stockOrder } from "./api/stock-key.ts";
 import {
@@ -236,6 +236,29 @@ export async function previewRack(
   };
 }
 
+function rackSelection(context: OperationContext, command: ActionCommand, rackId: string) {
+  const { siteId, action, lines } = command;
+  const filters = inventoryQuerySchema
+    .pick({ siteId: true, storageLocationId: true, includeNested: true, status: true })
+    .strict()
+    .parse(command.filters);
+  if (
+    lines.length !== 1 ||
+    action.kind !== "move" ||
+    action.storageLocationId === null ||
+    action.storageLocationId === rackId ||
+    filters.status !== "in_stock" ||
+    (filters.siteId ?? siteId) !== siteId ||
+    (filters.includeNested === undefined && (filters.storageLocationId ?? rackId) !== rackId)
+  )
+    throw invalid("Choose a complete rack and a different destination.");
+  return stockCandidates(
+    context,
+    siteId,
+    and(eq(bottleLocations.storageLocationId, rackId), inventoryLocationWhere(filters)),
+  ).limit(rackMoveLimit + 1);
+}
+
 function selectionQuery(context: OperationContext, command: ActionCommand) {
   const { siteId, lines, action, expectedRack } = command;
   if (expectedRack) {
@@ -260,27 +283,7 @@ function selectionQuery(context: OperationContext, command: ActionCommand) {
     );
   }
   const rack = lines.find((line) => "rackId" in line);
-  if (rack !== undefined) {
-    const filters = inventoryQuerySchema
-      .pick({ siteId: true, storageLocationId: true, status: true })
-      .strict()
-      .parse(command.filters);
-    if (
-      lines.length !== 1 ||
-      action.kind !== "move" ||
-      action.storageLocationId === null ||
-      action.storageLocationId === rack.rackId ||
-      filters.status !== "in_stock" ||
-      (filters.siteId ?? siteId) !== siteId ||
-      (filters.storageLocationId ?? rack.rackId) !== rack.rackId
-    )
-      throw invalid("Choose a complete rack and a different destination.");
-    return stockCandidates(
-      context,
-      siteId,
-      eq(bottleLocations.storageLocationId, rack.rackId),
-    ).limit(rackMoveLimit + 1);
-  }
+  if (rack !== undefined) return rackSelection(context, command, rack.rackId);
   const filters = inventoryQuerySchema.strict().parse(command.filters);
   const { where } = inventorySelection(context.database, context.userId, filters, new Date());
   const matching = sql`exists (select 1 from json_each(${JSON.stringify(lines)}) line where

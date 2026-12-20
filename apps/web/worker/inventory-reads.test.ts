@@ -713,6 +713,55 @@ await describe("bounded authorized catalogue reads", async () => {
 });
 
 await describe("wine inventory", async () => {
+  await it("scopes every page, stock group, facet and drink choice to a location and its descendants", async (context) => {
+    const { add, sqlite, get } = setup();
+    context.after(() => {
+      sqlite.close();
+    });
+    for (const id of ["direct", "shelf", "deep", "unplaced"]) add(id);
+    add("outside", "other-wine");
+    add("hidden", "private-wine");
+    sqlite.exec(`
+      INSERT INTO storage_locations (id,site_id,parent_id,name) VALUES
+        ('deep','site','leaf','Case'), ('sibling','site',NULL,'Rack, A'), ('hidden','private',NULL,'Rack, A');
+      INSERT INTO bottle_locations(bottle_id,site_id,storage_location_id) VALUES
+        ('direct','site','root'),('shelf','site','leaf'),('deep','site','deep'),
+        ('outside','site','sibling'),('hidden','private','hidden');
+      UPDATE bottles SET reserved_for='Dinner' WHERE id='shelf';
+    `);
+    const exact = "storageLocationId=root";
+    const tree = exact + "&includeNested=true";
+    const bottles = async (query: string) =>
+      inventoryPageSchema.parse(await (await get("/bottles?" + query)).json());
+    const wines = async (query: string) =>
+      wineInventoryPageSchema.parse(await (await get("/wine-inventory?" + query)).json());
+    assert.equal((await bottles(exact)).totalCount, 1);
+    const page = await bottles(tree + "&limit=2");
+    assert.equal(page.totalCount, 3);
+    assert.ok(page.nextPageToken !== null);
+    const cursor = "&limit=2&pageToken=" + encodeURIComponent(page.nextPageToken);
+    const next = await bottles(tree + cursor);
+    assert.deepEqual([...page.data, ...next.data].map((row) => row.id).toSorted(), [
+      "deep",
+      "direct",
+      "shelf",
+    ]);
+    assert.equal((await get("/bottles?" + exact + cursor)).status, 400);
+    assert.deepEqual(page.facets.grapeVarieties, ["Grenache (Garnacha, Alicante)"]);
+    const queue = await wines(tree + "&drinkQueue=true&query=Reserve");
+    assert.equal(queue.bottleCount, 2);
+    assert.deepEqual(queue.data[0]?.stock.map((row) => row.storageLocationId).toSorted(), [
+      "deep",
+      "root",
+    ]);
+    assert.equal((await wines(tree + "&siteId=shared")).bottleCount, 0);
+    assert.equal((await bottles("storageLocationId=hidden&includeNested=true")).totalCount, 0);
+    assert.equal((await get("/bottles?includeNested=true")).status, 400);
+    assert.equal((await get("/wine-inventory?includeNested=true")).status, 400);
+    sqlite.exec("UPDATE storage_locations SET parent_id='deep' WHERE id='root'");
+    assert.equal((await wines(tree)).bottleCount, 3);
+  });
+
   await it("counts the entire filtered wine and pages only those physical choices", async (context) => {
     const fixture = setup();
     context.after(() => {

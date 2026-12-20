@@ -69,6 +69,28 @@ export function inDrinkQueue(
   return sql`(${bottles.reservedFor} is null and ${inArray(drinkStatusExpression(now), [...statuses])})`;
 }
 
+export function inventoryLocationWhere({
+  storageLocationId,
+  includeNested,
+}: Pick<InventoryQuery, "storageLocationId" | "includeNested">): SQL | undefined {
+  if (includeNested === undefined)
+    return storageLocationId === undefined
+      ? undefined
+      : eq(bottleLocations.storageLocationId, storageLocationId);
+  if (storageLocationId === undefined)
+    throw new HTTPException(400, { message: "Choose a location to include nested locations." });
+  // Materialise the subtree once per query. UNION also terminates on a legacy cycle.
+  return sql`(${bottleLocations.siteId}, ${bottleLocations.storageLocationId}) in (
+    with recursive subtree(site_id, id) as (
+      select site_id, id from storage_locations where id = ${storageLocationId}
+      union
+      select child.site_id, child.id from storage_locations child
+        join subtree parent on child.site_id = parent.site_id and child.parent_id = parent.id
+    )
+    select site_id, id from subtree
+  )`;
+}
+
 function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
   if (
     input.status === "removed" &&
@@ -85,9 +107,7 @@ function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
         : eq(bottles.status, input.status),
     input.siteId === undefined ? undefined : eq(bottles.siteId, input.siteId),
     input.wineVintageId === undefined ? undefined : eq(bottles.wineVintageId, input.wineVintageId),
-    input.storageLocationId === undefined
-      ? undefined
-      : eq(bottleLocations.storageLocationId, input.storageLocationId),
+    inventoryLocationWhere(input),
     input.grapeVariety === undefined
       ? undefined
       : sql`exists (

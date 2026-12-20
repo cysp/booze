@@ -8,6 +8,7 @@ export const inventoryQuerySchema = readPageQuerySchema.extend({
   siteId: entityIdSchema.optional(),
   wineVintageId: entityIdSchema.optional(),
   storageLocationId: entityIdSchema.optional(),
+  includeNested: z.literal("true").optional(),
   grapeVariety: z.string().min(1).optional(),
   stock: z.enum(["reserved", "put-away"]).optional(),
   drinkStatus: drinkStatusSchema.optional(),

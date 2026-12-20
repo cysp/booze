@@ -51,16 +51,15 @@ test("receives a delivery into two racks, puts stock away and reverses a drink o
   await card.getByRole("button", { name: "Move", exact: true }).click();
   await card.getByRole("checkbox", { name: /All 2/u }).click();
   await card.getByRole("combobox", { name: "Move to" }).click();
-  await page.getByRole("option", { name: /Second shelf/u }).click();
+  await page.getByRole("option", { name: /Second shelf$/u }).click();
   await card.getByRole("button", { name: "Move 2 bottles" }).click();
   await expect(card).toHaveCount(0);
   expect(rows().filter((row) => row["storage_location_id"] === secondLocationId)).toHaveLength(2);
   await page.goto("/");
   await expect(card).toContainText("6 bottles");
   await page.screenshot({ path: testInfo.outputPath("mixed-stock.png") });
-  await page.getByRole("button", { name: /^Filters/u }).click();
-  await page.getByRole("combobox", { name: "Location", exact: true }).click();
-  await page.getByRole("option", { name: /Second shelf/u }).click();
+  const scope = page.getByRole("combobox", { name: "Location", exact: true });
+  await scope.selectOption({ label: siteName + " / Second shelf · 2 in stock" });
   await expect(card).toContainText("2 bottles");
   await page.goto("/");
   await expect(card).toContainText("6 bottles");
@@ -134,7 +133,7 @@ test("protects reserved bottles, records discrepancies without guessing and move
   await page.getByRole("radio", { name: "By location" }).click();
   await page.getByRole("button", { name: "Move entire rack" }).click();
   await page.getByRole("combobox", { name: "Move rack contents to" }).click();
-  await page.getByRole("option", { name: /Second shelf/u }).click();
+  await page.getByRole("option", { name: /Second shelf$/u }).click();
   await page.getByRole("button", { name: "Move all 3, including marked" }).click();
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   expect(rows()).toEqual(
@@ -217,7 +216,7 @@ test("keeps the selected source while loading the ninth size and moves exactly t
   await last.check();
   await expect(first).toBeChecked();
   await card.getByRole("combobox", { name: "Move to" }).click();
-  await page.getByRole("option", { name: /Second shelf/u }).click();
+  await page.getByRole("option", { name: /Second shelf$/u }).click();
   await card.getByRole("button", { name: "Move 2 bottles" }).click();
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   expect(

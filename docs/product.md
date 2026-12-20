@@ -205,7 +205,7 @@ The app must calculate:
 4. `drink-soon` when within two years of `drink_to_year`;
 5. `drink-now` otherwise, when inside or past the start of the window.
 
-The drink queue count in the cellar summary opens the full inventory of accessible, unreserved, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue. The browser shows past-window wines first, then drink-soon and drink-now. Each group sorts by earliest end year, open-ended last, then wine ID. Missing windows have a separate review path. The MCP tool `cellar.list_drink_queue` preserves storage order by default. Pass `order: "urgency"` for the same priority order with bottle ID breaking ties within each wine.
+The unfiltered drink queue count in the cellar summary opens the full inventory of accessible, unreserved, in-stock `drink-now`, `drink-soon`, and `past-window` bottles. From inventory, the Drink status filter can also narrow an existing search to the queue. The browser shows past-window wines first, then drink-soon and drink-now. Each group sorts by earliest end year, open-ended last, then wine ID. Missing windows have a separate review path. The MCP tool `cellar.list_drink_queue` preserves storage order by default. Pass `order: "urgency"` for the same priority order with bottle ID breaking ties within each wine.
 
 ## Image and Enrichment Requirements
 
@@ -296,3 +296,11 @@ The MVP is useful when:
 3. drink queue surfaces bottles that would otherwise be forgotten;
 4. a non-technical user can manage sites, storage locations, and bottles from a phone;
 5. server-side membership checks prevent cross-site data leakage.
+
+## Location scope
+
+The location picker in Inventory and Drink queue covers all authorised locations, a single site or a location within it. Counts in this picker mean all in-stock bottles at that scope, before applying search, status or drink filters. Hide the picker when there is only one site with no locations. Include descendants by default. Offer **Direct only** for containers and retain exact selections from saved links. Keep a missing selection visibly unavailable until cleared or replaced.
+
+The selected scope survives search, grouping, status changes, reload and opening the drink queue from Inventory. Return to **All locations** to clear it. The global Drink queue shortcut outside Inventory still opens the whole queue. The put-away shortcut and photo work list refer to the entire cellar. A browsing scope never selects a destination for new stock.
+
+On both browser inventory endpoints, `storageLocationId` alone means exactly that location. Add `includeNested=true` with the ID to include descendants. Apply the same restriction to totals, facets, pagination, bottle choices and the stock selection checked at commit. Keep each source group at its actual location. Moving or counting a rack operates on direct contents only. See [stock actions](stock.md#choose-the-bottles).

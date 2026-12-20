@@ -71,12 +71,7 @@ export function InventoryArea({
         photoCounts={photoCounts}
       />
       <div className="inventory-filters">
-        <InventoryFilters
-          controls={controls}
-          sites={sites}
-          locations={locations}
-          facets={page?.facets}
-        />
+        <InventoryFilters controls={controls} facets={page?.facets} />
       </div>
       <div className="inventory-results">
         {winePage && winePage.totalCount > 1 ? (

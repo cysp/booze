@@ -29,7 +29,11 @@ describe("catalogue URL state", () => {
     window.history.replaceState(null, "", "/?siteId=first&storageLocationId=rack");
     const { result } = renderHook(useCatalogueUrlState);
     act(() => {
-      result.current.setSiteIdFilter("second");
+      result.current.setLocationScope({
+        siteIdFilter: "second",
+        storageLocationIdFilter: "",
+        includeNested: false,
+      });
     });
     expect(result.current.storageLocationIdFilter).toBe("");
     expect(new URL(window.location.href).searchParams.has("storageLocationId")).toBe(false);
@@ -55,6 +59,7 @@ describe("catalogue URL state", () => {
       filter: "",
       grouping: "storage",
       inventoryStatus: "in_stock",
+      includeNested: false,
       storageLocationIdFilter: "",
       siteIdFilter: "",
       varietalFilter: "Shiraz",

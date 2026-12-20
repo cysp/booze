@@ -20,6 +20,8 @@ describe("canonical catalogue resource identity", () => {
       { ...base, id: "c", name: "Loose shelf", parentId: "missing" },
     ]);
     expect(rows.map(({ path }) => path)).toEqual(["Shelf / Rack", "Rack / Shelf", "Loose shelf"]);
+    expect(rows.map(({ subtreeBottleCount }) => subtreeBottleCount)).toEqual([4, 4, 2]);
+    expect(locationsFixture[0]).toMatchObject({ bottleCount: 2, subtreeBottleCount: 3 });
     const item = inventoryItemFixture({
       storageLocationId: "missing",
       storageLocationName: "Old rack",

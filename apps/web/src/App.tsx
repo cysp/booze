@@ -15,6 +15,7 @@ import {
   type ReactElement,
 } from "react";
 
+import { LocationScopePicker } from "./LocationScopePicker.tsx";
 import { DeliveryProvider, DeliveryProgress } from "./Delivery.tsx";
 import { StockFeedback } from "./StockFeedback.tsx";
 import { useStockController } from "./useStockController.ts";
@@ -304,7 +305,18 @@ function CatalogueWorkspace({
         >
           {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
         </p>
-        <CellarNavigation urlState={urlState} summary={summary} />
+        <CellarNavigation
+          urlState={urlState}
+          summary={summary}
+          picker={
+            <LocationScopePicker
+              sites={sites}
+              locations={locations}
+              total={summary.inStockBottleCount}
+              controls={urlState}
+            />
+          }
+        />
 
         <StockFeedback stock={stock} />
         <DeliveryProgress
@@ -529,7 +541,9 @@ function PutAwayLink({
 function CellarNavigation({
   urlState,
   summary,
+  picker,
 }: {
+  readonly picker: ReactElement;
   readonly urlState: ReturnType<typeof useCatalogueUrlState>;
   readonly summary: ReturnType<typeof useCatalogue>["summary"];
 }): ReactElement {
@@ -537,11 +551,13 @@ function CellarNavigation({
   const queue = urlState.drinkStatusFilter === "queue";
   return area === "inventory" && !queue ? (
     <section className="cellar-summary" aria-label="Cellar summary">
-      <span>
-        <strong>{summary.inStockBottleCount}</strong> in stock
-      </span>
+      {picker}
       <button type="button" onClick={urlState.openDrinkQueue}>
-        <span>Drink queue {summary.drinkQueueBottleCount}</span>
+        <span>
+          {urlState.siteIdFilter || urlState.storageLocationIdFilter
+            ? "Drink queue"
+            : `Drink queue ${summary.drinkQueueBottleCount}`}
+        </span>
         <CellarIcon name="arrow" />
       </button>
     </section>
@@ -556,7 +572,9 @@ function CellarNavigation({
           else urlState.setArea("inventory");
         }}
       />
-      {area === "inventory" || queue ? null : (
+      {area === "inventory" ? (
+        picker
+      ) : queue ? null : (
         <Button
           label={`Drink queue ${summary.drinkQueueBottleCount}`}
           variant="ghost"
