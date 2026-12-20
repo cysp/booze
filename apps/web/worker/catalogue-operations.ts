@@ -454,7 +454,7 @@ async function commitBottleEdit(
         ...(await prepareWineAwardStatements({
           database,
           awards: payload.awards,
-          expected: payload.wineEditScope === "shared" ? payload.expectedAwards : undefined,
+          expected: payload.wineEditScope === "shared" ? payload.expectedAwards : [],
           siteId,
           userId,
           wineVintageId: vintage.wineVintageId,
