@@ -7,6 +7,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
 
+import { CellarIcon } from "./CellarIcon.tsx";
 import { CaptureDrafts } from "./CaptureDrafts.tsx";
 import { LazyLoadErrorBoundary } from "./LazyLoadErrorBoundary.tsx";
 import { useDebouncedQuery } from "./useDebouncedQuery.ts";
@@ -188,17 +189,19 @@ function CatalogueWorkspace({
     <AppShell
       contentPadding={0}
       height="auto"
-      variant="elevated"
+      variant="wash"
       topNav={
         <TopNav
+          className="cellar-nav"
           endContent={
             <div className="header-actions">
-              {authMode === "development" ? <Badge label="Local" variant="info" /> : null}
+              {authMode === "development" ? <Badge label="Local" variant="neutral" /> : null}
               {authControl}
             </div>
           }
           heading={
             <TopNavHeading
+              className="cellar-brand"
               heading="Booze"
               logo={<img alt="" className="brand-logo" height="36" src="/favicon.svg" width="36" />}
               superheading="Wine cellar"
@@ -228,12 +231,15 @@ function CatalogueWorkspace({
             <div>
               <dt id="drink-queue-label">Drink queue</dt>
               <dd>
-                <Button
+                <button
+                  type="button"
                   aria-labelledby="drink-queue-label drink-queue-count"
                   id="drink-queue-count"
-                  label={String(summary.drinkQueueBottleCount)}
                   onClick={urlState.openDrinkQueue}
-                />
+                >
+                  <span>{summary.drinkQueueBottleCount}</span>
+                  <CellarIcon name="arrow" />
+                </button>
               </dd>
             </div>
             <div>
@@ -261,6 +267,7 @@ function CatalogueWorkspace({
         ))}
 
         <TabList
+          className="cellar-tabs"
           hasDivider
           layout="fill"
           value={area}
@@ -270,9 +277,13 @@ function CatalogueWorkspace({
             }
           }}
         >
-          <Tab label="Inventory" value="inventory" />
-          <Tab label="Capture" value="captures" />
-          <Tab label="Storage" value="management" />
+          <Tab
+            icon={<CellarIcon name="inventory" size={18} />}
+            label="Inventory"
+            value="inventory"
+          />
+          <Tab icon={<CellarIcon name="camera" size={18} />} label="Capture" value="captures" />
+          <Tab icon={<CellarIcon name="storage" size={18} />} label="Storage" value="management" />
         </TabList>
 
         <LazyLoadErrorBoundary

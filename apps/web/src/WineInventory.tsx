@@ -1,6 +1,7 @@
-import { Badge } from "@astryxdesign/core/Badge";
+import { Badge, type BadgeVariant } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { useState, type ReactElement } from "react";
+import { CellarIcon } from "./CellarIcon.tsx";
 import type { WineSummary } from "../shared/inventory-queries.ts";
 import { BottleChoices, type InventoryContext } from "./BottleChoices.tsx";
 import {
@@ -146,7 +147,10 @@ function WineCard({
       <ul className="wine-stock">
         {stock.map((row) => (
           <li key={JSON.stringify([row.storageLocationId, row.volumeMl])}>
-            <span>{storagePath({ ...wine, ...row }, context.locations, context.sites)}</span>
+            <span className="stock-path">
+              <CellarIcon name="pin" />
+              <span>{storagePath({ ...wine, ...row }, context.locations, context.sites)}</span>
+            </span>
             <strong>
               {bottleCount > 1 ? `${row.bottleCount} × ` : ""}
               {row.volumeMl}ml
@@ -190,10 +194,16 @@ function WineCard({
   );
 }
 
-function badgeVariant(status: DrinkStatus): "neutral" | "info" | "warning" | "error" {
-  if (status === "past-window") return "error";
-  if (status === "drink-soon") return "warning";
-  return status === "unknown" ? "neutral" : "info";
+const badgeVariants = {
+  "past-window": "red",
+  "drink-soon": "yellow",
+  "drink-now": "green",
+  hold: "teal",
+  unknown: "neutral",
+} satisfies Record<DrinkStatus, BadgeVariant>;
+
+export function badgeVariant(status: DrinkStatus): BadgeVariant {
+  return badgeVariants[status];
 }
 
 function RepeatStock({

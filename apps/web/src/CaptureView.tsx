@@ -16,6 +16,7 @@ import {
   type ReactElement,
 } from "react";
 
+import { CellarIcon } from "./CellarIcon.tsx";
 import type { CaptureImportAction, CaptureReviewSaveAction } from "../shared/capture-import.ts";
 import { captureResourceSchema } from "../shared/capture-resources.ts";
 import type { CaptureLink } from "../shared/capture-link.ts";
@@ -570,6 +571,7 @@ function PhotoPicker({
         <div className="capture-sources">
           <Button
             label="Take photo"
+            icon={<CellarIcon name="camera" />}
             variant={files.length === 0 ? "primary" : "secondary"}
             isDisabled={files.length >= MAX_CAPTURE_FILES}
             onClick={() => {
@@ -590,6 +592,7 @@ function PhotoPicker({
           />
           <Button
             isDisabled={files.length >= MAX_CAPTURE_FILES}
+            icon={<CellarIcon name="photo" />}
             label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
             onClick={() => {
               fileInputRef.current?.click();

@@ -517,10 +517,27 @@ test("persists navigation and filters while remaining accessible at reduced moti
 
   const desktopFilters = page.locator(".filter-row").getByRole("combobox");
   await expect(desktopFilters).toHaveCount(4);
-  const positions = await desktopFilters.evaluateAll((elements) =>
-    elements.map((el) => el.getBoundingClientRect().top),
+  const segments = page.locator(".inventory-controls").getByRole("radio");
+  await expect(segments).toHaveCount(4);
+  expect(
+    await segments.evaluateAll((buttons) =>
+      buttons.every((button) =>
+        [...button.querySelectorAll("span")].every(
+          (label) => label.scrollWidth <= label.clientWidth,
+        ),
+      ),
+    ),
+  ).toBe(true);
+  const firstWine = page.getByRole("article").first();
+  await expect(firstWine).toBeInViewport({ ratio: 1 });
+  const wineBox = await firstWine.boundingBox();
+  const filters = await Promise.all(
+    (await desktopFilters.all()).map(async (field) => field.boundingBox()),
   );
-  expect(new Set(positions).size).toBe(1);
+  expect(new Set(filters.map((box) => box?.x)).size).toBe(1);
+  expect(
+    filters.every((box) => box !== null && wineBox !== null && box.x + box.width < wineBox.x),
+  ).toBe(true);
   await page.getByRole("radio", { name: "Storage" }).click();
   await expect(page).toHaveURL(/grouping=storage/u);
 

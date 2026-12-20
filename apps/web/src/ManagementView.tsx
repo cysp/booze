@@ -9,6 +9,7 @@ import { LocationCreateForm } from "./LocationCreateForm.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import {
   compareLocationPath,
+  countLabel,
   siteLabel,
   type LocationFormState,
   type LocationItem,
@@ -130,7 +131,7 @@ function LocationArea({
                   <dl>
                     <div>
                       <dt>Available</dt>
-                      <dd>{location.bottleCount} bottles</dd>
+                      <dd>{countLabel(location.bottleCount, "bottle")}</dd>
                     </div>
                   </dl>
                   {writableSiteIds.has(location.siteId) ? (
@@ -297,7 +298,7 @@ function SiteArea({
                   <dl>
                     <div>
                       <dt>Available</dt>
-                      <dd>{site.bottleCount} bottles</dd>
+                      <dd>{countLabel(site.bottleCount, "bottle")}</dd>
                     </div>
                     <div>
                       <dt>Locations</dt>

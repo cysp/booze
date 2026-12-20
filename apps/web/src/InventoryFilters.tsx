@@ -3,6 +3,7 @@ import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/Segme
 import { Selector } from "@astryxdesign/core/Selector";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useMemo, useState, type ReactElement } from "react";
+import { CellarIcon } from "./CellarIcon.tsx";
 import type { InventoryPage } from "../shared/inventory-queries.ts";
 import { drinkStatuses } from "../shared/drink-status.ts";
 import { drinkLabel, siteLabel, type LocationItem, type SiteItem } from "./inventory-model.ts";
@@ -12,6 +13,14 @@ export type InventoryControls = Omit<
   CatalogueUrlController,
   "area" | "setArea" | "openDrinkQueue" | "linkedCapture"
 >;
+
+function filterLabel(
+  options: readonly { readonly label: string; readonly value: string }[],
+  value: string,
+  fallback: string,
+): string {
+  return options.find((option) => option.value === value)?.label ?? fallback;
+}
 
 export function InventoryFilters({
   controls,
@@ -73,13 +82,12 @@ export function InventoryFilters({
   const activeFilters = [
     {
       value: siteIdFilter,
-      label: siteOptions.find((item) => item.value === siteIdFilter)?.label ?? "Site",
+      label: filterLabel(siteOptions, siteIdFilter, "Site"),
       clear: setSiteIdFilter,
     },
     {
       value: storageLocationIdFilter,
-      label:
-        locationOptions.find((item) => item.value === storageLocationIdFilter)?.label ?? "Location",
+      label: filterLabel(locationOptions, storageLocationIdFilter, "Location"),
       clear: setStorageLocationIdFilter,
     },
     { value: varietalFilter, label: varietalFilter, clear: setVarietalFilter },
@@ -87,8 +95,7 @@ export function InventoryFilters({
       value: drinkStatusFilter,
       label: queue
         ? "Drink queue"
-        : (drinkStatusOptions.find((item) => item.value === drinkStatusFilter)?.label ??
-          "Drink status"),
+        : filterLabel(drinkStatusOptions, drinkStatusFilter, "Drink status"),
       clear: setDrinkStatusFilter,
     },
   ].filter((entry) => entry.value !== "");
@@ -114,10 +121,14 @@ export function InventoryFilters({
           setFiltersOpen(!filtersOpen);
         }}
       >
-        <strong>{filtersOpen ? "Hide filters" : "Filters"}</strong>
-        <span>
+        <strong className="filter-label">
+          <CellarIcon name="filters" />
+          {filtersOpen ? "Hide filters" : "Filters"}
+        </strong>
+        <span className="filter-summary">
           {inventoryStatus === "consumed" ? "Consumed" : "In stock"} ·{" "}
           {queue ? "Urgency" : grouping === "storage" ? "Storage" : "Wines"}
+          <CellarIcon name="chevron" />
         </span>
       </button>
       <div
@@ -126,6 +137,7 @@ export function InventoryFilters({
       >
         <div className="inventory-controls">
           <SegmentedControl
+            layout="fill"
             label="Inventory status"
             value={inventoryStatus}
             onChange={(value: string) => {
@@ -139,6 +151,7 @@ export function InventoryFilters({
           </SegmentedControl>
           {queue ? null : (
             <SegmentedControl
+              layout="fill"
               label="Inventory grouping"
               value={grouping}
               onChange={(value: string) => {
@@ -201,11 +214,15 @@ export function InventoryFilters({
             />
           ) : null}
         </div>
+        {queue ? (
+          <span className="queue-order">Past window first, then drink soon and ready now.</span>
+        ) : null}
       </div>
       {activeFilters.length === 0 ? null : (
         <div className="active-filters">
           {activeFilters.map(({ label, clear }, index) => (
             <button
+              className="filter-chip"
               key={index}
               type="button"
               aria-label={`Remove filter ${label}`}
@@ -216,20 +233,17 @@ export function InventoryFilters({
               {label} ×
             </button>
           ))}
+          {queue ? (
+            <Button
+              label="Review missing windows"
+              variant="ghost"
+              onClick={() => {
+                setDrinkStatusFilter("unknown");
+              }}
+            />
+          ) : null}
         </div>
       )}
-      {queue ? (
-        <div className="queue-review">
-          <span>Past window first, then drink soon and ready now.</span>
-          <Button
-            label="Review missing windows"
-            variant="ghost"
-            onClick={() => {
-              setDrinkStatusFilter("unknown");
-            }}
-          />
-        </div>
-      ) : null}
     </>
   );
 }

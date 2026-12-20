@@ -4,6 +4,7 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import type { ReactElement } from "react";
+import { CellarIcon } from "./CellarIcon.tsx";
 import { InventoryFilters, type InventoryControls } from "./InventoryFilters.tsx";
 import {
   bottleTitle,
@@ -19,7 +20,7 @@ import {
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 
 import type { InventoryPage, WineInventoryPage } from "../shared/inventory-queries.ts";
-import { WineInventory, type WineContext } from "./WineInventory.tsx";
+import { badgeVariant, WineInventory, type WineContext } from "./WineInventory.tsx";
 
 type InventoryAreaProps = Omit<WineContext, "queue"> & {
   readonly page: InventoryPage | WineInventoryPage | null;
@@ -63,72 +64,77 @@ export function InventoryArea({
           <Button
             id="add-bottle-trigger"
             label="Add bottle"
+            icon={<CellarIcon name="plus" />}
             variant="primary"
             onClick={onAddBottle}
           />
         )}
       </div>
 
-      <InventoryFilters
-        controls={controls}
-        sites={sites}
-        locations={locations}
-        facets={page?.facets}
-      />
-      {winePage && winePage.totalCount > 1 ? (
-        <p className="result-count">
-          {countLabel(winePage.bottleCount, "bottle")} across{" "}
-          {countLabel(winePage.totalCount, "wine")}
-        </p>
-      ) : null}
-      {isLoading === true ? (
-        <p role="status">Loading bottles…</p>
-      ) : page === null ? null : page.data.length === 0 ? (
-        <EmptyInventory inventoryStatus={inventoryStatus} onCreateSite={onCreateSite} />
-      ) : "bottleCount" in page ? (
-        <WineInventory
-          wines={page.data}
-          context={{
-            editableSiteIds,
-            getAuthHeaders,
-            inventoryPath,
-            locations,
-            sites,
-            onOpenBottle,
-            onRepeat,
-            queue,
-          }}
-        />
-      ) : (
-        <StorageInventory
-          items={page.data.map(inventorySummaryItem)}
+      <div className="inventory-filters">
+        <InventoryFilters
+          controls={controls}
+          sites={sites}
           locations={locations}
-          onOpenBottle={onOpenBottle}
+          facets={page?.facets}
         />
-      )}
-      {page && (page.nextPageToken !== null || visible > 1) ? (
-        <ReadPageStatus
-          key={inventoryPath}
-          getRevealFocusTarget={(index) => {
-            const item = page?.data[index];
-            if (item === undefined) return null;
-            return (
-              [...document.querySelectorAll<HTMLElement>(".inventory-workspace article")].find(
-                (element) =>
-                  "id" in item
-                    ? element.dataset["inventoryBottleIds"] === item.id
-                    : element.dataset["wineId"] === item.wineVintageId,
-              ) ?? null
-            );
-          }}
-          itemLabel={winePage === null ? "bottles" : "wines"}
-          totalCount={page.totalCount}
-          visibleCount={visible}
-          hasMore={page.nextPageToken !== null}
-          isLoading={isLoadingMore}
-          onLoadMore={onLoadMore}
-        />
-      ) : null}
+      </div>
+      <div className="inventory-results">
+        {winePage && winePage.totalCount > 1 ? (
+          <p className="result-count">
+            {countLabel(winePage.bottleCount, "bottle")} across{" "}
+            {countLabel(winePage.totalCount, "wine")}
+          </p>
+        ) : null}
+        {isLoading === true ? (
+          <p role="status">Loading bottles…</p>
+        ) : page === null ? null : page.data.length === 0 ? (
+          <EmptyInventory inventoryStatus={inventoryStatus} onCreateSite={onCreateSite} />
+        ) : "bottleCount" in page ? (
+          <WineInventory
+            wines={page.data}
+            context={{
+              editableSiteIds,
+              getAuthHeaders,
+              inventoryPath,
+              locations,
+              sites,
+              onOpenBottle,
+              onRepeat,
+              queue,
+            }}
+          />
+        ) : (
+          <StorageInventory
+            items={page.data.map(inventorySummaryItem)}
+            locations={locations}
+            onOpenBottle={onOpenBottle}
+          />
+        )}
+        {page && (page.nextPageToken !== null || visible > 1) ? (
+          <ReadPageStatus
+            key={inventoryPath}
+            getRevealFocusTarget={(index) => {
+              const item = page?.data[index];
+              if (item === undefined) return null;
+              return (
+                [...document.querySelectorAll<HTMLElement>(".inventory-workspace article")].find(
+                  (element) =>
+                    "id" in item
+                      ? element.dataset["inventoryBottleIds"] === item.id
+                      : element.dataset["wineId"] === item.wineVintageId,
+                ) ?? null
+              );
+            }}
+            itemLabel={winePage === null ? "bottles" : "wines"}
+            totalCount={page.totalCount}
+            visibleCount={visible}
+            hasMore={page.nextPageToken !== null}
+            isLoading={isLoadingMore}
+            onLoadMore={onLoadMore}
+          />
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -217,7 +223,9 @@ function StorageInventory({
                         label={
                           item.status === "consumed" ? "Consumed" : drinkLabel(item.drinkStatus)
                         }
-                        variant="neutral"
+                        variant={
+                          item.status === "consumed" ? "neutral" : badgeVariant(item.drinkStatus)
+                        }
                       />
                     </div>
                     <p className="bottle-row-meta">
