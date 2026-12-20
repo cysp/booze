@@ -350,3 +350,40 @@ it("restores a photo allocation without requiring a correction save, then clears
   reopened.unmount();
   expect((await openTab().restored()).review.allocation).toBeUndefined();
 });
+
+it("keeps an uncertain upload locked after removing the last reselected photo", async () => {
+  vi.spyOn(storage, "savePhotos").mockResolvedValue();
+  vi.spyOn(storage, "deletePhotos").mockResolvedValue();
+  vi.spyOn(storage, "loadPhotos").mockRejectedValue(new Error("Photos expired"));
+  const operationId = crypto.randomUUID();
+  const selected = [photo];
+  const first = openTab();
+  act(() => {
+    first.result.current.photos.select(selected);
+  });
+  sessionStorage.setItem(
+    "booze:addition:v1:capture:person:site-owner",
+    JSON.stringify({ operationId, fingerprint: "0".repeat(64) }),
+  );
+  markCapturePending("person", selected, operationId);
+  first.unmount();
+
+  const retry = openTab();
+  expect((await retry.restored()).photos.reselect).toBe(true);
+  act(() => {
+    retry.result.current.photos.select([photo]);
+  });
+  act(() => {
+    retry.result.current.photos.remove(photo);
+  });
+  retry.unmount();
+
+  const next = openTab();
+  expect((await next.restored()).photos).toMatchObject({
+    files: [],
+    reselect: true,
+    retryUnchanged: true,
+    expectedOperationId: operationId,
+  });
+  expect(next.setForm).toHaveBeenCalledWith(form);
+});

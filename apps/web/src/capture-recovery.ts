@@ -144,7 +144,8 @@ export function storeIntakeDetails(scope: string, form: CaptureFormState): boole
 }
 
 export function clearIntakeDetails(scope: string): void {
-  if (readSelection(scope)?.detailsOnly === true) write(photoKey(scope), null);
+  const saved = readSelection(scope);
+  if (saved?.detailsOnly === true && saved.operationId === undefined) write(photoKey(scope), null);
 }
 
 // A stable handle across changes to quantity or location avoids re-copying
@@ -189,6 +190,15 @@ export async function persistPhotos(
     if (handle !== undefined) return true;
     const current = readSelection(scope);
     if (current && current.detailsOnly !== true) clearCapturePhotos(scope);
+    // Removing reselected bytes does not abandon an uncertain receipt.
+    if (operationId !== undefined)
+      return write(photoKey(scope), {
+        id: crypto.randomUUID(),
+        form,
+        operationId,
+        reselect: true,
+        detailsOnly: true,
+      });
     if (edited) return storeIntakeDetails(scope, form);
     if (current?.detailsOnly === true) write(photoKey(scope), null);
     return true;
@@ -228,8 +238,8 @@ export async function recoverPhotos(
     (pending && saved.operationId !== storedAdditionId("capture", scope, saved.form.siteId))
   )
     return null;
-  if (saved.detailsOnly === true && !pending)
-    return { files: [], form: saved.form, operationId: undefined, reselect: false };
+  if (saved.detailsOnly === true)
+    return { files: [], form: saved.form, operationId: saved.operationId, reselect: pending };
   try {
     const files = await loadPhotos(saved.id);
     if (readSelection(scope)?.id !== saved.id) return null;
