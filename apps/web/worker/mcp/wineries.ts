@@ -13,7 +13,7 @@ import { decodePageCursor, pageFromRows, pageLimit, type Page } from "../read-pa
 import type { listWineriesInputSchema, winerySummarySchema } from "./schemas.ts";
 import {
   andAll,
-  containsAnyText,
+  textQuery,
   cursorPredicate,
   sqliteLower,
   jsonArrayContainsText,
@@ -136,7 +136,7 @@ export async function listWineries({
         jsonArrayContainsText(brandNamesByWinery.brandNames, input.brand),
         optionalContains(wineries.region, input.region),
         optionalContains(wineries.country, input.country),
-        containsAnyText(
+        textQuery(
           input.query,
           [sites.name, wineries.name, wineries.country, wineries.region],
           brandNamesByWinery.brandNames,

@@ -45,21 +45,22 @@ test("finds a bottle by its award in the browser and MCP", async ({
   request,
   localCatalogue,
 }) => {
-  const query = "Regional Trophy";
+  const query = "etoile Regional Trophy shelf";
   const add = async (designation: string, awards: { awardName: string; awardLevel: string }[]) => {
     const response = await request.post("/api/additions/bottles", {
       headers: { "x-dev-user": "local-browser" },
       data: {
         operationId: crypto.randomUUID(),
         siteId: localCatalogue.siteId,
-        wine: { wineryName: "Estate", designation },
+        storageLocationId: localCatalogue.secondLocationId,
+        wine: { wineryName: "E\u0301toile", designation },
         awards,
       },
     });
     expect(response.status(), await response.text()).toBe(201);
     return additionSchema.parse(await response.json()).data.bottleIds;
   };
-  const [winner] = await add("Reserve", [{ awardName: query, awardLevel: "Gold" }]);
+  const [winner] = await add("Reserve", [{ awardName: "Regional Trophy", awardLevel: "Gold" }]);
   await add("Estate Shiraz", []);
 
   await page.goto("/");

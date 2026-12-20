@@ -39,7 +39,9 @@ const searchQueryInputSchema = z
   .trim()
   .min(1)
   .max(200)
-  .describe("Case-insensitive text to match against display names and searchable fields.");
+  .describe(
+    "All space-separated terms must match the record. Case and accents are folded for discovery. Punctuation is literal.",
+  );
 const drinkYearInputSchema = z.number().int().min(1800).max(2200);
 const reviewSourceIdInputSchema = entityIdSchema.describe(
   "Canonical stored review source ID returned by cellar.list_review_sources.",

@@ -1,3 +1,4 @@
+import { discover, fieldMatch } from "../api/discovery.ts";
 import { and, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import type { Cursor, CursorValue } from "../read-pagination.ts";
@@ -8,7 +9,7 @@ export type SortKey<TCursor extends Cursor> = {
   readonly expression: SQLWrapper;
 };
 
-// SQLite lower() folds ASCII only. Cursors and search inputs must use the same rules.
+// SQLite lower() folds ASCII only. Cursor keys must match the SQL ordering even for accent-insensitive searches.
 export function sqliteLower(value: string): string {
   return value.replaceAll(/[A-Z]/gu, (character) => character.toLowerCase());
 }
@@ -16,11 +17,6 @@ export function sqliteLower(value: string): string {
 export function andAll(conditions: readonly (SQL | undefined)[]): SQL | undefined {
   const present = conditions.filter((condition): condition is SQL => condition !== undefined);
   return present.length === 0 ? undefined : and(...present);
-}
-
-export function orAll(conditions: readonly (SQL | undefined)[]): SQL | undefined {
-  const present = conditions.filter((condition): condition is SQL => condition !== undefined);
-  return present.length === 0 ? undefined : or(...present);
 }
 
 export function optionalEquals(
@@ -34,15 +30,15 @@ export function equalsExpression(expression: SQLWrapper, value: CursorValue): SQ
   return value === null ? sql`${expression} is null` : sql`${expression} = ${value}`;
 }
 
+// Named filters select a literal phrase within one value. Only free text
+// may distribute its terms across fields or different grapes and brands.
 export function optionalContains(
   expression: SQLWrapper,
   value: string | undefined,
 ): SQL | undefined {
-  return value === undefined ? undefined : containsText(expression, value);
-}
-
-export function containsText(expression: SQLWrapper, value: string): SQL {
-  return sql`lower(coalesce(${expression}, '')) like ${likePattern(value)} escape '\\'`;
+  return value === undefined
+    ? undefined
+    : sql`instr(lower(coalesce(${expression},'')),lower(${value}))`;
 }
 
 export function jsonArrayContainsText(
@@ -50,21 +46,28 @@ export function jsonArrayContainsText(
   value: string | undefined,
 ): SQL | undefined {
   if (value === undefined) return undefined;
-  return sql`exists (select 1 from json_each(${expression}) as items where ${containsText(sql`items.value`, value)})`;
+  return sql`exists(select 1 from json_each(${expression}) as items where ${optionalContains(sql`items.value`, value)})`;
 }
 
 export function containsAnyText(
   value: string | undefined,
   expressions: readonly SQLWrapper[],
+): SQL | undefined {
+  return value === undefined
+    ? undefined
+    : or(...expressions.map((field) => optionalContains(field, value)));
+}
+
+export function textQuery(
+  value: string | undefined,
+  expressions: readonly SQLWrapper[],
   jsonArray?: SQLWrapper,
 ): SQL | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  return orAll([
-    ...expressions.map((expression) => containsText(expression, value)),
-    jsonArray === undefined ? undefined : jsonArrayContainsText(jsonArray, value),
-  ]);
+  return discover(value, (term) => {
+    const fields = fieldMatch(expressions, term);
+    if (jsonArray === undefined) return fields;
+    return sql`${fields} or exists(select 1 from json_each(${jsonArray}) as items where ${fieldMatch([sql`items.value`], term)})`;
+  });
 }
 
 export { drinkStatusExpression } from "../api/inventory.ts";
@@ -109,11 +112,4 @@ function cursorValue<TCursor extends Cursor>(
     throw new Error("Invalid pageToken");
   }
   return value;
-}
-
-function likePattern(value: string): string {
-  return `%${sqliteLower(value.trim())
-    .replaceAll("\\", "\\\\")
-    .replaceAll("%", "\\%")
-    .replaceAll("_", "\\_")}%`;
 }
