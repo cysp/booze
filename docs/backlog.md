@@ -1,6 +1,6 @@
 # Booze delivery backlog
 
-**Next release — reconcile a rack over multiple visits.** Build on the [current inventory and drink queue](product.md#catalogue-reads). Keep stocktaking possible without requiring a catalogue rewrite or new data sources.
+**Next release — resolve competing edits.** Keep corrections usable when someone else has updated the same stock or wine.
 
 The order below is a recommendation. [Product requirements](product.md) define current behaviour and [implementation status](status.md) records what ships. The acceptance examples here are proposed tests. Use synthetic cellars for development and keep private records and photos out of the repository.
 
@@ -8,17 +8,10 @@ The order below is a recommendation. [Product requirements](product.md) define c
 
 [Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
 
-| Order | Outcome                               | Why here                                                                                        |
-| ----- | ------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 5     | Reconcile a rack over multiple visits | Build on single-group discrepancy reports and explicit corrections.                             |
-| 6     | Resolve competing edits               | Keep local work through shared corrections and reconfirm changed scope.                         |
-| 7     | Explain the history of a bottle       | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
-
-### 5. Check a rack against reality
-
-Start read-only. Select one location, count observed bottles by wine and size, pause, resume and review missing, extra, ambiguous and misplaced stock. Let users identify a specific bottle when its notes or markings matter. Never equate a missing bottle with consumption.
-
-**Acceptance.** A mixed rack with indistinguishable bottles and an intervening move yields understandable differences and zero writes during counting. Offer explicit corrections through existing guarded actions. Show what changed since counting began, recheck before committing and make retries safe. Defer batch writes until individual reconciliation is reliable.
+| Order | Outcome                         | Why here                                                                                        |
+| ----- | ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 6     | Resolve competing edits         | Keep local work through shared corrections and reconfirm changed scope.                         |
+| 7     | Explain the history of a bottle | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
 
 ### 6. Finish a correction without copying and retyping
 
@@ -42,6 +35,7 @@ Show acquisition, movement, reservation, consumption, removal and reversal in co
 
 ## What waits and what would move it forward
 
+- **Batch reconciliation.** Keep [rack corrections](stock.md#check-a-rack) individual until observed stocktakes justify a bulk action and its recovery requirements.
 - **Backup and recovery.** Defer coordinated D1 and R2 snapshots, hosted restore rehearsals and scheduled backups. Keep the existing [deployment procedure](deployment.md) and synthetic drill. Revisit before destructive migrations or bulk reconciliation. When resumed, verify records, originals, pending uploads, cleanup and replay safety in an isolated restore before choosing retention and scheduling.
 - **Portable export.** Revisit a versioned single-site export when owners need migration. Exclude private audit and operational records.
 - **Membership.** Move invitations forward when a second person needs access. Specify invite expiry, revocation, last-owner protection, draft cleanup and export permissions first.

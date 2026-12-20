@@ -23,17 +23,26 @@ export function roleHasSitePermission(role: SiteRole, permission: SitePermission
   return permissionsByRole[role].has(permission);
 }
 
-export async function requireAuthenticatedUser({
-  database,
-  request,
-  headers,
-  secretKey,
-}: {
-  readonly database: BoozeDatabase;
+type Authentication = {
   readonly request: Request;
   readonly headers: Headers;
   readonly secretKey: string | undefined;
-}): Promise<AuthenticatedUser> {
+};
+
+export async function requireAuthenticatedUser({
+  database,
+  ...credentials
+}: Authentication & { readonly database: BoozeDatabase }): Promise<AuthenticatedUser> {
+  const clerkUserId = await verifiedClerkUserId(credentials);
+  return ensureAuthenticatedClerkUser({ database, clerkUserId });
+}
+
+// Read-only stocktaking must never provision an account as a side effect.
+export async function verifiedClerkUserId({
+  request,
+  headers,
+  secretKey,
+}: Authentication): Promise<string> {
   const requestUrl = new URL(request.url);
   const devUser = headers.get("x-dev-user");
   const devUserCookie = cookieValue(headers.get("cookie"), "booze_dev_user");
@@ -46,7 +55,7 @@ export async function requireAuthenticatedUser({
     developmentUser !== null &&
     developmentUser !== ""
   ) {
-    return ensureAuthenticatedClerkUser({ database, clerkUserId: `dev:${developmentUser}` });
+    return `dev:${developmentUser}`;
   }
 
   if (secretKey === undefined || secretKey === "") {
@@ -69,7 +78,7 @@ export async function requireAuthenticatedUser({
   } catch {
     throw new HTTPException(401, { message: "Authentication required" });
   }
-  return ensureAuthenticatedClerkUser({ database, clerkUserId });
+  return clerkUserId;
 }
 
 function tokenForRequest({

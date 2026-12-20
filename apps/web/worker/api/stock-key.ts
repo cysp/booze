@@ -1,5 +1,5 @@
 import { bottleLocations, bottles } from "@chikachow/booze-db";
-import { sql, type SQL } from "drizzle-orm";
+import { asc, sql, type SQL } from "drizzle-orm";
 import { additionFingerprint } from "../../shared/addition-operation.ts";
 
 // A stock key identifies the membership and versions of one filtered rack/size
@@ -17,4 +17,13 @@ export async function stockKey(
 export function ordinaryBottle(): SQL {
   return sql`(${bottles.reservedFor} is null and coalesce(${bottles.notes}, '') = ''
  and coalesce(${bottles.bottleNumber}, '') = '' and coalesce(${bottleLocations.positionHint}, '') = '')`;
+}
+
+export function stockOrder(): SQL[] {
+  return [
+    sql`${bottles.acquiredAt} is null`,
+    asc(bottles.acquiredAt),
+    asc(bottles.createdAt),
+    asc(bottles.id),
+  ];
 }

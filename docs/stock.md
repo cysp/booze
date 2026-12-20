@@ -28,6 +28,16 @@ A number, individual note, position hint or reservation protects a bottle from a
 | Remove             | Record given away, broken or discarded, sold or returned, or missing. These outcomes are separate from consumption. Permanent deletion is for erroneous records.                                            |
 | Report discrepancy | Record the observed count and optional note against a matching group. Reporting and closing a report leave stock untouched. Investigate and make any correction separately.                                 |
 
+## Check a rack
+
+Choose **Check rack** under By location, or open **Cellar tools → Check a rack** to start with an empty location or resume a paused count. The check covers all direct in-stock bottles there, including reservations, regardless of inventory filters or pagination. Count nested locations separately. Readers can count and review. Only editors and owners can correct stock.
+
+Count each wine and size. Leave unchecked groups blank and enter zero for an empty group. Identifying a specific bottle includes it in that total. A bottle seen here but listed elsewhere can explain an apparent surplus or reveal a shortage even when totals agree. Record unidentified bottles separately and remove those observations once accounted for.
+
+Counts stay in this browser tab, scoped to the signed-in person, site and location. Resume and review require a fresh authorised read. Review shows changes since the opening count, including arrivals, departures and updated bottles, even when the totals match. A changed or unavailable identified bottle needs particular attention. Clearing the count leaves confirmed changes intact.
+
+Counting leaves inventory unchanged. After review, confirm one identified move here or one missing bottle at a time. A shortage does not establish consumption. Check unidentified observations and reservations before removing stock. Pause and use Add bottle for genuinely new stock. Each correction checks the exact bottle revision and the whole reviewed rack again at commit. The usual Retry and Undo rules apply.
+
 ## Trust a change
 
 The browser sends the selected groups' membership and revision fingerprints or an exact ID and revision. The Worker repeats the authorised selection at commit. A change to membership, versions or permission stops the operation. It never substitutes another group or retries against a fresh selection automatically. Use the same operation ID and input to confirm an uncertain result. Retry and the latest Undo survive a reload in the same tab when session storage is available.

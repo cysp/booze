@@ -27,6 +27,7 @@ import { badgeVariant, WineInventory, type WineContext } from "./WineInventory.t
 
 type InventoryAreaProps = InventoryActions &
   Omit<WineContext, "queue"> & {
+    readonly onCheckRack?: ((id: string) => void) | undefined;
     readonly page: InventoryPage | WineInventoryPage | null;
     readonly controls: InventoryControls;
     readonly isLoading?: boolean;
@@ -37,6 +38,7 @@ type InventoryAreaProps = InventoryActions &
 
 export function InventoryArea({
   controls,
+  onCheckRack,
   page,
   getAuthHeaders,
   inventoryPath,
@@ -104,6 +106,7 @@ export function InventoryArea({
           />
         ) : (
           <StorageInventory
+            onCheckRack={inventoryStatus === "in_stock" ? onCheckRack : undefined}
             getAuthHeaders={getAuthHeaders}
             editableSiteIds={editableSiteIds}
             stock={rackStock(stock, controls)}
@@ -190,6 +193,7 @@ function EmptyInventory({
 }
 
 function StorageInventory({
+  onCheckRack,
   items,
   editableSiteIds,
   getAuthHeaders,
@@ -197,6 +201,7 @@ function StorageInventory({
   locations,
   onOpenBottle,
 }: Pick<WineContext, "stock" | "getAuthHeaders" | "editableSiteIds"> & {
+  readonly onCheckRack: InventoryAreaProps["onCheckRack"];
   readonly items: readonly InventorySummaryItem[];
   readonly locations: readonly LocationItem[];
   readonly onOpenBottle: (item: InventorySummaryItem) => void;
@@ -224,63 +229,75 @@ function StorageInventory({
             (item) => JSON.stringify(["location", item.storageLocationId]),
             (item) => storageLocationLabel(item, locations) ?? "No storage location",
             (item) => item.storageLocationId ?? item.siteId,
-          ).map((locationGroup) => (
-            <section className="nested-group" key={`${siteGroup.key}-${locationGroup.key}`}>
-              <div className="nested-heading">
-                <h4>{locationGroup.label}</h4>
-                <span>{wineGroupSummary(locationGroup.items)}</span>
-              </div>
-              {stock && editableSiteIds.has(siteGroup.key) ? (
-                <RackMove
-                  siteId={siteGroup.key}
-                  rackId={locationGroup.items[0]?.storageLocationId ?? null}
-                  label={`${siteGroup.label} / ${locationGroup.label}`}
-                  locations={locations}
-                  stock={stock}
-                  getAuthHeaders={getAuthHeaders}
-                />
-              ) : null}
-              <div className="inventory-list">
-                {locationGroup.items.map((item) => (
-                  <article
-                    className="bottle-card"
-                    key={item.id}
-                    data-inventory-bottle-ids={item.id}
-                    tabIndex={-1}
-                  >
-                    <div className="wine-heading">
-                      <h5>{bottleTitle(item)}</h5>
-                      <Badge
-                        label={
-                          item.status === "consumed" ? "Consumed" : drinkLabel(item.drinkStatus)
-                        }
-                        variant={
-                          item.status === "consumed" ? "neutral" : badgeVariant(item.drinkStatus)
-                        }
-                      />
-                    </div>
-                    <p className="bottle-row-meta">
-                      {[item.wineryName, item.positionHint, item.bottleNumber, bottleFacts(item)]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
-                    {physicalStockStatus(item) === "" ? null : (
-                      <p className="stock-status">{physicalStockStatus(item)}</p>
-                    )}
-                    <div className="card-actions">
-                      <Button
-                        label="View details"
-                        variant="secondary"
-                        onClick={() => {
-                          onOpenBottle(item);
-                        }}
-                      />
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </section>
-          ))}
+          ).map((locationGroup) => {
+            const rackId = locationGroup.items[0]?.storageLocationId ?? null;
+            return (
+              <section className="nested-group" key={`${siteGroup.key}-${locationGroup.key}`}>
+                <div className="nested-heading">
+                  <h4>{locationGroup.label}</h4>
+                  <span>{wineGroupSummary(locationGroup.items)}</span>
+                </div>
+                {onCheckRack && rackId !== null ? (
+                  <Button
+                    label="Check rack"
+                    variant="ghost"
+                    onClick={() => {
+                      onCheckRack(rackId);
+                    }}
+                  />
+                ) : null}
+                {stock && editableSiteIds.has(siteGroup.key) ? (
+                  <RackMove
+                    siteId={siteGroup.key}
+                    rackId={rackId}
+                    label={`${siteGroup.label} / ${locationGroup.label}`}
+                    locations={locations}
+                    stock={stock}
+                    getAuthHeaders={getAuthHeaders}
+                  />
+                ) : null}
+                <div className="inventory-list">
+                  {locationGroup.items.map((item) => (
+                    <article
+                      className="bottle-card"
+                      key={item.id}
+                      data-inventory-bottle-ids={item.id}
+                      tabIndex={-1}
+                    >
+                      <div className="wine-heading">
+                        <h5>{bottleTitle(item)}</h5>
+                        <Badge
+                          label={
+                            item.status === "consumed" ? "Consumed" : drinkLabel(item.drinkStatus)
+                          }
+                          variant={
+                            item.status === "consumed" ? "neutral" : badgeVariant(item.drinkStatus)
+                          }
+                        />
+                      </div>
+                      <p className="bottle-row-meta">
+                        {[item.wineryName, item.positionHint, item.bottleNumber, bottleFacts(item)]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                      {physicalStockStatus(item) === "" ? null : (
+                        <p className="stock-status">{physicalStockStatus(item)}</p>
+                      )}
+                      <div className="card-actions">
+                        <Button
+                          label="View details"
+                          variant="secondary"
+                          onClick={() => {
+                            onOpenBottle(item);
+                          }}
+                        />
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
         </section>
       ))}
     </div>

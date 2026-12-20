@@ -59,6 +59,9 @@ const operation = { operationId: z.uuid(), siteId: entityIdSchema };
 export const stockCommandSchema = z.union([
   z.strictObject({
     ...operation,
+    expectedRack: z
+      .strictObject({ rackId: entityIdSchema, stockKey: z.string().min(1) })
+      .optional(),
     filters: z.record(z.string(), z.string()),
     lines: z.array(stockLineSchema).min(1).readonly(),
     action: stockActionSchema,

@@ -1,6 +1,6 @@
 // oxlint-disable import/max-dependencies -- Stock selection and the atomic receipt use the same inventory and operation modules as the ID routes.
 import { bottleLocations, bottles, stockOperations } from "@chikachow/booze-db";
-import { and, asc, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, or, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { canonicalAdditionInput } from "../shared/addition-operation.ts";
@@ -17,7 +17,7 @@ import { receiptGuardFailed } from "./api/catalogue-preconditions.ts";
 import { authorisedBottleQuery } from "./api/catalogue-projections.ts";
 import { inventorySelection } from "./api/inventory.ts";
 import { inventoryQuerySchema } from "./api/read-query-inputs.ts";
-import { ordinaryBottle, stockKey } from "./api/stock-key.ts";
+import { ordinaryBottle, stockKey, stockOrder } from "./api/stock-key.ts";
 import {
   commitOperation,
   createOperationAudit,
@@ -199,12 +199,7 @@ function stockCandidates(context: OperationContext, siteId: string, where: SQL |
       ordinary: sql<number>`${ordinaryBottle()}`.as("ordinary"),
     },
     where: and(where, eq(bottles.siteId, siteId), eq(bottles.status, "in_stock")),
-  }).orderBy(
-    sql`${bottles.acquiredAt} is null`,
-    asc(bottles.acquiredAt),
-    asc(bottles.createdAt),
-    asc(bottles.id),
-  );
+  }).orderBy(...stockOrder());
 }
 
 export async function previewRack(
@@ -242,7 +237,28 @@ export async function previewRack(
 }
 
 function selectionQuery(context: OperationContext, command: ActionCommand) {
-  const { siteId, lines, action } = command;
+  const { siteId, lines, action, expectedRack } = command;
+  if (expectedRack) {
+    const line = lines[0];
+    if (
+      !line ||
+      lines.length !== 1 ||
+      !("id" in line) ||
+      Object.keys(command.filters).length > 0 ||
+      !(
+        (action.kind === "move" && action.storageLocationId === expectedRack.rackId) ||
+        (action.kind === "remove" && action.reason === "missing")
+      )
+    )
+      throw invalid("Check one bottle at a time against the reviewed rack.");
+    // The existing commit guard replays this union. Both the exact source
+    // and the complete destination must still match, even for an empty rack.
+    return stockCandidates(
+      context,
+      siteId,
+      or(eq(bottleLocations.storageLocationId, expectedRack.rackId), eq(bottles.id, line.id)),
+    );
+  }
   const rack = lines.find((line) => "rackId" in line);
   if (rack !== undefined) {
     const filters = inventoryQuerySchema
@@ -311,7 +327,17 @@ async function selectLines({ lines, action }: ActionCommand, rows: Candidate[]) 
 async function selectStock(context: OperationContext, command: ActionCommand): Promise<Selection> {
   const candidates = selectionQuery(context, command);
   const rows = (await candidates).map(({ resource }) => resource);
-  const selected = await selectLines(command, rows);
+  let eligible = rows;
+  if (command.expectedRack) {
+    const { rackId, stockKey: expectedKey } = command.expectedRack;
+    const rack = rows.filter((row) => row.storageLocationId === rackId);
+    if ((await stockKey(rack)) !== expectedKey) throw changed();
+    const line = command.lines[0];
+    eligible = rows.filter((row) => line !== undefined && "id" in line && row.id === line.id);
+    if ((eligible[0]?.storageLocationId === rackId) !== (command.action.kind === "remove"))
+      throw changed();
+  }
+  const selected = await selectLines(command, eligible);
   const before = selected.filter(
     (row) => command.action.kind !== "move" || applyAction(row, command.action) !== row,
   );
