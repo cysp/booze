@@ -10,8 +10,9 @@ import {
   type WineMatch,
 } from "../shared/wine-matches.ts";
 import { wineOptionLabel, wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
-import { wineDetailResponseSchema, type WineResource } from "../shared/wine-resources.ts";
-import { fetchCatalogueDetail, type AuthHeadersProvider } from "./useReadPage.ts";
+import { loadWine, type WineResource } from "./wine-detail.ts";
+import { LabelEvidence } from "./LabelEvidence.tsx";
+import type { AuthHeadersProvider } from "./useReadPage.ts";
 // oxlint-disable-next-line import/no-unassigned-import -- Vite loads styles for both acquisition forms.
 import "./WineMatches.css";
 
@@ -162,7 +163,7 @@ export function WineMatches({
                   </p>
                 );
               })}
-              <MatchDetails match={match} getAuthHeaders={getAuthHeaders} />
+              <WineComparison match={match} getAuthHeaders={getAuthHeaders} />
             </div>
             <Button
               label="Use this wine"
@@ -193,42 +194,43 @@ function fieldValue(wine: WineInput, field: (typeof wineMatchFields)[number]): s
   return wine[field]?.trim() ?? "";
 }
 
-function MatchDetails({
+export function WineComparison({
   match,
   getAuthHeaders,
 }: {
-  readonly match: WineMatch;
+  readonly match: WineOption;
   readonly getAuthHeaders: AuthHeadersProvider;
 }): ReactElement {
   const [open, setOpen] = useState(false);
-  const [detail, setDetail] = useState<WineResource | null>();
+  const { siteId, wineVintageId } = match;
+  const request = useMemo(
+    () => ({ siteId, wineVintageId, getAuthHeaders }),
+    [siteId, wineVintageId, getAuthHeaders],
+  );
+  const [result, setResult] = useState<{ request: typeof request; detail: WineResource | null }>();
+  const detail = result?.request === request ? result.detail : undefined;
   useEffect(() => {
     let active = true;
     async function read(): Promise<void> {
       try {
-        const response = await fetchCatalogueDetail(
-          "/api/wines",
-          match.wineVintageId,
-          await getAuthHeaders(),
-        );
-        if (!response.ok) throw new Error("Wine unavailable");
-        const { data } = wineDetailResponseSchema.parse(await response.json());
-        if (active)
-          setDetail(data.id === match.wineVintageId && data.siteId === match.siteId ? data : null);
+        const wine = await loadWine(request.siteId, request.wineVintageId, request.getAuthHeaders);
+        if (active) setResult({ request, detail: wine });
       } catch {
-        if (active) setDetail(null);
+        if (active) setResult({ request, detail: null });
       }
     }
     if (open) void read();
     return () => {
       active = false;
     };
-  }, [open, match, getAuthHeaders]);
+  }, [open, request]);
   return (
     <details
+      className="capture-disclosure"
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         setOpen(event.currentTarget.open);
-        setDetail(undefined);
+        setResult(undefined);
       }}
     >
       <summary>Compare stock and evidence</summary>
@@ -241,6 +243,31 @@ function MatchDetails({
           <p>
             {detail.inStockBottleCount} in stock · {detail.bottleCount} linked
           </p>
+          <p>
+            {[
+              detail.wineryName,
+              detail.brandName,
+              detail.designation,
+              detail.appellation,
+              detail.region,
+              detail.country,
+              detail.classification,
+              detail.wineColor,
+              detail.wineType,
+              detail.alcoholPercent === null ? null : String(detail.alcoholPercent) + "% ABV",
+              ...detail.grapeVarieties,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <LabelEvidence
+            siteId={detail.siteId}
+            wineVintageId={detail.id}
+            getAuthHeaders={getAuthHeaders}
+          />
+          {detail.description !== null && detail.description !== "" ? (
+            <p>{detail.description}</p>
+          ) : null}
           {detail.wineNotes !== null && detail.wineNotes !== "" ? (
             <p>Wine notes · {detail.wineNotes}</p>
           ) : null}

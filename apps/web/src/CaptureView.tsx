@@ -18,11 +18,12 @@ import {
 
 import { CellarIcon } from "./CellarIcon.tsx";
 import type { CaptureImportAction, CaptureReviewSaveAction } from "../shared/capture-import.ts";
-import { captureResourceSchema } from "../shared/capture-resources.ts";
+import { loadCapture, photoDate, UnavailableCaptureError } from "./capture-detail.ts";
+import { useCaptureImage } from "./useCaptureImage.ts";
 import type { CaptureLink } from "../shared/capture-link.ts";
 import { isProcessingCaptureStatus } from "../shared/capture-status.ts";
 import type { CaptureSummary, CaptureCounts } from "../shared/capture-read-resources.ts";
-import { canUseIdPath, fetchCatalogueDetail, type AuthHeadersProvider } from "./useReadPage.ts";
+import { canUseIdPath, type AuthHeadersProvider } from "./useReadPage.ts";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import { formatWineLabel } from "../shared/wine-identity.ts";
 import { validateBottleQuantity } from "../shared/quantity.ts";
@@ -355,22 +356,6 @@ function CaptureForm({
       )}
     </form>
   );
-}
-
-class UnavailableCaptureError extends Error {}
-
-async function loadCapture(
-  id: string,
-  getAuthHeaders: AuthHeadersProvider,
-): Promise<CaptureResource> {
-  const response = await fetchCatalogueDetail("/api/bottle-captures", id, await getAuthHeaders());
-  if (response.status === 404 || response.status === 403)
-    throw new UnavailableCaptureError("This capture is unavailable.");
-  if (!response.ok) throw new Error("Capture details could not be refreshed.");
-  const payload: unknown = await response.json();
-  const capture = captureResourceSchema.parse(candidateProperty(payload, "data"));
-  if (capture.id !== id) throw new Error("The requested capture could not be loaded.");
-  return capture;
 }
 
 type CaptureDetailLoad =
@@ -1140,36 +1125,13 @@ function CapturePhotoById({
   readonly image: CaptureImageResource;
   readonly getAuthHeaders: AuthHeadersProvider;
 }): ReactElement {
-  const [preview, setPreview] = useState("");
-  useEffect(() => {
-    let current = true;
-    let objectUrl: string | undefined;
-    void (async () => {
-      try {
-        const response = await fetch("/api/bottle-capture-image", {
-          method: "POST",
-          headers: await getAuthHeaders(),
-          body: new URLSearchParams({ captureId, imageAssetId: image.imageAssetId }),
-        });
-        if (!response.ok) return;
-        const blob = await response.blob();
-        if (current) {
-          objectUrl = URL.createObjectURL(blob);
-          setPreview(objectUrl);
-        }
-      } catch {
-        /* The original photo remains accessible if its preview fails. */
-      }
-    })();
-    return () => {
-      current = false;
-      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl);
-    };
-  }, [captureId, image.imageAssetId, getAuthHeaders]);
+  const preview = useCaptureImage(captureId, image.imageAssetId, getAuthHeaders, "default");
   const filename = image.originalFilename ?? "Bottle photo";
   return (
     <div className="capture-photo">
-      {preview === "" ? null : <Thumbnail alt={filename} label={filename} src={preview} />}
+      {typeof preview === "string" ? (
+        <Thumbnail alt={filename} label={filename} src={preview} />
+      ) : null}
       <form action="/api/bottle-capture-image" method="post" target="_blank" rel="noopener">
         <input type="hidden" name="captureId" value={captureId} />
         <input type="hidden" name="imageAssetId" value={image.imageAssetId} />
@@ -1180,13 +1142,6 @@ function CapturePhotoById({
       </form>
     </div>
   );
-}
-
-const photoTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function photoDate(capture: CaptureSummary | CaptureResource): string {
-  const date = new Date(capture.createdAt);
-  return Number.isNaN(date.getTime()) ? `Photos · ${capture.id.slice(-8)}` : photoTime.format(date);
 }
 
 function captureTitle(capture: CaptureResource): string {

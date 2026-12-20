@@ -31,7 +31,16 @@ import { AllocationFields } from "./AllocationFields.tsx";
 import { useReviewDraft } from "./CaptureDrafts.tsx";
 import { hasWineIdentity } from "../shared/wine-identity.ts";
 import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
-import { WineMatches } from "./WineMatches.tsx";
+import {
+  displayField,
+  facts,
+  fieldLabel,
+  hasField,
+  objectField,
+  stringValues,
+  validationIssues,
+} from "./capture-facts.ts";
+import { WineMatches, WineComparison } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 import { GrapeVarietiesInput } from "./GrapeVarietiesInput.tsx";
@@ -586,52 +595,6 @@ function draftCandidate(draft: ReviewDraft): CaptureReviewCandidate {
     bottle: draftFields(draft.bottle, false),
   };
 }
-function facts(
-  value: unknown,
-  fields: readonly (readonly [string, string])[],
-): readonly { readonly label: string; readonly value: string }[] {
-  return fields.flatMap(([key, label]) => {
-    const display = displayField(objectField(value, key));
-    return display.trim() === "" ? [] : [{ label, value: display }];
-  });
-}
-function displayField(value: unknown): string {
-  return typeof value === "number"
-    ? String(value)
-    : typeof value === "string"
-      ? value
-      : stringValues(value).join(", ");
-}
-function stringValues(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? value.filter((part): part is string => typeof part === "string")
-    : [];
-}
-function objectField(value: unknown, field: string): unknown {
-  return typeof value === "object" && value !== null
-    ? Object.getOwnPropertyDescriptor(value, field)?.value
-    : undefined;
-}
-function hasField(value: unknown, field: string): boolean {
-  return typeof value === "object" && value !== null && Object.hasOwn(value, field);
-}
-function validationIssues(
-  candidate: unknown,
-): readonly { readonly path: string; readonly rawValue: string; readonly message: string }[] {
-  const issues = objectField(candidate, "validationIssues");
-  return Array.isArray(issues)
-    ? issues.flatMap((issue) => {
-        const path = objectField(issue, "path");
-        const rawValue = objectField(issue, "rawValue");
-        const message = objectField(issue, "message");
-        return typeof path === "string" &&
-          typeof rawValue === "string" &&
-          typeof message === "string"
-          ? [{ path, rawValue, message }]
-          : [];
-      })
-    : [];
-}
 function historicalWineCandidates(
   value: unknown,
 ): readonly { readonly id: string; readonly label: string }[] {
@@ -643,12 +606,6 @@ function historicalWineCandidates(
         return typeof id === "string" && typeof label === "string" ? [{ id, label }] : [];
       })
     : [];
-}
-
-function fieldLabel(path: readonly PropertyKey[]): string {
-  if (path[1] === "grapeVarieties") return "Grape varieties";
-  const fields = path[0] === "bottle" ? bottleFields : [...wineFields, ...extraWineNames];
-  return fields.find(([key]) => key === path[1])?.[1] ?? "Wine details";
 }
 
 function CaptureWineChoice({
@@ -726,6 +683,7 @@ function CaptureWineChoice({
                 <strong>{wineOptionLabel(selected)}</strong> · Record ID{" "}
                 <bdi>{selected.wineVintageId}</bdi>
               </p>
+              <WineComparison match={selected} getAuthHeaders={getAuthHeaders} />
               <Button
                 label="Change wine"
                 variant="ghost"

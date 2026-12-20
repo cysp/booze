@@ -6,6 +6,7 @@ export type RefreshResult = "refreshed" | "superseded";
 type ReadPage = {
   readonly data: readonly {
     readonly id?: string;
+    readonly captureId?: string;
     readonly wineVintageId?: string;
     readonly bottleCount?: number;
   }[];
@@ -27,6 +28,7 @@ type PageResult<Page> =
 export type ReadPageController<Page> = {
   readonly page: Page | null;
   readonly error: string | null;
+  readonly pageChanged: boolean;
   readonly isLoading: boolean;
   readonly isRefreshing: boolean;
   readonly refresh: () => Promise<RefreshResult>;
@@ -36,17 +38,20 @@ export type ReadPageController<Page> = {
 // The Worker limits the whole request URL to 16 KiB. Legacy stored IDs can
 // exceed that once encoded in a continuation token or a list of capture IDs.
 const maximumUrlLength = 16 * 1024;
+const labelEvidencePath = "/api/label-evidence";
 
 export async function fetchCatalogueQuery(
   url: URL,
   headers: Record<string, string>,
 ): Promise<Response> {
-  if (url.href.length < maximumUrlLength) return fetch(url.pathname + url.search, { headers });
+  const postOnly = url.pathname === labelEvidencePath;
+  if (!postOnly && url.href.length < maximumUrlLength)
+    return fetch(url.pathname + url.search, { headers });
   const body =
     url.pathname === "/api/bottle-capture-statuses"
       ? { captureIds: url.searchParams.getAll("captureId") }
       : Object.fromEntries(url.searchParams);
-  return fetch(url.pathname + "/query", {
+  return fetch(postOnly ? url.pathname : url.pathname + "/query", {
     method: "POST",
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -123,9 +128,17 @@ export function useReadPage<Page extends ReadPage>({
         setPending(false);
         return owner;
       }
+      let denied = false;
       try {
         const response = await fetchCatalogueQuery(parameters, await getAuthHeaders());
-        if (!response.ok) throw new Error("Read failed");
+        if (!response.ok) {
+          // An open evidence page owns private image URLs. Unmount it when
+          // access is denied, but keep an inspected photo on transient failures.
+          denied =
+            parameters.pathname === labelEvidencePath &&
+            (response.status === 401 || response.status === 403);
+          throw new Error("Read failed");
+        }
         const parser = typeof schema === "function" ? await schema() : schema;
         const next = parser.parse(await response.json());
         const owner = finishRequest();
@@ -145,7 +158,7 @@ export function useReadPage<Page extends ReadPage>({
         setSettled((last) => ({
           status: "failed",
           query: { path, getAuthHeaders },
-          cached: last?.cached ?? null,
+          cached: denied ? null : (last?.cached ?? null),
         }));
         throw cause;
       }
@@ -180,6 +193,7 @@ export function useReadPage<Page extends ReadPage>({
         : failure === "failed"
           ? "Latest data could not be refreshed. Try again."
           : null,
+    pageChanged: failure === "changed",
     isLoading: active && page === null && pending,
     isRefreshing: pending,
     refresh,
@@ -202,11 +216,12 @@ function incompatiblePages(previous: ReadPage, next: ReadPage, loaded: ReadPage)
   );
 }
 
-function mergeRows<Row extends { readonly id?: string; readonly wineVintageId?: string }>(
+function mergeRows<Row extends ReadPage["data"][number]>(
   previous: readonly Row[],
   next: readonly Row[],
 ): Row[] {
-  const rows = new Map(previous.map((row) => [row.id ?? row.wineVintageId, row]));
-  for (const row of next) rows.set(row.id ?? row.wineVintageId, row);
+  const rowId = (row: Row) => row.id ?? row.captureId ?? row.wineVintageId;
+  const rows = new Map(previous.map((row) => [rowId(row), row]));
+  for (const row of next) rows.set(rowId(row), row);
   return [...rows.values()];
 }

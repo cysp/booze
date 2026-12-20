@@ -3,10 +3,11 @@ import { Button } from "@astryxdesign/core/Button";
 import { Selector } from "@astryxdesign/core/Selector";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useEffect, useState, type ReactElement } from "react";
-import { wineDetailResponseSchema, wineOptionsPageSchema } from "../shared/wine-resources.ts";
+import { wineOptionsPageSchema } from "../shared/wine-resources.ts";
 import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
+import { loadWine } from "./wine-detail.ts";
 import { useDebouncedQuery } from "./useDebouncedQuery.ts";
-import { fetchCatalogueDetail, useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
+import { useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
 
 export function WineRecordPicker({
   siteId,
@@ -52,18 +53,10 @@ export function WineRecordPicker({
     ) {
       void (async () => {
         try {
-          const response = await fetchCatalogueDetail(
-            "/api/wines",
-            selected,
-            await getAuthHeaders(),
-          );
-          if (!response.ok) throw new Error("Wine unavailable");
-          const { data } = wineDetailResponseSchema.parse(await response.json());
+          const data = await loadWine(siteId, selected, getAuthHeaders);
           if (current) {
-            if (data.siteId === siteId && data.id === selected) {
-              setChosen({ ...data, wineVintageId: data.id });
-              setSelectedError(false);
-            } else setSelectedError(true);
+            setChosen({ ...data, wineVintageId: data.id });
+            setSelectedError(false);
           }
         } catch {
           if (current) setSelectedError(true);
@@ -95,7 +88,9 @@ export function WineRecordPicker({
           ...options.map((wine) => ({
             value: wine.wineVintageId,
             label: wineOptionLabel(wine),
-            description: wine.wineVintageId,
+            description: [wine.appellation, wine.region, ...wine.grapeVarieties, wine.wineVintageId]
+              .filter(Boolean)
+              .join(" · "),
           })),
         ]}
         onChange={(id: string) => {

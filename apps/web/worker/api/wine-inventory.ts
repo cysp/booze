@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- Wine pages compose authorised inventory, paging, stock and label projections.
 import {
   bottleLocations,
   bottles,
@@ -21,6 +22,7 @@ import {
   readGrapeVarieties,
   wineSummaryColumns,
 } from "./catalogue-projections.ts";
+import { labelPreviews } from "./label-evidence.ts";
 import { ordinaryBottle, stockKey } from "./stock-key.ts";
 import { drinkUrgency, inventoryFacets, inventorySelection } from "./inventory.ts";
 import type { WineInventoryQuery } from "./read-query-inputs.ts";
@@ -154,6 +156,8 @@ export async function queryWineInventory({
     userId,
     columns: {
       keys: keys.as("sort_keys"),
+      captureId: sql<string | null>`preview.captureId`.as("preview_capture_id"),
+      imageAssetId: sql<string | null>`preview.imageAssetId`.as("preview_image_id"),
       wineVintageId: wineVintages.id,
       ...wineSummaryColumns,
       designation: wineVintages.designation,
@@ -182,6 +186,10 @@ export async function queryWineInventory({
       stock,
       and(eq(group.siteId, wineVintages.siteId), eq(group.wineVintageId, wineVintages.id)),
     )
+    .leftJoin(
+      sql`${labelPreviews(userId)} as preview`,
+      sql`preview.siteId = ${wineVintages.siteId} and preview.wineVintageId = ${wineVintages.id}`,
+    )
     .groupBy(wineVintages.siteId, wineVintages.id)
     .orderBy(...order)
     .limit(pageLimit(input));
@@ -199,12 +207,14 @@ export async function queryWineInventory({
   });
   return {
     data: await Promise.all(
-      page.items.map(async ({ keys: _keys, ...row }) => ({
+      page.items.map(async ({ keys: _keys, captureId, imageAssetId, ...row }) => ({
         ...row,
         grapeVarieties: readGrapeVarieties(row.grapeVarieties),
         drinkStatus: calculateDrinkStatus({ ...row, now }),
         status: input.status,
         stock: await readStock(row.stock),
+        labelPreview:
+          captureId === null || imageAssetId === null ? undefined : { captureId, imageAssetId },
       })),
     ),
     totalCount: counts[0]?.totalCount ?? 0,

@@ -32,7 +32,7 @@ import { AllocationFields } from "./AllocationFields.tsx";
 import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
 import { missingBottleLocation } from "./bottle-location.ts";
 import { BlendImpact, BottleChanges } from "./BottleChanges.tsx";
-import { WineMatches } from "./WineMatches.tsx";
+import { WineMatches, WineComparison } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import {
   awardInputsForItem,
@@ -328,6 +328,7 @@ function WineChoice({
             reviews or awards.
           </p>
         )}
+        <WineComparison match={wine} getAuthHeaders={getAuthHeaders} />
         <Button
           label="Change wine"
           onClick={() => {
