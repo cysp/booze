@@ -85,6 +85,8 @@ function renderInventory(
       locations={locationsFixture}
       onCreateSite={onCreateSite}
       onAddBottle={noop}
+      onOpenPhotos={noop}
+      photoCounts={{ actionable: 0, processing: 0 }}
       onOpenBottle={onOpenBottle}
       {...overrides}
     />,

@@ -92,10 +92,8 @@ export function InventoryFilters({
     },
     { value: varietalFilter, label: varietalFilter, clear: setVarietalFilter },
     {
-      value: drinkStatusFilter,
-      label: queue
-        ? "Drink queue"
-        : filterLabel(drinkStatusOptions, drinkStatusFilter, "Drink status"),
+      value: queue ? "" : drinkStatusFilter,
+      label: filterLabel(drinkStatusOptions, drinkStatusFilter, "Drink status"),
       clear: setDrinkStatusFilter,
     },
   ].filter((entry) => entry.value !== "");
@@ -112,25 +110,38 @@ export function InventoryFilters({
         value={filter}
         onChange={setFilter}
       />
-      <button
-        className="filter-toggle"
-        type="button"
-        aria-controls="inventory-options"
-        aria-expanded={filtersOpen}
-        onClick={() => {
-          setFiltersOpen(!filtersOpen);
-        }}
-      >
-        <strong className="filter-label">
-          <CellarIcon name="filters" />
-          {filtersOpen ? "Hide filters" : "Filters"}
-        </strong>
-        <span className="filter-summary">
-          {inventoryStatus === "consumed" ? "Consumed" : "In stock"} ·{" "}
-          {queue ? "Urgency" : grouping === "storage" ? "Storage" : "Wines"}
+      <div className="inventory-modes">
+        {queue ? null : (
+          <SegmentedControl
+            layout="fill"
+            label="Inventory grouping"
+            value={grouping}
+            onChange={(value: string) => {
+              if (value === "winery" || value === "storage") {
+                setGrouping(value);
+              }
+            }}
+          >
+            <SegmentedControlItem label="Wines" value="winery" />
+            <SegmentedControlItem label="By location" value="storage" />
+          </SegmentedControl>
+        )}
+        <button
+          className="filter-toggle"
+          type="button"
+          aria-controls="inventory-options"
+          aria-expanded={filtersOpen}
+          onClick={() => {
+            setFiltersOpen(!filtersOpen);
+          }}
+        >
+          <strong className="filter-label">
+            <CellarIcon name="filters" />
+            Filters
+          </strong>
           <CellarIcon name="chevron" />
-        </span>
-      </button>
+        </button>
+      </div>
       <div
         id="inventory-options"
         className={filtersOpen ? "inventory-options open" : "inventory-options"}
@@ -149,21 +160,6 @@ export function InventoryFilters({
             <SegmentedControlItem label="In stock" value="in_stock" />
             <SegmentedControlItem label="Consumed" value="consumed" />
           </SegmentedControl>
-          {queue ? null : (
-            <SegmentedControl
-              layout="fill"
-              label="Inventory grouping"
-              value={grouping}
-              onChange={(value: string) => {
-                if (value === "winery" || value === "storage") {
-                  setGrouping(value);
-                }
-              }}
-            >
-              <SegmentedControlItem label="Wines" value="winery" />
-              <SegmentedControlItem label="Storage" value="storage" />
-            </SegmentedControl>
-          )}
         </div>
 
         <div className="filter-row" aria-label="Inventory filters">
@@ -215,7 +211,16 @@ export function InventoryFilters({
           ) : null}
         </div>
         {queue ? (
-          <span className="queue-order">Past window first, then drink soon and ready now.</span>
+          <div className="queue-order">
+            Past window first, then drink soon and ready now.
+            <Button
+              label="Review missing windows"
+              variant="ghost"
+              onClick={() => {
+                setDrinkStatusFilter("unknown");
+              }}
+            />
+          </div>
         ) : null}
       </div>
       {activeFilters.length === 0 ? null : (
@@ -233,15 +238,6 @@ export function InventoryFilters({
               {label} ×
             </button>
           ))}
-          {queue ? (
-            <Button
-              label="Review missing windows"
-              variant="ghost"
-              onClick={() => {
-                setDrinkStatusFilter("unknown");
-              }}
-            />
-          ) : null}
         </div>
       )}
     </>

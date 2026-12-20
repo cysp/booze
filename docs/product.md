@@ -6,6 +6,8 @@ Booze is a private, browser-based wine cellar catalogue for non-technical users.
 
 The product runs as a Cloudflare Worker with a React/Vite frontend, Hono API routes, Cloudflare D1 storage, and Clerk authentication. Local development may use a development auth header when Clerk keys are not configured.
 
+See the [action inventory and design hierarchy](actions.md) when changing navigation, action priority or disclosure.
+
 ## Current MVP
 
 The current usable product supports:
@@ -121,7 +123,7 @@ Manual entry, photo review and reassignment suggest up to five same-site records
 
 New browser selections include the displayed wine identity at commit. Manual additions and photo imports send `expectedWine`, and reassignment includes `expected.targetWine`. A changed destination requires a new choice. A rejected manual selection returns 422 so the user can edit the draft. Capture and reassignment conflicts return 409. Committed receipts take precedence on replay. Older manual drafts retain their original ID-only selection contract across retries.
 
-From bottle details, “Add more of this wine” starts a confirmed addition using the same wine vintage, size, site and location. The new bottles start with no position note, identifiers or bottle notes. Opening Add bottle after a reload offers to resume or discard unfinished manual entry for a writable site in the same signed-in tab.
+From bottle details, “Add more” starts a confirmed addition using the same wine vintage, size, site and location. The new bottles start with no position note, identifiers or bottle notes. Choosing Find or enter a wine under Add bottle after a reload offers to resume or discard unfinished manual entry for a writable site in the same signed-in tab.
 
 Adding bottles or submitting photos requires an operation ID and an explicit site ID. Repeating the same operation returns its original result; changing its content under the same ID conflicts. The receipt and catalogue writes commit together. A lost acknowledgement must not create additional stock, and deleting the result must not make replay recreate it.
 
@@ -133,7 +135,7 @@ Resource representations keep stored IDs, numeric values, and array elements int
 
 Inventory, wine choices, and captures use server pages with a default limit of 50 and a maximum of 100. Bottle, wine-choice and capture cursors use immutable creation time and stored ID. HTTP cursors remain tied to the caller and filters and are opaque to clients. Inventory pages return summaries, full matching counts, and facets; bottle and wine details load by authorized ID. Wine choices include records with no bottles. Sites and storage locations remain shared lightweight directories.
 
-The browser requests the active area's pages and loads more only on demand. On phones, the stock state and grouping remain visible when the filter controls are closed. Active filters can be removed individually. Storage groups count the physical bottles shown so far.
+The browser requests the active area's pages and loads more only on demand. On phones, the inventory heading shows the current stock view. Wines and By location stay visible when filters are closed. The drink queue has its own urgency order. Active filters can be removed individually. Storage groups count the physical bottles shown so far.
 
 `GET /api/wine-inventory` pages distinct wine vintages with matching stock by producer, title and stored identity, or by urgency in the drink queue. Each page reports matching wine and bottle totals. Each wine reports its complete matching count and up to eight location and size combinations, largest counts first. Additional bottles remain available in the separately paged chooser via `GET /api/bottles` with the same filters and `wineVintageId`. A single match opens directly. Add more uses the selected wine, size and location, with explicit choice for mixed stock. Position notes and individual bottle identifiers stay with the originals.
 

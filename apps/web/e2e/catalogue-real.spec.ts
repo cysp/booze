@@ -18,6 +18,7 @@ const operationSchema = z.object({ operationId: z.string() });
 async function fillAddition(page: Page, siteName: string, quantity: number): Promise<void> {
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
+  await page.getByRole("menuitem", { name: /Find or enter/u }).click();
   const dialog = page.getByRole("dialog", { exact: true, name: "Add bottle" });
   await dialog.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { exact: true, name: `${siteName} / First rack` }).click();
@@ -148,10 +149,10 @@ test("persists physical bottle additions, moves, consumed history and restore th
   await moved.click();
   await expect(detail.getByText(targetId, { exact: true })).toBeVisible();
   await detail.getByRole("button", { exact: true, name: "Mark consumed" }).click();
-  await page
-    .getByRole("dialog", { exact: true, name: "Mark consumed" })
-    .getByRole("button", { exact: true, name: "Mark consumed" })
-    .click();
+  const consume = page.getByRole("dialog", { exact: true, name: "Mark consumed" });
+  await expect(consume).toContainText(targetId);
+  await expect(consume).toContainText("Second shelf / Target slot");
+  await consume.getByRole("button", { exact: true, name: "Mark consumed" }).click();
   await expect(detail.getByText("Consumed", { exact: true })).toBeVisible();
   await detail.getByRole("button", { exact: true, name: "Close" }).click();
   expect(bottleRows(siteId).filter((row) => row["status"] === "consumed")).toEqual([
@@ -177,13 +178,14 @@ test("persists physical bottle additions, moves, consumed history and restore th
   await expect(detail.getByText("Target slot", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("phone-bottle-details.png") });
   await detail.getByRole("button", { exact: true, name: "Restore to inventory" }).click();
-  await page
-    .getByRole("dialog", { exact: true, name: "Restore to inventory" })
-    .getByRole("button", { exact: true, name: "Restore to inventory" })
-    .click();
+  const restore = page.getByRole("dialog", { exact: true, name: "Restore to inventory" });
+  await expect(restore).toContainText(targetId);
+  await expect(restore).toContainText("Second shelf / Target slot");
+  await restore.getByRole("button", { exact: true, name: "Restore to inventory" }).click();
   await expect(detail.getByText("In stock", { exact: true })).toBeVisible();
   await detail.getByRole("button", { exact: true, name: "Close" }).click();
   await expect(page.locator(".bottle-card")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Consumed bottles", exact: true })).toBeFocused();
   await page.getByRole("radio", { exact: true, name: "In stock" }).click();
   await expect(page.getByText("3 bottles", { exact: true }).last()).toBeVisible();
   expect(bottleRows(siteId)).toEqual(
@@ -259,7 +261,8 @@ test("reviews a photo capture before committing the corrected bottles through th
   const { firstLocationId, siteId, siteName } = localCatalogue;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.getByRole("button", { exact: true, name: "Capture" }).click();
+  await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
+  await page.getByRole("menuitem", { name: /Photograph labels/u }).click();
   await page.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { exact: true, name: `${siteName} / First rack` }).click();
   await page.locator("input[name='quantity']").fill("2");
@@ -382,7 +385,7 @@ test("reviews a photo capture before committing the corrected bottles through th
   }
   await openAddedBottle(1);
   await page.getByRole("link", { name: "All captures" }).click();
-  await page.getByRole("button", { name: "Show all 1" }).click();
+  await expect(page.getByRole("heading", { name: "All captures" })).toBeFocused();
   await page.getByRole("button", { name: "View capture details" }).click();
   await openAddedBottle(0);
 });
@@ -465,6 +468,7 @@ test("resumes a lost manual addition then repeats the wine in three taps, preser
   expect(first).toHaveLength(1);
   await page.reload();
   await page.getByRole("button", { exact: true, name: "Add bottle" }).click();
+  await page.getByRole("menuitem", { name: /Find or enter/u }).click();
   await page.getByRole("button", { exact: true, name: "Resume draft" }).click();
   await save.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -547,6 +551,7 @@ test("compares identical labels by record and protects a shared correction from 
     .getByRole("button", { name: /^View details for bottle /u })
     .click();
   await expect(page.getByText("Stored tasting note", { exact: true })).toBeVisible();
+  await page.getByText("Manage bottle", { exact: true }).click();
   await page.getByRole("button", { name: "Correct shared wine", exact: true }).click();
   const designation = page.getByRole("textbox", { name: "Designation (optional)" });
   await designation.fill("My new name");

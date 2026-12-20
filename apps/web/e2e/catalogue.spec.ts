@@ -380,8 +380,18 @@ test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await mockCatalogue(page);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Browse bottles" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Inventory" })).toBeVisible();
 });
+
+async function openPhotos(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Add bottle", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Photograph labels/u }).click();
+}
+
+async function openStorage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Cellar tools" }).click();
+  await page.getByRole("menuitem", { name: "Sites and locations" }).click();
+}
 
 test("shows viewers which rack contains a bottle on a same-named shelf", async ({ page }) => {
   const rack = locations[0];
@@ -421,7 +431,7 @@ test("reads bounded page resources and opens capture/bottle detail only on deman
   const captureList = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/bottle-captures",
   );
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   const summaryResponse = await captureList;
   const body = await summaryResponse.json();
   expect(body.data).toHaveLength(1);
@@ -475,7 +485,7 @@ test("toggles capture evidence and full errors with the keyboard", async ({ page
     });
   });
   await page.reload();
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await page.getByRole("button", { name: "Review capture" }).click();
 
   const review = page.locator("summary", { hasText: "Review wine and bottle details" });
@@ -517,7 +527,7 @@ test("persists navigation and filters while remaining accessible at reduced moti
 
   const desktopFilters = page.locator(".filter-row").getByRole("combobox");
   await expect(desktopFilters).toHaveCount(4);
-  const segments = page.locator(".inventory-controls").getByRole("radio");
+  const segments = page.locator(".inventory-filters").getByRole("radio");
   await expect(segments).toHaveCount(4);
   expect(
     await segments.evaluateAll((buttons) =>
@@ -529,28 +539,31 @@ test("persists navigation and filters while remaining accessible at reduced moti
     ),
   ).toBe(true);
   const firstWine = page.getByRole("article").first();
-  await expect(firstWine).toBeInViewport({ ratio: 1 });
+  await expect(firstWine.getByRole("button", { name: "View details" })).toBeInViewport({
+    ratio: 1,
+  });
   const wineBox = await firstWine.boundingBox();
+  if (wineBox === null) throw new Error("Missing first wine");
+  expect(wineBox.y).toBeGreaterThanOrEqual(0);
+  expect(wineBox.y + wineBox.height).toBeLessThanOrEqual(page.viewportSize()?.height ?? 0);
   const filters = await Promise.all(
     (await desktopFilters.all()).map(async (field) => field.boundingBox()),
   );
   expect(new Set(filters.map((box) => box?.x)).size).toBe(1);
-  expect(
-    filters.every((box) => box !== null && wineBox !== null && box.x + box.width < wineBox.x),
-  ).toBe(true);
-  await page.getByRole("radio", { name: "Storage" }).click();
+  expect(filters.every((box) => box !== null && box.x + box.width < wineBox.x)).toBe(true);
+  await page.getByRole("radio", { name: "By location" }).click();
   await expect(page).toHaveURL(/grouping=storage/u);
 
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await expect(page.getByRole("heading", { name: "Photograph bottles" })).toBeVisible();
   await expect(page).toHaveURL(/area=captures/u);
   await expect(page.getByRole("textbox", { name: "Position note" })).toBeVisible();
   await expectNoAxeViolations(page);
 
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   await expect(page.getByRole("heading", { name: "Sites and locations" })).toBeVisible();
   await expectNoAxeViolations(page);
-  const useForBottle = page.getByRole("button", { name: "Use for bottle" }).first();
+  const useForBottle = page.getByRole("button", { name: "Add bottle here" }).first();
   await useForBottle.focus();
   await useForBottle.press("Enter");
   await expect(page.getByRole("dialog", { name: "Add bottle" })).toBeVisible();
@@ -562,6 +575,7 @@ test("persists navigation and filters while remaining accessible at reduced moti
   const addBottle = page.getByRole("button", { name: "Add bottle" });
   await addBottle.focus();
   await addBottle.press("Enter");
+  await page.getByRole("menuitem", { name: /Find or enter/u }).press("Enter");
   await expect(page.getByRole("dialog", { name: "Add bottle" })).toBeVisible();
   expect(
     await page.evaluate(() =>
@@ -593,6 +607,7 @@ test("persists navigation and filters while remaining accessible at reduced moti
 
 test("keeps failed editor values and rejects malformed award numbers", async ({ page }) => {
   await page.locator(".bottle-card").first().getByRole("button", { name: "View details" }).click();
+  await page.getByText("Manage bottle", { exact: true }).click();
   await page
     .getByRole("dialog", { name: "Bottle details" })
     .getByRole("button", { name: "Correct shared wine" })
@@ -632,8 +647,9 @@ test("keeps failed editor values and rejects malformed award numbers", async ({ 
 test("keeps named resource rename state on failure and completes successful renames", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   let locationsRegion = page.getByRole("region", { exact: true, name: "Locations" });
+  await locationsRegion.getByText("Manage location", { exact: true }).first().click();
   await locationsRegion.getByRole("button", { name: "Edit" }).first().click();
   const failedLocationName = locationsRegion.getByRole("textbox", {
     name: "Location display name",
@@ -646,9 +662,10 @@ test("keeps named resource rename state on failure and completes successful rena
   await page.unroute("**/api/**");
   await mockCatalogue(page, { successfulRenames: true });
   await page.reload();
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
 
   locationsRegion = page.getByRole("region", { exact: true, name: "Locations" });
+  await locationsRegion.getByText("Manage location", { exact: true }).first().click();
   await locationsRegion.getByRole("button", { name: "Edit" }).first().click();
   const locationName = locationsRegion.getByRole("textbox", {
     name: "Location display name",
@@ -661,6 +678,7 @@ test("keeps named resource rename state on failure and completes successful rena
   await expect(page.getByText("Location updated.", { exact: true })).toBeVisible();
 
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
+  await sitesRegion.getByText("Manage site", { exact: true }).first().click();
   await sitesRegion.getByRole("button", { name: "Edit" }).click();
   const siteName = sitesRegion.getByRole("textbox", { name: "Site display name" });
   await siteName.fill("Home collection");
@@ -673,6 +691,7 @@ test("keeps every destructive failure inside its active nested dialog", async ({
   const bottleCard = page.locator(".bottle-card").first();
   await bottleCard.getByRole("button", { name: "View details" }).click();
   const bottleDialog = page.getByRole("dialog", { name: "Bottle details" });
+  await bottleDialog.getByText("Manage bottle", { exact: true }).click();
   await failDestructiveAction(
     page,
     bottleDialog.getByRole("button", { name: "Delete bottle" }),
@@ -682,7 +701,8 @@ test("keeps every destructive failure inside its active nested dialog", async ({
   );
   await bottleDialog.getByRole("button", { name: "Close" }).click();
 
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
+  await page.getByText("Manage capture", { exact: true }).click();
   await failDestructiveAction(
     page,
     page.getByRole("button", { name: "Delete capture" }),
@@ -691,8 +711,9 @@ test("keeps every destructive failure inside its active nested dialog", async ({
     "Delete failed",
   );
 
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   const locationsRegion = page.getByRole("region", { exact: true, name: "Locations" });
+  await locationsRegion.getByText("Manage location", { exact: true }).first().click();
   await failDestructiveAction(
     page,
     locationsRegion.getByRole("button", { name: "Delete" }).first(),
@@ -701,6 +722,7 @@ test("keeps every destructive failure inside its active nested dialog", async ({
     "Location was not deleted",
   );
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
+  await sitesRegion.getByText("Manage site", { exact: true }).first().click();
   await failDestructiveAction(
     page,
     sitesRegion.getByRole("button", { name: "Delete" }),
@@ -719,21 +741,24 @@ test("keeps successful destructive lifecycles mounted through reload and restore
 
   await page.locator(".bottle-card").first().getByRole("button", { name: "View details" }).click();
   const bottleDialog = page.getByRole("dialog", { name: "Bottle details" });
+  await bottleDialog.getByText("Manage bottle", { exact: true }).click();
   await bottleDialog.getByRole("button", { name: "Delete bottle" }).click();
   const bottleDeleteDialog = page.getByRole("alertdialog", { name: "Delete this bottle?" });
   await bottleDeleteDialog.getByRole("button", { name: "Delete bottle" }).click();
   await expect(bottleDialog).not.toBeVisible();
   await expect(page.getByRole("button", { name: "Add bottle" })).toBeFocused();
 
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
+  await page.getByText("Manage capture", { exact: true }).click();
   await page.getByRole("button", { name: "Delete capture" }).click();
   const captureDialog = page.getByRole("alertdialog", { name: "Delete this capture?" });
   await captureDialog.getByRole("button", { name: "Delete capture" }).click();
   await expect(captureDialog).not.toBeVisible();
   await expect(page.getByRole("heading", { name: "Action needed" })).toBeFocused();
 
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   const locationsRegion = page.getByRole("region", { exact: true, name: "Locations" });
+  await locationsRegion.getByText("Manage location", { exact: true }).first().click();
   await locationsRegion.getByRole("button", { name: "Delete" }).first().click();
   const locationDialog = page.getByRole("alertdialog", { name: "Delete Left rack?" });
   await locationDialog.getByRole("button", { name: "Delete location" }).click();
@@ -741,6 +766,7 @@ test("keeps successful destructive lifecycles mounted through reload and restore
   await expect(page.getByRole("heading", { exact: true, name: "Locations" })).toBeFocused();
 
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
+  await sitesRegion.getByText("Manage site", { exact: true }).first().click();
   await sitesRegion.getByRole("button", { name: "Delete" }).click();
   const siteDialog = page.getByRole("alertdialog", { name: "Delete Home cellar?" });
   await siteDialog.getByRole("button", { name: "Delete site" }).click();
@@ -751,8 +777,9 @@ test("keeps successful destructive lifecycles mounted through reload and restore
 test("returns focus to the Sites heading after a committed delete even when a refresh still shows the site", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
+  await sitesRegion.getByText("Manage site", { exact: true }).first().click();
   const trigger = sitesRegion.getByRole("button", { name: "Delete" });
   await trigger.click();
   await page.route("**/api/sites/delete", async (route) => {
@@ -765,7 +792,9 @@ test("returns focus to the Sites heading after a committed delete even when a re
   const dialog = page.getByRole("alertdialog", { name: "Delete Home cellar?" });
   await dialog.getByRole("button", { name: "Delete site" }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(trigger).toBeVisible();
+  await expect(
+    sitesRegion.getByRole("heading", { name: "Home cellar", exact: true }),
+  ).toBeVisible();
   await expect(sitesRegion.getByRole("heading", { name: "Sites", exact: true })).toBeFocused();
 });
 
@@ -781,6 +810,7 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
 
   await page.locator(".bottle-card").first().getByRole("button", { name: "View details" }).click();
   const bottleDialog = page.getByRole("dialog", { name: "Bottle details" });
+  await bottleDialog.getByText("Manage bottle", { exact: true }).click();
   await bottleDialog.getByRole("button", { name: "Delete bottle" }).click();
   const deleteDialog = page.getByRole("alertdialog", { name: "Delete this bottle?" });
   await deleteDialog.getByRole("button", { name: "Delete bottle" }).click();
@@ -802,7 +832,7 @@ test("treats a committed delete as successful when catalogue refresh fails", asy
 });
 
 test("retains selected photos with their quantity across capture navigation", async ({ page }) => {
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await page.locator("input[name=quantity]").fill("3");
   await page.locator("#capture-bottle-photos").setInputFiles({
     buffer: Buffer.from("draft image"),
@@ -812,7 +842,7 @@ test("retains selected photos with their quantity across capture navigation", as
   const photos = page.getByRole("list", { name: "Selected bottle photos" });
   await expect(photos).toContainText("draft.jpg");
   await page.getByRole("button", { name: "Inventory", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Browse bottles" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Inventory" })).toBeVisible();
   await page.goBack();
   await expect(page.locator("input[name=quantity]")).toHaveValue("3");
   await expect(photos).toContainText("draft.jpg");
@@ -821,12 +851,12 @@ test("retains selected photos with their quantity across capture navigation", as
 test("shares unsaved corrections across linked reviews, tabs and history until discard", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await page.getByRole("button", { name: "Review capture" }).click();
   const producer = page.getByRole("textbox", { name: "Producer / winery", exact: true });
   await producer.fill("Local correction");
   await page.getByRole("button", { name: "Inventory", exact: true }).click();
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await expect(producer).toHaveValue("Local correction");
   await page.evaluate(() => {
     window.location.hash = "capture?id=capture-1&revision=0";
@@ -850,7 +880,7 @@ test("shares unsaved corrections across linked reviews, tabs and history until d
 
 for (const trigger of ["returning to Capture", "a denied save"]) {
   test(`clears drafts after a downgrade to viewer on ${trigger}`, async ({ page }) => {
-    await page.getByRole("button", { name: "Capture" }).click();
+    await openPhotos(page);
     await page.locator("#capture-bottle-photos").setInputFiles({
       buffer: Buffer.from("draft image"),
       mimeType: "image/jpeg",
@@ -869,7 +899,7 @@ for (const trigger of ["returning to Capture", "a denied save"]) {
       await page.getByRole("button", { name: "Save corrections" }).click();
     } else {
       await page.getByRole("button", { name: "Inventory", exact: true }).click();
-      await page.getByRole("button", { name: "Capture" }).click();
+      await openPhotos(page);
     }
     await expect(page.getByText("You have read-only access to these captures.")).toBeVisible();
     await expect(page.getByText("Unsaved corrections.")).toHaveCount(0);
@@ -890,7 +920,7 @@ test("clears submitted capture files without duplicating a committed capture", a
   };
   await mockCommittedMutationWithStaleRefresh(page, scenario);
   await page.reload();
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
 
   await page.locator("#capture-bottle-photos").setInputFiles({
     buffer: Buffer.from("browser capture"),
@@ -930,7 +960,7 @@ test("recovers from a rejected cold workspace chunk", async ({ page }) => {
     await route.abort();
   });
 
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   const recovery = page.getByRole("alert", {
     name: "Cellar workspace could not be loaded",
   });
@@ -1008,7 +1038,7 @@ test("bounds capture, site, and location work before progressively revealing it"
   await mockCatalogue(page, { captureData, locationData, siteData });
   await page.reload();
 
-  await page.getByRole("button", { name: "Capture" }).click();
+  await openPhotos(page);
   await expect(page.locator(".capture-card")).toHaveCount(50);
   await page.getByRole("button", { name: "Load more", exact: true }).click();
   await expect(page.locator(".capture-card")).toHaveCount(80);
@@ -1027,7 +1057,7 @@ test("bounds capture, site, and location work before progressively revealing it"
     firstRevealedCapture.locator("summary", { hasText: "Review wine and bottle details" }),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Storage" }).click();
+  await openStorage(page);
   const sitesRegion = page.getByRole("region", { exact: true, name: "Sites" });
   await expect(sitesRegion.locator(".location-card")).toHaveCount(50);
   await sitesRegion.getByRole("button", { name: "Show 30 more" }).click();
@@ -1037,6 +1067,10 @@ test("bounds capture, site, and location work before progressively revealing it"
   );
   const firstRevealedSite = sitesRegion.locator(".location-card").nth(50);
   await expect(firstRevealedSite).toBeFocused();
+  await page.keyboard.press("Tab");
+  const manage = firstRevealedSite.getByText("Manage site", { exact: true });
+  await expect(manage).toBeFocused();
+  await manage.press("Enter");
   await page.keyboard.press("Tab");
   await expect(firstRevealedSite.getByRole("button", { name: "Edit" })).toBeFocused();
 
@@ -1050,7 +1084,9 @@ test("bounds capture, site, and location work before progressively revealing it"
   const firstRevealedLocation = locationsRegion.locator(".location-card").nth(50);
   await expect(firstRevealedLocation).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(firstRevealedLocation.getByRole("button", { name: "Use for bottle" })).toBeFocused();
+  await expect(
+    firstRevealedLocation.getByRole("button", { name: "Add bottle here" }),
+  ).toBeFocused();
 });
 
 test("astryx regression: selector stays closed after trigger light dismiss", async ({ page }) => {
@@ -1072,6 +1108,7 @@ test("astryx regression: selector stays closed after trigger light dismiss", asy
 
 test("astryx regression: quantity accepts pasted fullwidth digits", async ({ page }) => {
   await page.getByRole("button", { name: "Add bottle" }).click();
+  await page.getByRole("menuitem", { name: /Find or enter/u }).click();
   const quantity = page
     .getByRole("dialog", { name: "Add bottle" })
     .locator("input[name='quantity']");
@@ -1084,11 +1121,49 @@ test("astryx regression: quantity accepts pasted fullwidth digits", async ({ pag
   await expect(quantity).toHaveValue("１２");
 });
 
-test("astryx regression: in-place navigation is marked current item", async ({ page }) => {
-  await expect(page.getByRole("button", { name: "Inventory", exact: true })).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+test("puts setup and maintenance behind the active task", async ({ page }) => {
+  await page.getByRole("button", { name: /Label photos.*1 needs attention/u }).click();
+  await expect(page.getByRole("heading", { name: "Action needed" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Review capture" })).toBeVisible();
+  await expect(page.getByText("Delete capture", { exact: true })).toBeHidden();
+  await expect(page.getByText("Retry", { exact: true })).toBeHidden();
+  await page.getByText("Manage capture", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete capture" })).toBeVisible();
+
+  await openStorage(page);
+  await expect(page.getByRole("button", { name: "Add bottle here" }).first()).toBeVisible();
+  await expect(page.getByText("Save site", { exact: true })).toBeHidden();
+  await expect(page.getByText("Save location", { exact: true })).toBeHidden();
+  const add = page.getByText("Add location", { exact: true });
+  await add.click();
+  const location = page.getByRole("textbox", { name: "New location" });
+  await location.fill("Shelf in progress");
+  await add.click();
+  await expect(location).toBeHidden();
+  await add.click();
+  await expect(location).toHaveValue("Shelf in progress");
+  await page.getByText("Add site", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save site" })).toBeVisible();
+});
+
+test("keeps inventory as home and separates taking photos, reviewing work and managing storage", async ({
+  page,
+}) => {
+  await page.unroute("**/api/**");
+  await mockCatalogue(page, { captureData: [] });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Inventory" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Label photos/u })).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "By location" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Storage", exact: true })).toHaveCount(0);
+  const tools = page.getByRole("button", { name: "Cellar tools" });
+  await tools.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Sites and locations" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Photo history" }).click();
+  await expect(page.getByRole("heading", { name: "All captures" })).toBeFocused();
+  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Inventory" })).toBeVisible();
 });
 
 test.describe("phone theme", () => {
@@ -1107,12 +1182,23 @@ test.describe("phone theme", () => {
       for (const target of [
         page.getByRole("textbox", { name: "Search bottles" }),
         page.getByRole("button", { name: "Add bottle" }),
+        page.getByRole("radio", { name: "By location" }),
         card.getByRole("heading"),
         card.getByText(/Left rack/u),
         action,
       ]) {
         await expect(target).toBeInViewport({ ratio: 1 });
       }
+      await expect(page.getByRole("radio", { name: "By location" })).toBeVisible();
+      expect(
+        await page
+          .getByRole("radio", { name: "By location" })
+          .evaluate((el) =>
+            [...el.querySelectorAll("span")].every(
+              (label) => label.scrollWidth <= label.clientWidth,
+            ),
+          ),
+      ).toBe(true);
       await page.screenshot({ path: testInfo.outputPath("phone-browse.png") });
       await action.focus();
       await action.press("Enter");
@@ -1148,10 +1234,13 @@ test.describe("phone theme", () => {
       .first()
       .getByRole("button", { name: "View details" })
       .click();
-    await page
-      .getByRole("dialog", { name: "Bottle details" })
-      .getByRole("button", { name: "Delete bottle" })
-      .click();
+    const details = page.getByRole("dialog", { name: "Bottle details" });
+    await expect(details.getByRole("button", { name: "Move" })).toBeVisible();
+    await expect(details.getByRole("button", { name: "Mark consumed" })).toBeVisible();
+    await expect(details.getByText("Delete bottle", { exact: true })).toBeHidden();
+    await expect(details.getByText("Correct shared wine", { exact: true })).toBeHidden();
+    await details.getByText("Manage bottle", { exact: true }).click();
+    await details.getByRole("button", { name: "Delete bottle" }).click();
     const dialog = page.getByRole("alertdialog", { name: "Delete this bottle?" });
     await dialog.getByRole("button", { name: "Delete bottle" }).click();
     await expect(dialog.getByRole("alert")).toContainText("Bottle was not deleted");
@@ -1166,7 +1255,7 @@ test("can photograph the next wine while the previous one is processing", async 
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Capture", exact: true }).click();
+  await openPhotos(page);
   const choose = page.getByRole("button", { name: "Choose bottle photos" });
   await expect(choose).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("phone-acquisition.png"), fullPage: true });

@@ -73,6 +73,7 @@ test("prioritises the whole drink queue and locates an individual bottle", async
   await expect(detail.getByText(target.position_hint, { exact: true })).toBeVisible();
   await expect(detail.getByText("First rack", { exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.getByRole("button", { name: "Review missing windows" }).click();
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText("Unknown");

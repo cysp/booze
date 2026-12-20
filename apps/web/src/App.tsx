@@ -3,7 +3,7 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
 
@@ -116,7 +116,8 @@ function CatalogueWorkspace({
 }: CatalogueProps): ReactElement {
   const urlState = useCatalogueUrlState();
   const inventoryQuery = useDebouncedQuery(urlState.filter);
-  const [captureView, setCaptureView] = useState<"action" | "all">("action");
+  const [photoTask, setPhotoTask] = useState<"photograph" | "action" | "all">("photograph");
+  const captureView = photoTask === "all" ? "all" : "action";
   const read = inventoryRead(urlState, inventoryQuery);
   const {
     captures,
@@ -147,6 +148,10 @@ function CatalogueWorkspace({
     [writableSites],
   );
   const { area, setArea } = urlState;
+  function openPhotos(task: "photograph" | "action" | "all"): void {
+    setPhotoTask(task);
+    setArea("captures");
+  }
   const bottleController = useBottleController({
     additionScope,
     beginOperation,
@@ -174,7 +179,10 @@ function CatalogueWorkspace({
   });
   const bottleDialog = bottleController.dialog;
   const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";
-  const captureBottleDialogTrigger = useReturnFocus(isBottleDialogOpen, "#add-bottle-trigger");
+  const captureBottleDialogTrigger = useReturnFocus(
+    isBottleDialogOpen,
+    "#add-bottle-trigger, .cellar-links button, #inventory-title[tabindex]",
+  );
   function openBottle(item: { readonly id: string }): void {
     captureBottleDialogTrigger();
     void bottleController.openBottleDetails(item);
@@ -183,6 +191,11 @@ function CatalogueWorkspace({
   function addBottle(): void {
     captureBottleDialogTrigger();
     bottleController.openAddBottle();
+  }
+
+  function firstBottleAction(): (() => void) | undefined {
+    if (!sitesLoaded || refreshIssues.length > 0 || writableSiteIds.size === 0) return undefined;
+    return summary.inStockBottleCount === 0 ? addBottle : undefined;
   }
 
   const shell = (
@@ -196,6 +209,27 @@ function CatalogueWorkspace({
           endContent={
             <div className="header-actions">
               {authMode === "development" ? <Badge label="Local" variant="neutral" /> : null}
+              <MoreMenu
+                label="Cellar tools"
+                className="cellar-tools"
+                alignment="end"
+                items={[
+                  {
+                    label: "Photo history",
+                    icon: <CellarIcon name="photo" />,
+                    onClick: () => {
+                      openPhotos("all");
+                    },
+                  },
+                  {
+                    label: "Sites and locations",
+                    icon: <CellarIcon name="storage" />,
+                    onClick: () => {
+                      setArea("management");
+                    },
+                  },
+                ]}
+              />
               {authControl}
             </div>
           }
@@ -222,33 +256,7 @@ function CatalogueWorkspace({
         >
           {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
         </p>
-        <section className="hero-band" aria-label="Cellar summary">
-          <dl>
-            <div>
-              <dt>In stock</dt>
-              <dd>{summary.inStockBottleCount}</dd>
-            </div>
-            <div>
-              <dt id="drink-queue-label">Drink queue</dt>
-              <dd>
-                <button
-                  type="button"
-                  aria-labelledby="drink-queue-label drink-queue-count"
-                  id="drink-queue-count"
-                  onClick={urlState.openDrinkQueue}
-                >
-                  <span>{summary.drinkQueueBottleCount}</span>
-                  <CellarIcon name="arrow" />
-                </button>
-              </dd>
-            </div>
-            <div>
-              <dt>Captures</dt>
-              <dd>{summary.captures.actionable + summary.captures.processing}</dd>
-            </div>
-          </dl>
-        </section>
-
+        <CellarNavigation urlState={urlState} summary={summary} />
         {refreshIssues.map((issue) => (
           <Banner
             key={issue.collection}
@@ -266,26 +274,6 @@ function CatalogueWorkspace({
           />
         ))}
 
-        <TabList
-          className="cellar-tabs"
-          hasDivider
-          layout="fill"
-          value={area}
-          onChange={(value: string) => {
-            if (value === "inventory" || value === "captures" || value === "management") {
-              setArea(value);
-            }
-          }}
-        >
-          <Tab
-            icon={<CellarIcon name="inventory" size={18} />}
-            label="Inventory"
-            value="inventory"
-          />
-          <Tab icon={<CellarIcon name="camera" size={18} />} label="Capture" value="captures" />
-          <Tab icon={<CellarIcon name="storage" size={18} />} label="Storage" value="management" />
-        </TabList>
-
         <LazyLoadErrorBoundary
           description="Reload the latest application files and try this workspace again."
           key={area}
@@ -295,6 +283,8 @@ function CatalogueWorkspace({
             {area === "inventory" ? (
               <InventoryArea
                 controls={urlState}
+                photoCounts={summary.captures}
+                onOpenPhotos={openPhotos}
                 getAuthHeaders={getAuthHeaders}
                 inventoryPath={read.path}
                 page={inventory.page}
@@ -322,7 +312,7 @@ function CatalogueWorkspace({
               <CaptureArea
                 onAddBottle={addBottle}
                 onShowAll={() => {
-                  setArea("captures");
+                  openPhotos("all");
                 }}
                 linkedCapture={urlState.linkedCapture}
                 captures={captures}
@@ -333,7 +323,8 @@ function CatalogueWorkspace({
                 isLoadingMore={capturePage.isRefreshing}
                 onLoadMore={capturePage.loadMore}
                 view={captureView}
-                onViewChange={setCaptureView}
+                onViewChange={setPhotoTask}
+                focusQueue={photoTask !== "photograph"}
                 getAuthHeaders={getAuthHeaders}
                 form={captureController.captureForm}
                 isSaving={captureController.isSaving}
@@ -351,6 +342,10 @@ function CatalogueWorkspace({
               />
             ) : (
               <ManagementArea
+                onAddFirstBottle={firstBottleAction()}
+                onPhotograph={() => {
+                  openPhotos("photograph");
+                }}
                 locationController={locationController}
                 locations={locations}
                 siteController={siteController}
@@ -419,5 +414,46 @@ function CatalogueWorkspace({
     >
       {shell}
     </CaptureDrafts>
+  );
+}
+
+function CellarNavigation({
+  urlState,
+  summary,
+}: {
+  readonly urlState: ReturnType<typeof useCatalogueUrlState>;
+  readonly summary: ReturnType<typeof useCatalogue>["summary"];
+}): ReactElement {
+  const { area } = urlState;
+  const queue = urlState.drinkStatusFilter === "queue";
+  return area === "inventory" && !queue ? (
+    <section className="cellar-summary" aria-label="Cellar summary">
+      <span>
+        <strong>{summary.inStockBottleCount}</strong> in stock
+      </span>
+      <button type="button" onClick={urlState.openDrinkQueue}>
+        <span>Drink queue {summary.drinkQueueBottleCount}</span>
+        <CellarIcon name="arrow" />
+      </button>
+    </section>
+  ) : (
+    <div className="cellar-links">
+      <Button
+        label={area !== "inventory" && queue ? "Drink queue" : "Inventory"}
+        variant="ghost"
+        icon={<CellarIcon name="back" />}
+        onClick={() => {
+          if (area === "inventory") urlState.setDrinkStatusFilter("");
+          else urlState.setArea("inventory");
+        }}
+      />
+      {area === "inventory" || queue ? null : (
+        <Button
+          label={`Drink queue ${summary.drinkQueueBottleCount}`}
+          variant="ghost"
+          onClick={urlState.openDrinkQueue}
+        />
+      )}
+    </div>
   );
 }

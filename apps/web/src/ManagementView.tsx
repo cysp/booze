@@ -5,6 +5,7 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
 
+import { AddBottleMenu } from "./AddBottleMenu.tsx";
 import { LocationCreateForm } from "./LocationCreateForm.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import {
@@ -21,6 +22,8 @@ import type { NamedResourceActions, NamedResourceEditor } from "./useNamedResour
 import { ProgressiveListStatus, PROGRESSIVE_PAGE_SIZE } from "./ProgressiveListStatus.tsx";
 
 export function ManagementArea({
+  onAddFirstBottle,
+  onPhotograph,
   locationController,
   locations,
   siteController,
@@ -28,6 +31,8 @@ export function ManagementArea({
   writableSiteIds,
   onUseLocation,
 }: {
+  readonly onPhotograph: () => void;
+  readonly onAddFirstBottle?: (() => void) | undefined;
   readonly locationController: LocationController;
   readonly locations: readonly LocationItem[];
   readonly siteController: SiteController;
@@ -39,26 +44,30 @@ export function ManagementArea({
     <section className="workspace management-workspace" aria-labelledby="management-title">
       <div className="workspace-header">
         <div>
-          <p>Management</p>
           <h2 id="management-title">Sites and locations</h2>
         </div>
+        {onAddFirstBottle ? (
+          <AddBottleMenu onAddBottle={onAddFirstBottle} onPhotograph={onPhotograph} />
+        ) : null}
       </div>
+      {sites.length > 0 ? (
+        <LocationArea
+          form={locationController.form}
+          locations={locations}
+          resourceActions={locationController.resourceActions}
+          sites={sites}
+          writableSiteIds={writableSiteIds}
+          updateLocationField={locationController.updateField}
+          onSaveLocation={locationController.save}
+          onUseLocation={onUseLocation}
+        />
+      ) : null}
       <SiteArea
         form={siteController.form}
         resourceActions={siteController.resourceActions}
         sites={sites}
         updateSiteField={siteController.updateField}
         onSaveSite={siteController.save}
-      />
-      <LocationArea
-        form={locationController.form}
-        locations={locations}
-        resourceActions={locationController.resourceActions}
-        sites={sites}
-        writableSiteIds={writableSiteIds}
-        updateLocationField={locationController.updateField}
-        onSaveLocation={locationController.save}
-        onUseLocation={onUseLocation}
       />
     </section>
   );
@@ -98,17 +107,22 @@ function LocationArea({
           Locations
         </h3>
       </div>
-      <LocationCreateForm
-        form={form}
-        locations={locations}
-        sites={sites.filter((site) => writableSiteIds.has(site.id))}
-        updateLocationField={updateLocationField}
-        onSaveLocation={onSaveLocation}
-      />
+      {writableSiteIds.size > 0 ? (
+        <details className="action-disclosure create-resource" open={locations.length === 0}>
+          <summary>Add location</summary>
+          <LocationCreateForm
+            form={form}
+            locations={locations}
+            sites={sites.filter((site) => writableSiteIds.has(site.id))}
+            updateLocationField={updateLocationField}
+            onSaveLocation={onSaveLocation}
+          />
+        </details>
+      ) : null}
 
       {locations.length === 0 ? (
         <EmptyState
-          description="Create a site and location before cataloguing the first bottle."
+          description="Locations help you find bottles within a site."
           title="No locations yet"
         />
       ) : (
@@ -120,7 +134,7 @@ function LocationArea({
               key={location.id}
               tabIndex={-1}
             >
-              {editor?.id === location.id ? (
+              {editor?.id === location.id && writableSiteIds.has(location.siteId) ? (
                 <RenameForm actions={resourceActions} editor={editor} title="Location" />
               ) : (
                 <>
@@ -137,26 +151,32 @@ function LocationArea({
                   {writableSiteIds.has(location.siteId) ? (
                     <div className="card-actions">
                       <Button
-                        label="Use for bottle"
+                        label="Add bottle here"
                         onClick={() => {
                           onUseLocation(location);
                         }}
                       />
-                      <Button
-                        label="Edit"
-                        variant="ghost"
-                        onClick={() => {
-                          beginRename(location.id, location.name);
-                        }}
-                      />
-                      <Button
-                        label="Delete"
-                        variant="destructive"
-                        onClick={(event: MouseEvent<HTMLButtonElement>) => {
-                          deleteTriggerRef.current = event.currentTarget;
-                          setDeletingLocation(location);
-                        }}
-                      />
+                      <details className="action-disclosure">
+                        <summary>Manage location</summary>
+                        <div className="card-actions">
+                          <Button
+                            label="Edit"
+                            variant="ghost"
+                            onClick={() => {
+                              beginRename(location.id, location.name);
+                            }}
+                          />
+                          <Button
+                            label="Delete"
+                            className="delete-trigger"
+                            variant="ghost"
+                            onClick={(event: MouseEvent<HTMLButtonElement>) => {
+                              deleteTriggerRef.current = event.currentTarget;
+                              setDeletingLocation(location);
+                            }}
+                          />
+                        </div>
+                      </details>
                     </div>
                   ) : null}
                 </>
@@ -246,35 +266,38 @@ function SiteArea({
           Sites
         </h3>
       </div>
-      <form
-        className="form-stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (form.site.trim() === "") {
-            setSiteError("Site name is required.");
-            return;
-          }
-          if (isSavingRef.current) {
-            return;
-          }
-          void saveSite();
-        }}
-      >
-        <TextInput
-          autoComplete="organization"
-          htmlName="siteName"
-          isRequired
-          label="Site"
-          placeholder="Home"
-          {...(siteError === null ? {} : { status: { message: siteError, type: "error" } })}
-          value={form.site}
-          onChange={(value: string) => {
-            updateSiteField("site", value);
-            setSiteError(null);
+      <details className="action-disclosure create-resource" open={sites.length === 0}>
+        <summary>{sites.length === 0 ? "Create your first site" : "Add site"}</summary>
+        <form
+          className="form-stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (form.site.trim() === "") {
+              setSiteError("Site name is required.");
+              return;
+            }
+            if (isSavingRef.current) {
+              return;
+            }
+            void saveSite();
           }}
-        />
-        <Button isLoading={isSaving} label="Save site" type="submit" variant="primary" />
-      </form>
+        >
+          <TextInput
+            autoComplete="organization"
+            htmlName="siteName"
+            isRequired
+            label="Site"
+            placeholder="Home"
+            {...(siteError === null ? {} : { status: { message: siteError, type: "error" } })}
+            value={form.site}
+            onChange={(value: string) => {
+              updateSiteField("site", value);
+              setSiteError(null);
+            }}
+          />
+          <Button isLoading={isSaving} label="Save site" type="submit" variant="primary" />
+        </form>
+      </details>
 
       {sites.length === 0 ? (
         <EmptyState
@@ -285,7 +308,7 @@ function SiteArea({
         <div className="location-grid">
           {visibleSites.map((site) => (
             <article className="location-card" data-site-id={site.id} key={site.id} tabIndex={-1}>
-              {editor?.id === site.id ? (
+              {editor?.id === site.id && site.role === "owner" ? (
                 <RenameForm actions={resourceActions} editor={editor} title="Site" />
               ) : (
                 <>
@@ -307,20 +330,27 @@ function SiteArea({
                   </dl>
                   {site.role === "owner" ? (
                     <div className="card-actions">
-                      <Button
-                        label="Edit"
-                        onClick={() => {
-                          beginRename(site.id, site.name);
-                        }}
-                      />
-                      <Button
-                        label="Delete"
-                        variant="destructive"
-                        onClick={(event: MouseEvent<HTMLButtonElement>) => {
-                          deleteTriggerRef.current = event.currentTarget;
-                          setDeletingSite(site);
-                        }}
-                      />
+                      <details className="action-disclosure">
+                        <summary>Manage site</summary>
+                        <div className="card-actions">
+                          <Button
+                            label="Edit"
+                            variant="ghost"
+                            onClick={() => {
+                              beginRename(site.id, site.name);
+                            }}
+                          />
+                          <Button
+                            label="Delete"
+                            className="delete-trigger"
+                            variant="ghost"
+                            onClick={(event: MouseEvent<HTMLButtonElement>) => {
+                              deleteTriggerRef.current = event.currentTarget;
+                              setDeletingSite(site);
+                            }}
+                          />
+                        </div>
+                      </details>
                     </div>
                   ) : null}
                 </>
@@ -342,12 +372,12 @@ function SiteArea({
       {deletingSite === null ? null : (
         <DestructiveActionDialog
           actionLabel="Delete site"
-          description="This permanently removes the site, its bottles, wine vintages, locations, and membership records. This action cannot be undone."
+          description="This permanently removes the site, its bottles, wine vintages, photos, locations and membership records. This action cannot be undone."
           fallbackFocus={() => sectionHeadingRef.current}
           failureMessage="Site was not deleted. Try again."
           isOpen
           returnFocusRef={deleteTriggerRef}
-          title={`Delete ${deletingSite.name}?`}
+          title={`Delete ${siteLabel(deletingSite, sites)}?`}
           onAction={async () => remove(deletingSite.id)}
           onOpenChange={(isOpen: boolean) => {
             if (!isOpen) {

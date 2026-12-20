@@ -606,7 +606,7 @@ function CaptureWineChoice({
     <>
       <Button
         label={selected === null ? "Choose an existing wine" : "Cancel wine selection"}
-        variant="secondary"
+        variant={selected === null ? "secondary" : "ghost"}
         isDisabled={disabled}
         aria-expanded={selected !== null}
         onClick={() => {
@@ -671,6 +671,7 @@ function CaptureWineChoice({
           )}
           <Button
             label="Add bottles to selected wine"
+            variant={disabled || selected === "search" ? "secondary" : "primary"}
             isDisabled={disabled || selected === "search"}
             onClick={() => {
               if (selected !== "search") void onImport(selected);
