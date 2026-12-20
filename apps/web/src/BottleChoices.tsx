@@ -2,7 +2,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { useRef, type ReactElement } from "react";
 import { inventoryPageSchema, type WineSummary } from "../shared/inventory-queries.ts";
 import { bottleFacts, storagePath, type LocationItem, type SiteItem } from "./inventory-model.ts";
-import { physicalStockStatus } from "./StockActions.tsx";
+import { bottleStatusLabel, physicalStockStatus } from "./StockActions.tsx";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import { useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
 
@@ -73,6 +73,7 @@ export function BottleChoices({
                 {[
                   facts,
                   bottle.bottleNumber,
+                  wine.status === "removed" ? bottleStatusLabel(bottle.status) : null,
                   physicalStockStatus(bottle),
                   page.nextPageToken !== null || counts.get(key) !== 1
                     ? `Bottle ID: ${bottle.id}`

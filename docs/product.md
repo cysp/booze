@@ -163,9 +163,9 @@ Bottle details, possible matches and selected wines offer label photos and the r
 
 ### Inventory navigation
 
-The inventory has In stock and Consumed views. The URL retains the chosen view and its search, site, location, grape, and grouping choices across navigation. Drinking-window filters apply to in-stock bottles. Consumed history records current consumed status; the data model does not supply a consumption date. Restoring a bottle returns that same stored ID to inventory, retaining its location if it still exists.
+The inventory has In stock, Consumed and Removed views. The URL retains the chosen view and its search, site, location, grape, and grouping choices across navigation. Drinking-window filters apply to in-stock bottles. Consumed and Removed show current outcomes. Open [Bottle history](stock.md#bottle-history) for earlier changes and known dates. Restoring a bottle returns that same stored ID to inventory, retaining its location if it still exists.
 
-`GET /api/bottles` defaults to `status=in_stock`; `consumed` and `any` are explicit alternatives. `GET /api/bottle-captures` defaults to the action view, which includes processing and review work but excludes imported captures. Compact status reads track known captures independently of the current page. A missing tracked capture can invalidate inventory without being presented as a successful import.
+`GET /api/bottles` defaults to `status=in_stock` with `consumed`, `removed` and `any` as explicit alternatives. `GET /api/bottle-captures` defaults to the action view, which includes processing and review work but excludes imported captures. Compact status reads track known captures independently of the current page. A missing tracked capture can invalidate inventory without being presented as a successful import.
 
 ## Location Management
 

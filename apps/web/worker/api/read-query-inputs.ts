@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { entityIdSchema } from "../../shared/entity-id.ts";
-import { drinkStatusSchema } from "../../shared/inventory-queries.ts";
+import { inventoryStatusSchema, drinkStatusSchema } from "../../shared/inventory-queries.ts";
 import { readPageQuerySchema } from "./read-page-input.ts";
 
 export const inventoryQuerySchema = readPageQuerySchema.extend({
@@ -15,14 +15,14 @@ export const inventoryQuerySchema = readPageQuerySchema.extend({
     .enum(["true", "false"])
     .transform((value) => value === "true")
     .default(false),
-  status: z.enum(["in_stock", "consumed", "any"]).default("in_stock"),
+  status: z.enum([...inventoryStatusSchema.options, "any"]).default("in_stock"),
 });
 export type InventoryQuery = z.infer<typeof inventoryQuerySchema>;
 
 export const wineInventoryQuerySchema = inventoryQuerySchema
   .extend({
     stockOffset: z.coerce.number().int().nonnegative().optional(),
-    status: z.enum(["in_stock", "consumed"]).default("in_stock"),
+    status: inventoryStatusSchema.default("in_stock"),
   })
   .refine(
     (input) => input.stockOffset === undefined || input.wineVintageId !== undefined,

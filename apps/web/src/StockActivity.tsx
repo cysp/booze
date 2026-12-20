@@ -127,7 +127,11 @@ export function StockActivity({
                     </p>
                   ) : null}
                   <p className="field-hint">
-                    {when.format(new Date(row.createdAt.replace(" ", "T") + "Z"))}
+                    {(row.action.kind === "drink" || row.action.kind === "remove") &&
+                    row.action.occurredOn !== undefined
+                      ? `Event date ${row.action.occurredOn} · `
+                      : null}
+                    Entered {when.format(new Date(row.createdAt.replace(" ", "T") + "Z"))}
                     {row.undone ? (count ? " · Closed" : " · Undone") : ""}
                   </p>
                   {row.undone || site.role === "viewer" ? null : (

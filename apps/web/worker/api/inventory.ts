@@ -21,6 +21,7 @@ import type { InventoryPage } from "../../shared/inventory-queries.ts";
 import type { CatalogueSummary } from "../../shared/catalogue-summary.ts";
 import type { InventoryQuery } from "./read-query-inputs.ts";
 import { listWineAwards } from "./wine-awards.ts";
+import { removalReasons } from "../../shared/stock-actions.ts";
 import { listCriticReviews } from "./critic-reviews.ts";
 import { siteRoleSchema, roleHasSitePermission } from "./auth.ts";
 import { getCaptureCounts } from "../capture-store.ts";
@@ -69,8 +70,19 @@ export function inDrinkQueue(
 }
 
 function inventoryWhere(input: InventoryQuery, now: Date): SQL | undefined {
+  if (
+    input.status === "removed" &&
+    (input.drinkQueue || input.drinkStatus !== undefined || input.stock !== undefined)
+  )
+    throw new HTTPException(400, {
+      message: "Drink and stock filters do not apply to removed bottles.",
+    });
   return and(
-    input.status === "any" ? undefined : eq(bottles.status, input.status),
+    input.status === "any"
+      ? undefined
+      : input.status === "removed"
+        ? inArray(bottles.status, [...removalReasons])
+        : eq(bottles.status, input.status),
     input.siteId === undefined ? undefined : eq(bottles.siteId, input.siteId),
     input.wineVintageId === undefined ? undefined : eq(bottles.wineVintageId, input.wineVintageId),
     input.storageLocationId === undefined

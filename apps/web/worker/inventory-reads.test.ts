@@ -81,6 +81,29 @@ function setup() {
 }
 
 await describe("bounded authorized catalogue reads", async () => {
+  await it("keeps removed bottles out of drink filters and scopes both groupings to available sites", async (context) => {
+    const { sqlite, get, add } = setup();
+    context.after(() => {
+      sqlite.close();
+    });
+    add("missing", "wine", "missing");
+    add("gift", "wine", "given_away");
+    add("in-stock");
+    add("consumed", "wine", "consumed");
+    add("outside", "private-wine", "sold");
+    const bottlePage = inventoryPageSchema.parse(
+      await (await get("/bottles?status=removed")).json(),
+    );
+    assert.deepEqual(bottlePage.data.map((row) => row.id).toSorted(), ["gift", "missing"]);
+    const wines = wineInventoryPageSchema.parse(
+      await (await get("/wine-inventory?status=removed")).json(),
+    );
+    assert.equal(wines.bottleCount, 2);
+    assert.equal(wines.data[0]?.status, "removed");
+    for (const path of ["/bottles", "/wine-inventory"])
+      for (const filter of ["drinkQueue=true", "drinkStatus=past-window", "stock=reserved"])
+        assert.equal((await get(path + "?status=removed&" + filter)).status, 400);
+  });
   await it("filters same-name sites and locations by stored IDs through renames", async (context) => {
     const fixture = setup();
     context.after(() => {

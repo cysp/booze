@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { captureLinkFromHash, type CaptureLink } from "../shared/capture-link.ts";
 import { drinkStatuses, type DrinkStatus } from "../shared/drink-status.ts";
-import { inventoryPageSchema, wineInventoryPageSchema } from "../shared/inventory-queries.ts";
+import {
+  inventoryStatusSchema,
+  type InventoryStatus,
+  inventoryPageSchema,
+  wineInventoryPageSchema,
+} from "../shared/inventory-queries.ts";
 import type { Area, InventoryGrouping } from "./inventory-model.ts";
 
 type StockFilter = "" | "reserved" | "put-away";
@@ -15,7 +20,7 @@ export type CatalogueUrlState = {
   readonly filter: string;
   readonly stockFilter?: StockFilter;
   readonly grouping: InventoryGrouping;
-  readonly inventoryStatus: "in_stock" | "consumed";
+  readonly inventoryStatus: InventoryStatus;
   readonly storageLocationIdFilter: string;
   readonly siteIdFilter: string;
   readonly varietalFilter: string;
@@ -67,13 +72,14 @@ export function catalogueStateFromUrl(input: URL): CatalogueUrlState {
   const area = url.searchParams.get("area");
   const stock = url.searchParams.get("stock");
   const grouping = url.searchParams.get("grouping");
-  const inventoryStatus = url.searchParams.get("status") === "consumed" ? "consumed" : "in_stock";
+  const status = url.searchParams.get("status");
+  const inventoryStatus = inventoryStatusSchema.safeParse(status).data ?? "in_stock";
   const linkedCapture = area === "captures" ? captureLinkFromHash(url.hash) : undefined;
   return {
     ...(linkedCapture ? { linkedCapture } : {}),
     area: area === "captures" || area === "management" ? area : "inventory",
     drinkStatusFilter:
-      inventoryStatus === "consumed" ? "" : parseDrinkStatus(url.searchParams.get("drink")),
+      inventoryStatus === "in_stock" ? parseDrinkStatus(url.searchParams.get("drink")) : "",
     stockFilter:
       inventoryStatus === "in_stock" && (stock === "reserved" || stock === "put-away") ? stock : "",
     filter: url.searchParams.get("q") ?? "",
@@ -100,7 +106,7 @@ export function catalogueUrlWithState(url: URL, state: CatalogueUrlState): URL {
   setOptionalParameter(
     next,
     "drink",
-    state.inventoryStatus === "consumed" ? "" : state.drinkStatusFilter,
+    state.inventoryStatus === "in_stock" ? state.drinkStatusFilter : "",
   );
   if (next.href.length - next.hash.length >= 16 * 1024) {
     const fragment = new URLSearchParams();
@@ -169,7 +175,7 @@ export function useCatalogueUrlState(): CatalogueUrlController {
       if (changes.area !== undefined) delete next.linkedCapture;
       if (next.siteIdFilter !== "" && next.siteIdFilter !== current.siteIdFilter)
         next.storageLocationIdFilter = "";
-      if (next.inventoryStatus === "consumed") {
+      if (next.inventoryStatus !== "in_stock") {
         next.drinkStatusFilter = "";
         next.stockFilter = "";
       }

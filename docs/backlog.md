@@ -1,24 +1,12 @@
 # Booze delivery backlog
 
-**Next release — explain how a bottle got here.** Connect the stock history people can verify to the individual bottle they are holding.
+**Next priority — validate everyday stock work.** Use the acquisition and hosted validation scenarios below to identify the next product change before expanding the catalogue.
 
 The order below is a recommendation. [Product requirements](product.md) define current behaviour and [implementation status](status.md) records what ships. The acceptance examples here are proposed tests. Use synthetic cellars for development and keep private records and photos out of the repository.
 
-## Ordered releases
-
 [Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
 
-| Order | Outcome                         | Why here                                                                                        |
-| ----- | ------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 7     | Explain the history of a bottle | Extend beyond the current actor's reversible actions with trustworthy event dates and evidence. |
-
-### 7. Explain how a bottle got here
-
-Show acquisition, movement, reservation, consumption, removal and reversal in context. Keep technical audit private. Distinguish the date of an event from the date it was entered. Never invent past dates.
-
-**Acceptance.** An editor can trace a bottle from a split delivery through a rack move and reversal. A viewer can distinguish a missing date from a recorded one. Revoked membership removes access. Reassignment keeps physical evidence separate from the current wine.
-
-## Work that runs alongside delivery
+## Priorities after bottle history
 
 | Work                              | Start now                                                                                                                                                                                                                                                                                                                   | Evidence that changes priority                                                                                                                                                          |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

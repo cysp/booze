@@ -38,13 +38,15 @@ export type ReadPageController<Page> = {
 // The Worker limits the whole request URL to 16 KiB. Legacy stored IDs can
 // exceed that once encoded in a continuation token or a list of capture IDs.
 const maximumUrlLength = 16 * 1024;
-const labelEvidencePath = "/api/label-evidence";
+function privateBottleRead(path: string): boolean {
+  return path === "/api/label-evidence" || path === "/api/bottles/history";
+}
 
 export async function fetchCatalogueQuery(
   url: URL,
   headers: Record<string, string>,
 ): Promise<Response> {
-  const postOnly = url.pathname === labelEvidencePath;
+  const postOnly = privateBottleRead(url.pathname);
   if (!postOnly && url.href.length < maximumUrlLength)
     return fetch(url.pathname + url.search, { headers });
   const body =
@@ -132,11 +134,10 @@ export function useReadPage<Page extends ReadPage>({
       try {
         const response = await fetchCatalogueQuery(parameters, await getAuthHeaders());
         if (!response.ok) {
-          // An open evidence page owns private image URLs. Unmount it when
-          // access is denied, but keep an inspected photo on transient failures.
+          // Keep inspected evidence on transient failures only. A missing bottle
+          // can mean lost membership and must clear earlier pages too.
           denied =
-            parameters.pathname === labelEvidencePath &&
-            (response.status === 401 || response.status === 403);
+            privateBottleRead(parameters.pathname) && [401, 403, 404].includes(response.status);
           throw new Error("Read failed");
         }
         const parser = typeof schema === "function" ? await schema() : schema;

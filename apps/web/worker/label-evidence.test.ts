@@ -8,6 +8,7 @@ import { captureResourceSchema } from "../shared/capture-resources.ts";
 import { labelEvidencePageSchema } from "../shared/label-evidence.ts";
 import { problemResponseForError } from "./api/http.ts";
 import { userIdForClerkUser } from "./api/ids.ts";
+import { queryBottleHistory } from "./api/bottle-history.ts";
 import { queryWineInventory } from "./api/wine-inventory.ts";
 import { wineInventoryQuerySchema } from "./api/read-query-inputs.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
@@ -96,7 +97,7 @@ function setup(context: TestContext) {
       ),
     );
   };
-  return { sqlite, add, read, request, previews, objects };
+  return { sqlite, add, read, request, previews, objects, database, userId };
 }
 
 await it("keeps receipt evidence on its original wine and follows the exact physical bottle after reassignment", async (context) => {
@@ -285,4 +286,25 @@ await it("never sends the original on a preview request and checks the site of e
     z.object({ data: captureResourceSchema }).parse(await detail.json()).data.images,
     [],
   );
+});
+
+await it("uses only the exact physical split of an unambiguous completed import after wine reassignment", async (context) => {
+  const { add, database, userId, sqlite } = setup(context);
+  add("original", ["a", "b"]);
+  add("unrelated", ["c"], other);
+  sqlite.exec(`update bottle_capture_runs set import_result_json=json_set(import_result_json,'$.allocation',json('{"splits":[{"quantity":1,"storageLocationId":null,"reservedFor":"Sibling"},{"quantity":1,"storageLocationId":null,"needsPutAway":true}]}')) where id='original';
+ update bottles set wine_vintage_id='other' where id='b'`);
+  const read = async () =>
+    queryBottleHistory(database, userId, { siteId: "site", bottleId: "b", limit: 10 });
+  assert.deepEqual((await read()).acquisition.initial, {
+    storageLocationId: null,
+    positionHint: null,
+    reservedFor: null,
+    needsPutAway: true,
+    quantity: 2,
+    groupSize: 1,
+    split: true,
+  });
+  add("duplicate", ["b"]);
+  assert.equal((await read()).acquisition.initial, null);
 });

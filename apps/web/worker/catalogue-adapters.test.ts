@@ -12,6 +12,8 @@ import type { Bindings } from "./api/types.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
 import { createBoozeMcpServer } from "./mcp/server.ts";
 import { bottleCaptureRoutes } from "./routes/bottle-captures.ts";
+import { stockRoutes } from "./routes/stock.ts";
+import { bottleHistoryPageSchema } from "../shared/bottle-history.ts";
 import { bottleRoutes } from "./routes/bottles.ts";
 import { storageLocationRoutes } from "./routes/storage-locations.ts";
 
@@ -44,6 +46,7 @@ async function setup() {
   await client.listTools();
   const app = new Hono<{ Bindings: Bindings }>()
     .route("/", bottleRoutes)
+    .route("/", stockRoutes)
     .route("/", bottleCaptureRoutes)
     .route("/", storageLocationRoutes)
     .onError(problemResponseForError);
@@ -782,4 +785,72 @@ await it("rejects a review replaced between MCP preparation and commit even on d
     { rating_text: "90", notes: "third editor" },
   );
   assert.equal(sqlite.prepare("select count(*) n from mcp_tool_audit_events").get()?.["n"], 1);
+});
+
+await it("follows one bottle through exact HTTP and MCP changes without exposing technical events", async (context) => {
+  const f = await setup();
+  context.after(f.close);
+  const read = async () =>
+    f.request("/bottles/history", "POST", { siteId: "site", bottleId: "bottle" });
+  const moved = await f.call("cellar.set_bottle_location", {
+    bottleId: "bottle",
+    storageLocationId: "left",
+    position: "Top",
+  });
+  assert.notEqual(moved.isError, true, JSON.stringify(moved));
+  assert.notEqual(
+    (await f.call("cellar.mark_bottle_consumed", { bottleId: "bottle" })).isError,
+    true,
+  );
+  assert.notEqual((await f.call("cellar.restore_bottle", { bottleId: "bottle" })).isError, true);
+  f.sqlite.exec(
+    "insert into wine_vintages(id,site_id,base_name,display_name,vintage_label) values ('another','site','Other','Other','NV')",
+  );
+  const reassigned = await f.request("/bottles/bottle", "PATCH", {
+    wineEditScope: "bottle",
+    expectedWineVintageId: "wine",
+    wineVintageId: "another",
+  });
+  assert.equal(reassigned.status, 200, await reassigned.text());
+  const note = await f.request("/bottles/bottle", "PATCH", {
+    bottle: { notes: "Private edit detail" },
+  });
+  assert.equal(note.status, 200, await note.text());
+  const deleted = await f.request("/storage-locations/delete", "POST", { id: "left" });
+  assert.equal(deleted.status, 204, await deleted.text());
+  const response = await read();
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  assert.doesNotMatch(
+    text,
+    /Private edit detail|cellar\.|wineVintageId|actor|userId|operationId|audit/iu,
+  );
+  const page = bottleHistoryPageSchema.parse(JSON.parse(text));
+  assert.deepEqual(
+    page.data.map((entry) => [
+      entry.selection,
+      entry.before.status,
+      entry.after.status,
+      entry.after.storageLocationId,
+      entry.reversal,
+    ]),
+    [
+      ["location", null, null, null, false],
+      ["individual", "in_stock", "in_stock", "left", false],
+      ["individual", "consumed", "in_stock", "left", false],
+      ["individual", "in_stock", "consumed", "left", false],
+      ["individual", "in_stock", "in_stock", "left", false],
+    ],
+  );
+  assert.equal(page.data[0]?.before.positionHint, "Top");
+  assert.deepEqual(page.data[1]?.reassignment, { from: "Unknown Wine", to: "NV Other" });
+  assert.ok(page.data.every((entry) => entry.occurredOn === null));
+  f.sqlite.exec("update wine_vintages set display_name='Reserve',vintage_label='2020'");
+  const ambiguous = bottleHistoryPageSchema.parse(await (await read()).json());
+  assert.deepEqual(ambiguous.data[1]?.reassignment, {
+    from: "2020 Reserve (wine)",
+    to: "2020 Reserve (another)",
+  });
+  f.sqlite.exec("delete from bottles where id='bottle'");
+  assert.equal((await read()).status, 404);
 });

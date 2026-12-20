@@ -18,7 +18,7 @@ import {
   type InventorySummaryItem,
   type LocationItem,
 } from "./inventory-model.ts";
-import { physicalStockStatus } from "./StockActions.tsx";
+import { bottleStatusLabel, physicalStockStatus } from "./StockActions.tsx";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import { RackMove } from "./RackMove.tsx";
 
@@ -64,7 +64,7 @@ export function InventoryArea({
     <section className="workspace inventory-workspace" aria-labelledby="inventory-title">
       <InventoryHeader
         queue={queue}
-        consumed={inventoryStatus === "consumed"}
+        status={inventoryStatus}
         canAdd={editableSiteIds.size > 0 && !queue && inventoryStatus === "in_stock"}
         onAddBottle={onAddBottle}
         onOpenPhotos={onOpenPhotos}
@@ -178,14 +178,18 @@ function EmptyInventory({
         onCreateSite === undefined
           ? inventoryStatus === "consumed"
             ? "Bottles marked consumed appear here. Clear the active filters to see more."
-            : "Catalogue bottles with drink windows and locations, or clear the active filters."
+            : inventoryStatus === "removed"
+              ? "Bottles recorded as missing, given away, sold or broken appear here."
+              : "Catalogue bottles with drink windows and locations, or clear the active filters."
           : "Create a site such as Home to start cataloguing your bottles. Storage locations are optional."
       }
       title={
         onCreateSite === undefined
           ? inventoryStatus === "consumed"
             ? "No matching consumed bottles"
-            : "No matching bottles"
+            : inventoryStatus === "removed"
+              ? "No matching removed bottles"
+              : "No matching bottles"
           : "Start your cellar"
       }
     />
@@ -268,10 +272,12 @@ function StorageInventory({
                         <h5>{bottleTitle(item)}</h5>
                         <Badge
                           label={
-                            item.status === "consumed" ? "Consumed" : drinkLabel(item.drinkStatus)
+                            item.status === "in_stock"
+                              ? drinkLabel(item.drinkStatus)
+                              : bottleStatusLabel(item.status)
                           }
                           variant={
-                            item.status === "consumed" ? "neutral" : badgeVariant(item.drinkStatus)
+                            item.status === "in_stock" ? badgeVariant(item.drinkStatus) : "neutral"
                           }
                         />
                       </div>

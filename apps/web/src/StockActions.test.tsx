@@ -214,9 +214,10 @@ it("requires an explicit reason to remove a selected reserved bottle by its stor
   expect(commands).toHaveLength(0);
   await user.click(screen.getByRole("combobox", { name: "Removal reason" }));
   await user.click(await screen.findByRole("option", { name: "Given away" }));
+  await user.type(screen.getByLabelText("Removed on (optional)"), "2026-02-28");
   await user.click(screen.getByRole("button", { name: "Remove 1 bottle" }));
   expect(commands[0]).toMatchObject({
-    action: { kind: "remove", reason: "given_away" },
+    action: { kind: "remove", reason: "given_away", occurredOn: "2026-02-28" },
     lines: [{ id: "../long", stockRevision: 8 }],
   });
 });

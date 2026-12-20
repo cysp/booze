@@ -63,6 +63,13 @@ export const reasons = [
   { value: "missing", label: "Missing" },
 ] as const;
 
+export function bottleStatusLabel(status: string): string {
+  if (status === "in_stock") return "In stock";
+  if (status === "consumed") return "Consumed";
+  if (status === "removed") return "Removed";
+  return reasons.find((reason) => reason.value === status)?.label ?? status;
+}
+
 function groupLine(wineVintageId: string, group: Group, kind: Kind, choice: Choice): StockLine {
   const { storageLocationId, volumeMl, stockKey } = group;
   const pick =
@@ -200,6 +207,7 @@ function StockForm({
     single ? new Map([[0, { quantity: "1", all: false }]]) : new Map(),
   );
   const [value, setValue] = useState("");
+  const [occurredOn, setDate] = useState("");
   const [note, setNote] = useState("");
   const exact = "stock" in source ? null : source;
   const { lines, paths, invalid, total } = selectedLines({
@@ -301,6 +309,7 @@ function StockForm({
           onChange={setValue}
         />
       ) : null}
+      <EventDate kind={kind} value={occurredOn} onChange={setDate} />
       {isCount ? (
         <>
           <TextInput
@@ -341,7 +350,7 @@ function StockForm({
             source.siteId,
             description,
             lines,
-            action,
+            datedAction(action, occurredOn),
             confirmation(action, total, bottleTitle(source), locations),
           );
           const details = event.currentTarget.closest("details");
@@ -544,5 +553,35 @@ function SourceChoice({
         </p>
       ) : null}
     </div>
+  );
+}
+
+export function datedAction(action: StockAction, occurredOn: string): StockAction {
+  return (action.kind === "drink" || action.kind === "remove") && occurredOn !== ""
+    ? { ...action, occurredOn }
+    : action;
+}
+
+export function EventDate({
+  kind,
+  value,
+  onChange,
+}: {
+  readonly kind: Kind;
+  readonly value: string;
+  readonly onChange: (date: string) => void;
+}): ReactElement | null {
+  if (kind !== "drink" && kind !== "remove") return null;
+  return (
+    <label className="event-date">
+      {kind === "drink" ? "Consumed on" : "Removed on"} (optional)
+      <input
+        type="date"
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      />
+    </label>
   );
 }

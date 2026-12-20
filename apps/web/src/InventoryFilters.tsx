@@ -4,7 +4,7 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useMemo, useState, type ReactElement } from "react";
 import { CellarIcon } from "./CellarIcon.tsx";
-import type { InventoryPage } from "../shared/inventory-queries.ts";
+import { inventoryStatusSchema, type InventoryPage } from "../shared/inventory-queries.ts";
 import { drinkStatuses } from "../shared/drink-status.ts";
 import { drinkLabel, siteLabel, type LocationItem, type SiteItem } from "./inventory-model.ts";
 import type { CatalogueUrlController } from "./useCatalogueUrlState.ts";
@@ -159,13 +159,12 @@ export function InventoryFilters({
             label="Inventory status"
             value={inventoryStatus}
             onChange={(value: string) => {
-              if (value === "in_stock" || value === "consumed") {
-                setInventoryStatus(value);
-              }
+              setInventoryStatus(inventoryStatusSchema.parse(value));
             }}
           >
             <SegmentedControlItem label="In stock" value="in_stock" />
             <SegmentedControlItem label="Consumed" value="consumed" />
+            <SegmentedControlItem label="Removed" value="removed" />
           </SegmentedControl>
         </div>
 
