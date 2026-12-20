@@ -166,7 +166,7 @@ export function useBottleController({
       const item = await readBottleDetails(target.id);
       if (detailView.current !== loading) return;
       showDialog({ kind: "details", item });
-      setStatus("Bottle details loaded.");
+      setStatus("");
     } catch {
       if (detailView.current !== loading) return;
       closeBottleDialog();

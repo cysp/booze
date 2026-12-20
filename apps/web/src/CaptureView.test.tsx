@@ -247,14 +247,17 @@ it("retries an unconfirmed queued start and offers cancellation while review is 
   });
   expect(screen.getByText(/Capture is saved and queued/u)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Review capture" })).not.toBeInTheDocument();
+  await user.click(screen.getByText("Manage capture"));
   expect(screen.getByRole("button", { name: "Delete capture" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(onRetry).toHaveBeenCalledExactlyOnceWith("capture-1");
   expect(onImport).not.toHaveBeenCalled();
 });
 
-it("offers deletion for a queued capture with a blank stored error and hides Retry", () => {
+it("offers deletion for a queued capture with a blank stored error and hides Retry", async () => {
+  const user = userEvent.setup();
   renderCapture({ captures: [captureFixture({ status: "queued", errorMessage: " " })] });
+  await user.click(screen.getByText("Manage capture"));
   expect(screen.getByRole("button", { name: "Delete capture" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 });
@@ -437,6 +440,9 @@ describe("CaptureArea photo picker", () => {
     );
     renderCapture({ onDelete });
 
+    const manage = screen.getAllByText("Manage capture").at(-1);
+    if (!manage) throw new Error("Expected capture management");
+    await user.click(manage);
     const deleteTriggers = screen.getAllByRole("button", { name: "Delete capture" });
     const deleteTrigger = deleteTriggers.at(-1);
     if (deleteTrigger === undefined) {
@@ -823,6 +829,7 @@ it("retains an off-page review draft when capture deletion is cancelled", async 
   await openReview(user);
   await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "Keep pending correction");
   rerender(captureElement({ captures: [], onDelete }));
+  await user.click(screen.getByText("Manage capture"));
   await user.click(screen.getByRole("button", { name: "Delete capture" }));
   await user.click(
     within(screen.getByRole("alertdialog", { name: "Delete this capture?" })).getByRole("button", {

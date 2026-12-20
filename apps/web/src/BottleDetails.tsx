@@ -11,6 +11,9 @@ import type {
 } from "./bottle-payload.ts";
 import {
   storageLocationLabel,
+  storagePath,
+  drinkWindow,
+  bottleTitle,
   type InventoryItem,
   type LocationItem,
   type SiteItem,
@@ -51,9 +54,12 @@ export function BottleDetails({
     setAction(null);
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        document
-          .querySelector<HTMLElement>(`[data-bottle-action='${returnAction.current ?? ""}']`)
-          ?.focus();
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-bottle-action='${returnAction.current ?? ""}']`,
+        );
+        const disclosure = trigger?.closest("details");
+        if (disclosure) disclosure.open = true;
+        trigger?.focus();
       });
     });
   }
@@ -66,7 +72,7 @@ export function BottleDetails({
     return (
       <DestructiveActionDialog
         actionLabel="Delete bottle"
-        description="This permanently removes this physical bottle and its inventory record. The shared wine facts, reviews and awards remain stored. This bottle’s extraction record is removed with the bottle. This action cannot be undone."
+        description={`${item.wineryName} · ${bottleTitle(item)} · ${storagePath(item, locations, sites)} · ${item.volumeMl} ml. This permanently removes bottle ${item.id} and its extraction record. The shared wine facts, reviews and awards remain stored. This action cannot be undone.`}
         failureMessage="Bottle was not deleted. Reopen the bottle to check its latest details before retrying."
         isOpen
         title="Delete this bottle?"
@@ -82,6 +88,9 @@ export function BottleDetails({
       <BottleStatusAction
         key={action}
         consume={action === "consume"}
+        item={item}
+        locations={locations}
+        sites={sites}
         onClose={returnToDetails}
         onAction={async () => onStatusChange(action === "consume" ? "consumed" : "in_stock")}
       />
@@ -118,82 +127,88 @@ export function BottleDetails({
       />
       <div className="form-stack bottle-details">
         {canEdit ? (
-          <div className="dialog-actions" aria-label="Bottle actions">
-            <Button
-              label="Add more of this wine"
-              onClick={() => {
-                onAddMore(item);
-              }}
-            />
-            {item.status === "in_stock" ? (
+          <>
+            <div className="dialog-actions bottle-quick-actions" aria-label="Bottle actions">
+              {item.status === "in_stock" ? (
+                <Button
+                  data-bottle-action="move"
+                  label="Move"
+                  onClick={() => {
+                    chooseAction("move");
+                  }}
+                />
+              ) : null}
+              {item.status === "consumed" ? (
+                <Button
+                  data-bottle-action="restore"
+                  label="Restore to inventory"
+                  onClick={() => {
+                    chooseAction("restore");
+                  }}
+                />
+              ) : item.status === "in_stock" ? (
+                <Button
+                  data-bottle-action="consume"
+                  label="Mark consumed"
+                  onClick={() => {
+                    chooseAction("consume");
+                  }}
+                />
+              ) : null}
               <Button
-                data-bottle-action="move"
-                label="Move"
+                label="Add more"
+                aria-label="Add more of this wine"
+                variant="ghost"
                 onClick={() => {
-                  chooseAction("move");
+                  onAddMore(item);
                 }}
               />
-            ) : null}
-            {item.status === "consumed" ? (
+            </div>
+            <details className="action-disclosure">
+              <summary>Manage bottle</summary>
+              <div className="card-actions">
+                <Button
+                  data-bottle-action="edit-bottle"
+                  label="Edit bottle facts"
+                  onClick={() => {
+                    chooseAction("edit-bottle");
+                  }}
+                />
+                <Button
+                  data-bottle-action="correct-wine"
+                  label="Correct shared wine"
+                  onClick={() => {
+                    chooseAction("correct-wine");
+                  }}
+                />
+                <Button
+                  data-bottle-action="reassign"
+                  label="Reassign this bottle"
+                  onClick={() => {
+                    chooseAction("reassign");
+                  }}
+                />
+              </div>
+              <p className="field-hint">
+                To fix the wine for all {item.wineBottleCount} linked{" "}
+                {item.wineBottleCount === 1 ? "bottle" : "bottles"}, choose Correct shared wine. If
+                only this bottle is misidentified, choose Reassign this bottle.
+              </p>
               <Button
-                data-bottle-action="restore"
-                label="Restore to inventory"
+                data-bottle-action="delete"
+                label="Delete bottle"
+                variant="ghost"
+                className="delete-trigger"
                 onClick={() => {
-                  chooseAction("restore");
+                  chooseAction("delete");
                 }}
               />
-            ) : item.status === "in_stock" ? (
-              <Button
-                data-bottle-action="consume"
-                label="Mark consumed"
-                onClick={() => {
-                  chooseAction("consume");
-                }}
-              />
-            ) : null}
-            <Button
-              data-bottle-action="edit-bottle"
-              label="Edit bottle facts"
-              onClick={() => {
-                chooseAction("edit-bottle");
-              }}
-            />
-            <Button
-              data-bottle-action="correct-wine"
-              label="Correct shared wine"
-              onClick={() => {
-                chooseAction("correct-wine");
-              }}
-            />
-            <Button
-              data-bottle-action="reassign"
-              label="Reassign this bottle"
-              onClick={() => {
-                chooseAction("reassign");
-              }}
-            />
-            <Button
-              data-bottle-action="delete"
-              label="Delete bottle"
-              variant="destructive"
-              onClick={() => {
-                chooseAction("delete");
-              }}
-            />
-          </div>
-        ) : null}
-        {canEdit ? (
-          <p className="field-hint">
-            To fix the wine for all {item.wineBottleCount} linked{" "}
-            {item.wineBottleCount === 1 ? "bottle" : "bottles"}, choose Correct shared wine. If only
-            this bottle is misidentified, choose Reassign this bottle.
-          </p>
+            </details>
+          </>
         ) : null}
         <FactSection
           title="Physical bottle"
           facts={[
-            ["Bottle ID", item.id],
-            ["Bottle number", item.bottleNumber],
             [
               "Status",
               item.status === "in_stock"
@@ -202,13 +217,16 @@ export function BottleDetails({
                   ? "Consumed"
                   : item.status,
             ],
+            ["Site", item.siteName],
+            ["Location", storageLocationLabel(item, locations) ?? "No storage location"],
+            ["Position note", item.positionHint],
             ["Bottle size (ml)", item.volumeMl],
+            ["Drink window", drinkWindow(item)],
+            ["Bottle number", item.bottleNumber],
+            ["Bottle ID", item.id],
             ["Barcode", item.barcode],
             ["Lot code", item.lotCode],
             ["Bottle notes", item.bottleNotes],
-            ["Site", item.siteName],
-            ["Location", storageLocationLabel(item, locations)],
-            ["Position note", item.positionHint],
             ["Added", item.createdAt],
           ]}
         />
@@ -238,8 +256,6 @@ export function BottleDetails({
             ["Colour", item.wineColor],
             ["Producer address", item.addressQualification],
             ["Alcohol (%)", item.alcoholPercent],
-            ["Drink from", item.drinkFromYear],
-            ["Drink to", item.drinkToYear],
           ]}
         />
         <FactSection
@@ -249,7 +265,7 @@ export function BottleDetails({
             ["Drinking advice", item.drinkingAdvice],
             ["Label text", item.labelText],
             ["Wine notes", item.wineNotes],
-            ["Source URL", <SourceValue key="wine-source" value={item.sourceUrl} />],
+            ["Source URL", sourceValue(item.sourceUrl)],
           ]}
         />
         <details className="form-section">
@@ -305,7 +321,7 @@ export function BottleDetails({
                   ["Rating", review.ratingText],
                   ["Rating value", review.ratingValue],
                   ["Rating scale", review.ratingScale],
-                  ["Source URL", <SourceValue key={review.id} value={review.sourceUrl} />],
+                  ["Source URL", sourceValue(review.sourceUrl)],
                   ["Reviewed", review.reviewedAt],
                   ["Provenance", review.provenance],
                   ["Notes", review.notes],
@@ -332,7 +348,7 @@ export function BottleDetails({
                   ["Award body", award.awardBody],
                   ["Category", award.category],
                   ["Points", award.points],
-                  ["Source URL", <SourceValue key={award.id} value={award.sourceUrl} />],
+                  ["Source URL", sourceValue(award.sourceUrl)],
                   ["Provenance", award.provenance],
                   ["Notes", award.notes],
                   ["Created", award.createdAt],
@@ -353,17 +369,19 @@ function FactSection({
 }: {
   readonly title: string;
   readonly facts: readonly (readonly [string, ReactNode])[];
-}): ReactElement {
+}): ReactElement | null {
+  const recorded = facts.filter(
+    ([, value]) => value !== null && value !== undefined && value !== "",
+  );
+  if (recorded.length === 0) return null;
   return (
     <section className="form-section">
       <h3>{title}</h3>
       <dl className="bottle-details-facts">
-        {facts.map(([label, value]) => (
+        {recorded.map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>
-            <dd>
-              {value === null || value === undefined || value === "" ? "Not recorded" : value}
-            </dd>
+            <dd>{value}</dd>
           </div>
         ))}
       </dl>
@@ -371,8 +389,8 @@ function FactSection({
   );
 }
 
-function SourceValue({ value }: { readonly value: string | null }): ReactElement {
-  if (value === null || value === "") return <>Not recorded</>;
+function sourceValue(value: string | null): ReactNode {
+  if (value === null || value === "") return null;
   return /^https?:\/\//iu.test(value) ? (
     <a href={value} target="_blank" rel="noopener noreferrer">
       {value}
@@ -384,10 +402,16 @@ function SourceValue({ value }: { readonly value: string | null }): ReactElement
 
 function BottleStatusAction({
   consume,
+  item,
+  locations,
+  sites,
   onAction,
   onClose,
 }: {
   readonly consume: boolean;
+  readonly item: InventoryItem;
+  readonly locations: readonly LocationItem[];
+  readonly sites: readonly SiteItem[];
   readonly onAction: () => Promise<boolean>;
   readonly onClose: () => void;
 }): ReactElement {
@@ -428,6 +452,17 @@ function BottleStatusAction({
           if (!open && !pendingRef.current) onClose();
         }}
       />
+      <div className="selected-wine">
+        <strong>
+          {item.wineryName} · {bottleTitle(item)}
+        </strong>
+        <p>
+          {storagePath(item, locations, sites)} · {item.volumeMl} ml
+        </p>
+        <p className="field-hint">
+          Bottle ID <bdi>{item.id}</bdi>
+        </p>
+      </div>
       <p>
         {consume
           ? "This physical bottle will leave in-stock inventory and remain available in consumed history. Its wine facts and source evidence stay stored."

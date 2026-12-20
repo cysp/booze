@@ -81,11 +81,12 @@ describe("direct bottle detail and explicit mutations", () => {
       act(() => {
         result.current.openAddBottle(source === "storage" ? locationsFixture[1] : undefined);
       });
+      shared.setStatus.mockClear();
       detail.resolve(Response.json({ data: inventoryItemFixture() }));
       await act(async () => {
         await opening;
       });
-      expect(shared.setStatus).not.toHaveBeenCalledWith("Bottle details loaded.");
+      expect(shared.setStatus).not.toHaveBeenCalled();
       expect(result.current.dialog).toEqual({ kind: "add" });
       if (source === "storage")
         expect(result.current.addAction.form.storageLocationId).toBe("location-top");

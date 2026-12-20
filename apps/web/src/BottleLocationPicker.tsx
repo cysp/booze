@@ -61,6 +61,7 @@ export function BottleLocationPicker({
         : {})}
       isDisabled={sites.length === 0}
       label="Bottle location"
+      renderValue={(option) => <span className="bottle-destination">{option.label}</span>}
       options={options}
       placeholder={
         sites.length === 0

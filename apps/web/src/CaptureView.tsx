@@ -44,6 +44,7 @@ import { useCapturePhotos, useCaptureReviews } from "./CaptureDrafts.tsx";
 import { CaptureReview } from "./CaptureReview.tsx";
 
 type CaptureAreaProps = {
+  readonly focusQueue?: boolean;
   readonly onShowAll: () => void;
   readonly onAddBottle?: () => void;
   readonly linkedCapture?: CaptureLink | undefined;
@@ -97,6 +98,7 @@ export type CaptureSubmitResult =
     };
 
 export function CaptureArea({
+  focusQueue = false,
   linkedCapture,
   onShowAll,
   onAddBottle,
@@ -149,14 +151,19 @@ export function CaptureArea({
       <div className="workspace-header">
         <div>
           <h2 id="capture-title">Photograph bottles</h2>
-          <p>One wine at a time. Keep taking photos while earlier labels are read.</p>
+          <p>Photograph one wine at a time. Review the details before adding bottles.</p>
         </div>
         <div className="card-actions">
           {counts.actionable + counts.processing > 0 ? (
             <Button
               variant="secondary"
-              label={`Review queue (${counts.actionable + counts.processing})`}
+              label={
+                counts.actionable > 0
+                  ? `Review photos (${counts.actionable})`
+                  : `Processing (${counts.processing})`
+              }
               onClick={() => {
+                if (view === "all") onViewChange?.("action");
                 document.querySelector<HTMLElement>("#capture-queue")?.focus();
               }}
             />
@@ -183,6 +190,7 @@ export function CaptureArea({
       )}
 
       <CaptureDashboard
+        focusQueue={focusQueue}
         captures={captures}
         counts={counts}
         totalCount={totalCount}
@@ -310,7 +318,7 @@ function CaptureForm({
         isLoading={isSaving}
         label="Submit capture"
         type="submit"
-        variant="primary"
+        variant={files.length === 0 ? "secondary" : "primary"}
       />
       {submitResult === null ||
       (submitResult.kind !== "pending" && submitResult.kind !== "failed") ||
@@ -527,7 +535,7 @@ function LinkedCaptureReview({
           ) : null}
         </>
       ) : null}
-      <Button label="Refresh capture details" isDisabled={busy} onClick={refresh} />
+      <Button variant="ghost" label="Refresh capture details" isDisabled={busy} onClick={refresh} />
     </section>
   );
 }
@@ -562,7 +570,7 @@ function PhotoPicker({
       <div className="capture-file-control">
         <div>
           <label htmlFor="capture-bottle-photos">
-            Bottle photos <span>Required</span>
+            Bottle photos <span>· Required</span>
           </label>
           <p id="capture-bottle-photos-description">
             Front, back or detail of the same wine. {files.length} of {MAX_CAPTURE_FILES} selected.
@@ -673,6 +681,7 @@ function SelectedPhoto({
 }
 
 function CaptureDashboard({
+  focusQueue,
   captures,
   counts,
   totalCount,
@@ -691,6 +700,7 @@ function CaptureDashboard({
   onSaveReview,
   onRetry,
 }: {
+  readonly focusQueue: boolean;
   readonly captures: readonly CaptureSummary[];
   readonly counts: CaptureCounts;
   readonly totalCount: number;
@@ -716,6 +726,12 @@ function CaptureDashboard({
   const [deletingCapture, setDeletingCapture] = useState<CaptureSummary | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusQueue) {
+      sectionHeadingRef.current?.focus();
+      sectionHeadingRef.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [focusQueue, view]);
   const displayed = captures.filter(
     (capture) => actualView === "all" || capture.status !== "imported",
   );
@@ -810,7 +826,7 @@ function CaptureDashboard({
       {deletingCapture === null ? null : (
         <DestructiveActionDialog
           actionLabel="Delete capture"
-          description="This permanently removes the capture, its images, and processing history. This action cannot be undone."
+          description={`${photoDate(deletingCapture)} · ${destination(deletingCapture)} · ${deletingCapture.id}. This permanently removes the capture, its images and processing history. This action cannot be undone.`}
           fallbackFocus={() => sectionHeadingRef.current}
           failureMessage="Delete failed. Try again."
           isOpen
@@ -902,6 +918,19 @@ function CaptureCard({
     }
   }
 
+  const retryButton =
+    canWrite && (canReview || queuedStartUnconfirmed) ? (
+      <Button
+        isDisabled={actionsDisabled || hasUnsavedReview || isReviewBusy}
+        isLoading={retryState === "pending"}
+        label="Retry"
+        variant={status === "needs_review" ? "ghost" : "secondary"}
+        onClick={() => {
+          void retry();
+        }}
+      />
+    ) : null;
+
   return (
     <article
       className={`capture-card capture-${status}`}
@@ -910,7 +939,7 @@ function CaptureCard({
     >
       <div className="card-title">
         <div>
-          <h3>{detail === null ? `Capture ${capture.id.slice(0, 8)}` : captureTitle(detail)}</h3>
+          <h3>{detail === null ? photoDate(capture) : captureTitle(detail)}</h3>
           <p>{destination(capture)}</p>
         </div>
         <Badge label={captureStatus(status).label} variant={captureStatus(status).badge} />
@@ -963,6 +992,7 @@ function CaptureCard({
         </p>
       ) : null}
       <Button
+        variant={opened ? "ghost" : "secondary"}
         label={opened ? "Close details" : canReview ? "Review capture" : "View capture details"}
         isDisabled={opened && (hasUnsavedReview || isReviewBusy || retryState === "pending")}
         onClick={() => {
@@ -993,30 +1023,24 @@ function CaptureCard({
       {opened && detail !== null ? (
         <AddedBottles capture={detail} onOpenBottle={onOpenBottle} />
       ) : null}
-      <div className="card-actions">
-        {canWrite && (canReview || queuedStartUnconfirmed) ? (
-          <Button
-            isDisabled={actionsDisabled || hasUnsavedReview || isReviewBusy}
-            isLoading={retryState === "pending"}
-            label="Retry"
-            size="sm"
-            onClick={() => {
-              void retry();
-            }}
-          />
-        ) : null}
-        {canWrite && deletable ? (
-          <Button
-            isDisabled={actionsDisabled || isReviewBusy}
-            label="Delete capture"
-            size="sm"
-            variant="destructive"
-            onClick={(event: MouseEvent<HTMLButtonElement>) => {
-              onRequestDelete(capture, event.currentTarget);
-            }}
-          />
-        ) : null}
-      </div>
+      {status === "needs_review" ? null : retryButton}
+      {canWrite && deletable ? (
+        <details className="action-disclosure">
+          <summary>Manage capture</summary>
+          <div className="card-actions">
+            {status === "needs_review" ? retryButton : null}
+            <Button
+              isDisabled={actionsDisabled || isReviewBusy}
+              label="Delete capture"
+              className="delete-trigger"
+              variant="ghost"
+              onClick={(event: MouseEvent<HTMLButtonElement>) => {
+                onRequestDelete(capture, event.currentTarget);
+              }}
+            />
+          </div>
+        </details>
+      ) : null}
       {retryState === "failed" ? (
         <Banner aria-live="assertive" status="error" title="Retry failed. Try again." />
       ) : null}
@@ -1139,9 +1163,16 @@ function CapturePhotoById({
   );
 }
 
+const photoTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function photoDate(capture: CaptureSummary | CaptureResource): string {
+  const date = new Date(capture.createdAt);
+  return Number.isNaN(date.getTime()) ? `Photos · ${capture.id.slice(-8)}` : photoTime.format(date);
+}
+
 function captureTitle(capture: CaptureResource): string {
   const candidate = candidateLabel(capture.reviewCandidate ?? capture.latestRun?.importCandidate);
-  return candidate === "No candidate yet" ? `Capture ${capture.id.slice(0, 8)}` : candidate;
+  return candidate === "No candidate yet" ? photoDate(capture) : candidate;
 }
 
 function candidateLabel(value: unknown): string {

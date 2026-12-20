@@ -64,6 +64,16 @@
     border-color: currentColor;
   }
 
+  .browse-action:not([aria-expanded="true"]) {
+    background: var(--color-neutral);
+    border-color: transparent;
+  }
+
+  .repeat-stock summary {
+    color: var(--color-accent);
+    border-color: transparent;
+  }
+
   @media (hover: hover) {
     :is(.browse-action, .filter-chip, .filter-toggle, .repeat-stock summary):hover {
       background-color: var(--color-neutral);
@@ -73,15 +83,41 @@
 
   .active-filters button {
     padding-inline: var(--spacing-2);
-    font-size: var(--text-body-size);
+    font-size: 0.875rem;
   }
 
+  .active-filters .astryx-button {
+    color: var(--color-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .photo-work {
+    color: var(--color-accent);
+    display: flex;
+    text-align: left;
+    align-items: center;
+    gap: var(--spacing-2);
+    padding: var(--spacing-2) var(--spacing-3);
+    background: var(--cellar-tint);
+    border-radius: var(--radius-element);
+    border: 0;
+    min-height: 44px;
+    cursor: pointer;
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+  }
+  .photo-work .cellar-icon:last-child {
+    margin-inline-start: auto;
+  }
+  .inventory-modes {
+    display: grid;
+    gap: var(--spacing-2);
+  }
   .filter-toggle {
     display: none;
   }
 
-  .filter-label,
-  .filter-summary {
+  .filter-label {
     display: flex;
     align-items: center;
     gap: var(--spacing-2);
@@ -93,7 +129,7 @@
     color: var(--color-accent);
   }
 
-  .filter-toggle[aria-expanded="true"] .filter-summary .cellar-icon {
+  .filter-toggle[aria-expanded="true"] > .cellar-icon {
     transform: rotate(180deg);
   }
 
@@ -147,8 +183,7 @@
 
   .wine-window,
   .result-count,
-  .queue-order,
-  .filter-summary {
+  .queue-order {
     color: var(--color-text-secondary);
     font-size: var(--text-supporting-size);
     font-weight: var(--text-supporting-weight);
@@ -189,7 +224,8 @@
       column-gap: var(--spacing-8);
     }
 
-    .inventory-workspace .workspace-header {
+    .inventory-workspace .workspace-header,
+    .photo-work {
       grid-column: 1 / -1;
     }
 
@@ -208,11 +244,6 @@
   }
 
   @media (min-width: 761px) and (max-width: 959px) {
-    .inventory-controls {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
     .inventory-options .filter-row {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -243,8 +274,21 @@
       display: none;
     }
 
+    .inventory-modes [role="radio"] {
+      padding-inline: var(--spacing-1);
+      min-height: 36px;
+    }
+    .inventory-modes .filter-toggle:not(:only-child) > .cellar-icon {
+      display: none;
+    }
+    .inventory-modes:has(.filter-toggle:not(:only-child)) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
     .filter-toggle {
       display: flex;
+      padding-inline: var(--spacing-2);
+      gap: var(--spacing-1);
     }
 
     .inventory-workspace

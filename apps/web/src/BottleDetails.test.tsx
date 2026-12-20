@@ -130,6 +130,7 @@ describe("read-only bottle details", () => {
     const user = userEvent.setup();
     const shared = props();
     render(<BottleDetails {...shared} />);
+    await user.click(screen.getByText("Manage bottle"));
     await user.click(screen.getByRole("button", { name: "Edit bottle facts" }));
     await user.type(screen.getByRole("textbox", { name: "Bottle notes" }), "Unsaved");
     expect(screen.queryByRole("button", { name: "Correct shared wine" })).not.toBeInTheDocument();
@@ -205,6 +206,7 @@ describe("read-only bottle details", () => {
     const user = userEvent.setup();
     const shared = props();
     render(<BottleDetails {...shared} />);
+    await user.click(screen.getByText("Manage bottle"));
     await user.click(screen.getByRole("button", { name: "Delete bottle" }));
     expect(shared.onDelete).not.toHaveBeenCalled();
     const confirmation = screen.getByRole("alertdialog", { name: "Delete this bottle?" });

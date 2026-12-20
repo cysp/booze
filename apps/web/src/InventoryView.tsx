@@ -4,7 +4,7 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import type { ReactElement } from "react";
-import { CellarIcon } from "./CellarIcon.tsx";
+import { InventoryHeader, type InventoryActions } from "./InventoryHeader.tsx";
 import { InventoryFilters, type InventoryControls } from "./InventoryFilters.tsx";
 import {
   bottleTitle,
@@ -22,15 +22,15 @@ import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import type { InventoryPage, WineInventoryPage } from "../shared/inventory-queries.ts";
 import { badgeVariant, WineInventory, type WineContext } from "./WineInventory.tsx";
 
-type InventoryAreaProps = Omit<WineContext, "queue"> & {
-  readonly page: InventoryPage | WineInventoryPage | null;
-  readonly controls: InventoryControls;
-  readonly isLoading?: boolean;
-  readonly isLoadingMore?: boolean;
-  readonly onLoadMore: () => Promise<unknown>;
-  readonly onCreateSite?: (() => void) | undefined;
-  readonly onAddBottle: () => void;
-};
+type InventoryAreaProps = InventoryActions &
+  Omit<WineContext, "queue"> & {
+    readonly page: InventoryPage | WineInventoryPage | null;
+    readonly controls: InventoryControls;
+    readonly isLoading?: boolean;
+    readonly isLoadingMore?: boolean;
+    readonly onLoadMore: () => Promise<unknown>;
+    readonly onCreateSite?: (() => void) | undefined;
+  };
 
 export function InventoryArea({
   controls,
@@ -46,6 +46,8 @@ export function InventoryArea({
   editableSiteIds,
   locations,
   onAddBottle,
+  onOpenPhotos,
+  photoCounts,
   onOpenBottle,
 }: InventoryAreaProps): ReactElement {
   const { drinkStatusFilter, inventoryStatus } = controls;
@@ -54,23 +56,14 @@ export function InventoryArea({
   const visible = page?.data.length ?? 0;
   return (
     <section className="workspace inventory-workspace" aria-labelledby="inventory-title">
-      <div className="workspace-header">
-        <div>
-          <h2 id="inventory-title">
-            {drinkStatusFilter === "queue" ? "Drink queue" : "Browse bottles"}
-          </h2>
-        </div>
-        {editableSiteIds.size === 0 ? null : (
-          <Button
-            id="add-bottle-trigger"
-            label="Add bottle"
-            icon={<CellarIcon name="plus" />}
-            variant="primary"
-            onClick={onAddBottle}
-          />
-        )}
-      </div>
-
+      <InventoryHeader
+        queue={queue}
+        consumed={inventoryStatus === "consumed"}
+        canAdd={editableSiteIds.size > 0 && !queue && inventoryStatus === "in_stock"}
+        onAddBottle={onAddBottle}
+        onOpenPhotos={onOpenPhotos}
+        photoCounts={photoCounts}
+      />
       <div className="inventory-filters">
         <InventoryFilters
           controls={controls}
