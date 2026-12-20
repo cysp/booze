@@ -135,7 +135,7 @@ export function authorisedBottleQuery<TSelection extends SelectedFieldsFlat>({
 }: {
   readonly database: BoozeDatabase;
   readonly columns: TSelection;
-  readonly userId: string;
+  readonly userId: string | SQL;
   readonly where?: SQL | undefined;
 }) {
   return database

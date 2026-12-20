@@ -1,4 +1,5 @@
 // oxlint-disable import/max-dependencies -- Tests exercise the authenticated HTTP adapter and injected D1 interleavings.
+import { rackCheckSchema } from "../shared/rack-check.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Hono } from "hono";
@@ -521,3 +522,124 @@ async function rackPreview(d1: D1Database) {
     { DB: d1 },
   );
 }
+
+async function checkRack(
+  d1: D1Database,
+  rackId = "rack",
+  tracked: string[] = [],
+  actor = "tester",
+) {
+  return app.request(
+    "http://localhost/api/stock/rack-check",
+    {
+      method: "POST",
+      headers: { "x-dev-user": actor, "content-type": "application/json" },
+      body: JSON.stringify({ siteId: "site", rackId, tracked }),
+    },
+    { DB: d1 },
+  );
+}
+await describe("rack checks", async () => {
+  await it("reads an empty rack and all direct stock without writing, even for a viewer", async () => {
+    const { db, d1 } = setup();
+    db.exec("update site_memberships set role='viewer'");
+    assert.equal((await checkRack(d1, "rack", [], "TESTER")).status, 404);
+    const empty = await checkRack(d1);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(rackCheckSchema.parse(await empty.json()).bottles, []);
+    db.exec(`insert into storage_locations(id,site_id,name,parent_id) values ('child','site','Inside','rack');
+      insert into wine_vintages(id,site_id,base_name,display_name,vintage_label) values ('hidden','other','Hidden','Hidden','Unknown');
+      insert into bottles(id,site_id,wine_vintage_id) values ('foreign','other','hidden');
+      update bottles set notes='Gift',bottle_number='17',reserved_for='Event' where id='new';
+      update bottles set status='consumed' where id='old';
+      insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('unknown','site','child'),('old','site','rack'),('new','site','rack');
+      with recursive seq(n) as (values (1) union all select n+1 from seq where n<103)
+        insert into bottles(id,site_id,wine_vintage_id) select 'bulk'||n,'site','wine' from seq;
+      insert into bottle_locations(bottle_id,site_id,storage_location_id) select id,site_id,'rack' from bottles where id like 'bulk%';`);
+    const changes = () => db.prepare("select total_changes() n").get()?.["n"];
+    const before = changes();
+    const rack = rackCheckSchema.parse(await (await checkRack(d1, "rack", ["foreign"])).json());
+    assert.equal(rack.canEdit, false);
+    assert.equal(rack.bottles.length, 104);
+    assert.equal(rack.bottles.find((b) => b.id === "new")?.bottleNotes, "Gift");
+    assert.equal(
+      rack.bottles.every((b) => b.storageLocationId === "rack"),
+      true,
+    );
+    const extra = rackCheckSchema.parse(await (await checkRack(d1, "rack", ["unknown"])).json());
+    assert.equal(extra.stockKey, rack.stockKey);
+    assert.equal(extra.bottles.find((b) => b.id === "unknown")?.storageLocationId, "child");
+    assert.equal((await checkRack(d1, "other-rack")).status, 404);
+    assert.equal(changes(), before);
+    db.exec("delete from site_memberships");
+    assert.equal((await checkRack(d1)).status, 404);
+    db.close();
+  });
+
+  await it("rejects count-preserving swaps, changed access and actions outside individual reconciliation", async () => {
+    const { db, d1, post, interleave } = setup();
+    db.exec(
+      "insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('old','site','rack'),('new','site','rack')",
+    );
+    const rack = rackCheckSchema.parse(await (await checkRack(d1)).json());
+    const missing = {
+      ...command({ kind: "remove", reason: "missing" }, { id: "old", stockRevision: 0 }),
+      expectedRack: { rackId: "rack", stockKey: rack.stockKey },
+    };
+    assert.equal((await post({ ...missing, action: { kind: "drink" } })).status, 400);
+    assert.equal((await post({ ...missing, filters: { query: "eligible" } })).status, 400);
+    assert.equal(
+      (await post({ ...missing, lines: [{ id: "unknown", stockRevision: 0 }] })).status,
+      409,
+    );
+    interleave("update site_memberships set role='viewer'");
+    assert.equal((await post(missing)).status, 403);
+    db.exec("update site_memberships set role='editor'");
+    interleave(
+      "delete from bottle_locations where bottle_id='new';insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('unknown','site','rack')",
+    );
+    assert.equal((await post(missing)).status, 409);
+    assert.equal(db.prepare("select count(*) n from stock_operations").get()?.["n"], 0);
+    assert.equal(
+      db.prepare("select count(*) n from bottles where status='in_stock'").get()?.["n"],
+      3,
+    );
+    db.close();
+  });
+  await it("rechecks the reviewed rack when an unrelated bottle moves, including at commit, and replays exactly once", async () => {
+    const { db, d1, post, interleave } = setup();
+    const rack = rackCheckSchema.parse(await (await checkRack(d1)).json());
+    const move = {
+      ...command({ kind: "move", storageLocationId: "rack" }, { id: "new", stockRevision: 0 }),
+      expectedRack: { rackId: "rack", stockKey: rack.stockKey },
+    };
+    interleave(
+      "insert into bottle_locations(bottle_id,site_id,storage_location_id) values ('old','site','rack')",
+    );
+    assert.equal((await post(move)).status, 409);
+    assert.equal((await post(move)).status, 409);
+    assert.equal(db.prepare("select count(*) n from stock_operations").get()?.["n"], 0);
+    const current = rackCheckSchema.parse(await (await checkRack(d1)).json());
+    const retry = {
+      ...move,
+      operationId: crypto.randomUUID(),
+      expectedRack: { rackId: "rack", stockKey: current.stockKey },
+    };
+    assert.equal((await post(retry)).status, 200);
+    assert.equal((await post(retry)).status, 200);
+    assert.equal(db.prepare("select count(*) n from stock_operations").get()?.["n"], 1);
+    assert.equal(db.prepare("select count(*) n from bottle_locations").get()?.["n"], 2);
+    const updated = rackCheckSchema.parse(await (await checkRack(d1)).json());
+    const missing = {
+      ...command({ kind: "remove", reason: "missing" }, { id: "old", stockRevision: 0 }),
+      expectedRack: { rackId: "rack", stockKey: updated.stockKey },
+    };
+    db.exec("update bottles set stock_revision=stock_revision+1 where id='new'");
+    assert.equal((await post(missing)).status, 409);
+    assert.equal(
+      db.prepare("select status from bottles where id='old'").get()?.["status"],
+      "in_stock",
+    );
+    db.close();
+  });
+});

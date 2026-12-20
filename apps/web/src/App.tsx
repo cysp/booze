@@ -5,7 +5,15 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { TopNav, TopNavHeading } from "@astryxdesign/core/TopNav";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactElement } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactElement,
+} from "react";
 
 import { DeliveryProvider, DeliveryProgress } from "./Delivery.tsx";
 import { StockFeedback } from "./StockFeedback.tsx";
@@ -23,6 +31,7 @@ import {
   useLocationController,
   useSiteController,
 } from "./useCatalogueControllers.ts";
+import type { CountDraft } from "./rack-count.ts";
 import type { AuthMode } from "./inventory-model.ts";
 
 type AppProps = {
@@ -35,6 +44,10 @@ type CatalogueProps = {
   readonly authControl: ReactElement;
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
 };
+
+const RackCheckDialog = lazy(async () => ({
+  default: (await import("./RackCheckDialog.tsx")).RackCheckDialog,
+}));
 
 const StockActivity = lazy(async () => ({
   default: (await import("./StockActivity.tsx")).StockActivity,
@@ -123,6 +136,7 @@ function CatalogueWorkspace({
   getAuthHeaders,
 }: CatalogueProps): ReactElement {
   const urlState = useCatalogueUrlState();
+  const [rackId, setRackId] = useState<string | null>(null);
   const [showActivity, setShowActivity] = useState(false);
   const inventoryQuery = useDebouncedQuery(urlState.filter);
   const [photoTask, setPhotoTask] = useState<"photograph" | "action" | "all">("photograph");
@@ -242,6 +256,13 @@ function CatalogueWorkspace({
                     },
                   },
                   {
+                    label: "Check a rack",
+                    icon: <CellarIcon name="checklist" />,
+                    onClick: () => {
+                      setRackId("");
+                    },
+                  },
+                  {
                     label: "Photo history",
                     icon: <CellarIcon name="photo" />,
                     onClick: () => {
@@ -321,6 +342,7 @@ function CatalogueWorkspace({
           <Suspense fallback={<p role="status">Loading cellar workspace…</p>}>
             {area === "inventory" ? (
               <InventoryArea
+                onCheckRack={setRackId}
                 stock={stock}
                 controls={urlState}
                 photoCounts={summary.captures}
@@ -399,6 +421,17 @@ function CatalogueWorkspace({
             )}
           </Suspense>
         </LazyLoadErrorBoundary>
+        <RackTool
+          rackId={rackId}
+          actor={additionScope}
+          sites={sites}
+          locations={locations}
+          stock={stock}
+          getAuthHeaders={getAuthHeaders}
+          onClose={() => {
+            setRackId(null);
+          }}
+        />
         <LazyLoadErrorBoundary
           description="Reload the application to reopen the bottle."
           title="Bottle details could not be loaded"
@@ -531,5 +564,25 @@ function CellarNavigation({
         />
       )}
     </div>
+  );
+}
+
+function RackTool({
+  rackId,
+  ...props
+}: Omit<ComponentProps<typeof RackCheckDialog>, "initialRack" | "unsaved"> & {
+  readonly rackId: string | null;
+}): ReactElement | null {
+  const [unsaved] = useState(() => new Map<string, CountDraft>());
+  if (rackId === null) return null;
+  return (
+    <LazyLoadErrorBoundary
+      title="Rack check could not be loaded"
+      description="Reload the application and try again."
+    >
+      <Suspense fallback={<p role="status">Opening rack…</p>}>
+        <RackCheckDialog initialRack={rackId} unsaved={unsaved} {...props} />
+      </Suspense>
+    </LazyLoadErrorBoundary>
   );
 }

@@ -14,10 +14,13 @@ const requestSchema = z.object({
   command: stockCommandSchema,
   description: z.string(),
   confirmation: z.string().optional(),
+  rackId: z.string().optional(),
 });
 type Request = z.infer<typeof requestSchema>;
 type Feedback = {
   readonly message: string;
+  readonly rackId?: string;
+  readonly siteId?: string;
   readonly failed?: boolean;
   readonly retry?: Request;
   readonly undo?: Request;
@@ -108,6 +111,7 @@ async function submit(request: Request, getAuthHeaders: AuthHeadersProvider): Pr
         ? `Moved ${data.quantity} ${data.quantity === 1 ? "bottle" : "bottles"}. The rest were already there.`
         : (request.confirmation ?? "Stock updated."),
     undo: {
+      rackId: request.rackId,
       description,
       command: { siteId: data.siteId, operationId: crypto.randomUUID(), undoOf: data.operationId },
     },
@@ -181,7 +185,11 @@ export function useStockController({
         result = unconfirmed(request);
       }
       if (active.current !== request) return;
-      display(result);
+      display(
+        request.rackId === undefined
+          ? result
+          : { ...result, rackId: request.rackId, siteId: request.command.siteId },
+      );
       if (result.retry) setStatus("");
       else await completeMutation({ refresh: "catalogue", successMessage: "" });
     } finally {

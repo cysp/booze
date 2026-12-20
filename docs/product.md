@@ -99,7 +99,7 @@ The app must:
 
 ## Bottle Management
 
-[Receiving and using stock](stock.md) defines delivery defaults, splits, quantity selection, reservations, put-away, removals, discrepancy reports and Undo.
+[Receiving and using stock](stock.md) defines delivery defaults, splits, quantity selection, reservations, put-away, removals, discrepancy reports, [rack checks](stock.md#check-a-rack) and Undo.
 
 The app must support:
 
