@@ -570,10 +570,10 @@ function CellarNavigation({
 function RackTool({
   rackId,
   ...props
-}: Omit<ComponentProps<typeof RackCheckDialog>, "initialRack" | "unsaved"> & {
+}: Omit<ComponentProps<typeof RackCheckDialog>, "initialRack" | "drafts"> & {
   readonly rackId: string | null;
 }): ReactElement | null {
-  const [unsaved] = useState(() => new Map<string, CountDraft>());
+  const [drafts] = useState(() => new Map<string, CountDraft | null>());
   if (rackId === null) return null;
   return (
     <LazyLoadErrorBoundary
@@ -581,7 +581,7 @@ function RackTool({
       description="Reload the application and try again."
     >
       <Suspense fallback={<p role="status">Opening rack…</p>}>
-        <RackCheckDialog initialRack={rackId} unsaved={unsaved} {...props} />
+        <RackCheckDialog initialRack={rackId} drafts={drafts} {...props} />
       </Suspense>
     </LazyLoadErrorBoundary>
   );
