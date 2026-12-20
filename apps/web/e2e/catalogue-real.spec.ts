@@ -153,6 +153,7 @@ test("persists physical bottle additions, moves, consumed history and restore th
   const consume = page.getByRole("dialog", { exact: true, name: "Mark consumed" });
   await expect(consume).toContainText(targetId);
   await expect(consume).toContainText("Second shelf / Target slot");
+  await consume.getByLabel("Consumed on (optional)").fill("2026-01-22");
   await consume.getByRole("button", { exact: true, name: "Mark consumed" }).click();
   await expect(detail).toBeHidden();
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
@@ -178,6 +179,11 @@ test("persists physical bottle additions, moves, consumed history and restore th
   detail = page.getByRole("dialog", { exact: true, name: "Bottle details" });
   await expect(detail.getByText("Target slot", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("phone-bottle-details.png") });
+  const history = detail.locator(".bottle-history");
+  await history.getByText("Bottle history").click();
+  await expect(history.locator("li").first()).toContainText("22 Jan 2026 · Entered");
+  await expect(history.locator("li").first()).not.toContainText("Selected by quantity");
+  await expect(history.locator("li").last()).toContainText("Target slot");
   await detail.getByRole("button", { exact: true, name: "Restore to inventory" }).click();
   const restore = page.getByRole("dialog", { exact: true, name: "Restore to inventory" });
   await expect(restore).toContainText(targetId);

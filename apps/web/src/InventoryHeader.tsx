@@ -1,3 +1,4 @@
+import type { InventoryStatus } from "../shared/inventory-queries.ts";
 import { AddBottleMenu } from "./AddBottleMenu.tsx";
 import type { ReactElement } from "react";
 import { CellarIcon } from "./CellarIcon.tsx";
@@ -10,21 +11,27 @@ export type InventoryActions = {
 
 export function InventoryHeader({
   queue,
-  consumed,
+  status,
   canAdd,
   onAddBottle,
   onOpenPhotos,
   photoCounts,
 }: InventoryActions & {
   readonly queue: boolean;
-  readonly consumed: boolean;
+  readonly status: InventoryStatus;
   readonly canAdd: boolean;
 }): ReactElement {
   return (
     <>
       <div className="workspace-header">
         <h2 id="inventory-title" tabIndex={canAdd ? undefined : -1}>
-          {queue ? "Drink queue" : consumed ? "Consumed bottles" : "Inventory"}
+          {queue
+            ? "Drink queue"
+            : status === "consumed"
+              ? "Consumed bottles"
+              : status === "removed"
+                ? "Removed bottles"
+                : "Inventory"}
         </h2>
         {canAdd ? (
           <AddBottleMenu
@@ -35,7 +42,7 @@ export function InventoryHeader({
           />
         ) : null}
       </div>
-      {photoCounts.actionable + photoCounts.processing > 0 && !queue && !consumed ? (
+      {photoCounts.actionable + photoCounts.processing > 0 && !queue && status === "in_stock" ? (
         <button
           className="photo-work"
           type="button"

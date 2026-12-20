@@ -2,6 +2,7 @@ import { createD1Client } from "@chikachow/booze-db";
 import { Hono } from "hono";
 
 import { rackSourceSchema, stockCommandSchema } from "../../shared/stock-actions.ts";
+import { queryBottleHistory, bottleHistoryQuerySchema } from "../api/bottle-history.ts";
 import { readRack } from "../api/rack-check.ts";
 import { rackCheckInput } from "../../shared/rack-check.ts";
 import { requireAuthenticatedUser, verifiedClerkUserId } from "../api/auth.ts";
@@ -22,6 +23,11 @@ async function stockContext(request: Request, env: Bindings) {
 }
 
 export const stockRoutes = new Hono<{ Bindings: Bindings }>()
+  .post("/bottles/history", async (context) => {
+    const { database, userId } = await stockContext(context.req.raw, context.env);
+    const input = bottleHistoryQuerySchema.parse(await readRequestJson(context.req.raw));
+    return context.json(await queryBottleHistory(database, userId, input));
+  })
   .post("/stock", async (context) => {
     const actor = await stockContext(context.req.raw, context.env);
     const command = stockCommandSchema.parse(await readRequestJson(context.req.raw));

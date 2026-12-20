@@ -28,10 +28,8 @@ export function allocationProblem(
   if (allocation.splits.reduce((sum, split) => sum + split.quantity, 0) !== quantity)
     return "The split quantities must add up to the total.";
   for (const [index, split] of allocation.splits.entries()) {
-    if (split.storageLocationId === null && (split.positionHint ?? "") !== "")
-      return "Choose a location before adding a position note.";
-    if (split.storageLocationId !== null && split.needsPutAway === true)
-      return "Choose a location or leave the bottles for putting away.";
+    const problem = placementProblem(split);
+    if (problem !== undefined) return problem;
     if (index === 0 && split.bottle !== undefined)
       return "Use the main bottle details for the first group.";
     const number = split.bottle?.bottleNumber ?? "";
@@ -42,5 +40,17 @@ export function allocationProblem(
       numbers.add(number);
     }
   }
+  return undefined;
+}
+
+export function placementProblem(split: {
+  readonly storageLocationId: string | null;
+  readonly positionHint?: string | null | undefined;
+  readonly needsPutAway?: boolean | undefined;
+}): string | undefined {
+  if (split.storageLocationId === null && (split.positionHint ?? "") !== "")
+    return "Choose a location before adding a position note.";
+  if (split.storageLocationId !== null && split.needsPutAway === true)
+    return "Choose a location or leave the bottles for putting away.";
   return undefined;
 }

@@ -1,4 +1,5 @@
 // oxlint-disable import/max-dependencies -- Tests exercise the authenticated HTTP adapter and injected D1 interleavings.
+import { bottleHistoryPageSchema } from "../shared/bottle-history.ts";
 import { rackCheckSchema } from "../shared/rack-check.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -642,4 +643,182 @@ await describe("rack checks", async () => {
     );
     db.close();
   });
+});
+
+async function history(
+  d1: ReturnType<typeof asD1>,
+  bottleId: string,
+  pageToken?: string,
+  actor = "tester",
+) {
+  return app.request(
+    "http://localhost/api/bottles/history",
+    {
+      method: "POST",
+      headers: { "x-dev-user": actor, "content-type": "application/json" },
+      body: JSON.stringify({ siteId: "site", bottleId, limit: 2, pageToken }),
+    },
+    { DB: d1 },
+  );
+}
+async function pageOfHistory(response: Response) {
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  return bottleHistoryPageSchema.parse(JSON.parse(body));
+}
+await it("shows changed physical facts across editors, with dated consumption and a separate reversal", async () => {
+  const { db, post, d1 } = setup();
+  const viewer = userIdForClerkUser("dev:reader");
+  db.prepare("insert into users(id,clerk_user_id) values(?, 'dev:reader')").run(viewer);
+  db.prepare("insert into site_memberships(site_id,user_id,role) values ('site',?,'viewer')").run(
+    viewer,
+  );
+  const line = { id: "old", stockRevision: 0 };
+  const reserve = command({ kind: "reserve", reservedFor: "Dinner" }, line);
+  const drink = command({ kind: "drink", occurredOn: "2025-01-20" }, { ...line, stockRevision: 1 });
+  for (const action of [reserve, drink, drink, undo(drink)]) {
+    const response = await post(action);
+    assert.equal(response.status, 200, await response.text());
+  }
+  const response = await history(d1, "old", undefined, "reader");
+  const raw = await response.clone().text();
+  for (const secret of [
+    drink.operationId,
+    reserve.operationId,
+    userIdForClerkUser("dev:tester"),
+    "cellar.",
+    "stockRevision",
+    "eligible",
+  ])
+    assert.ok(!raw.includes(secret), secret);
+  const first = await pageOfHistory(response);
+  assert.equal(first.acquisition.acquiredAt, "2020-01-01");
+  assert.equal(first.acquisition.initial, null);
+  assert.equal(first.totalCount, 3);
+  assert.deepEqual(
+    first.data.map((e) => [
+      e.reversal,
+      e.occurredOn,
+      e.before.status,
+      e.after.status,
+      e.after.reservedFor,
+    ]),
+    [
+      [true, null, "consumed", "in_stock", "Dinner"],
+      [false, "2025-01-20", "in_stock", "consumed", null],
+    ],
+  );
+  assert.ok(first.nextPageToken !== null);
+  const second = await pageOfHistory(await history(d1, "old", first.nextPageToken, "reader"));
+  assert.deepEqual(
+    second.data.map((e) => e.after.reservedFor),
+    ["Dinner"],
+  );
+  assert.equal(second.nextPageToken, null);
+  assert.equal((await history(d1, "unknown", first.nextPageToken, "reader")).status, 400);
+  const other = await pageOfHistory(await history(d1, "unknown"));
+  assert.equal(other.acquisition.acquiredAt, null);
+  assert.equal(other.totalCount, 0);
+  db.prepare("delete from site_memberships where user_id=?").run(viewer);
+  const denied = await history(d1, "old", first.nextPageToken, "reader");
+  assert.equal(denied.status, 404);
+  assert.deepEqual(await denied.json(), await (await history(d1, "missing")).json());
+  db.close();
+});
+
+await it("distinguishes explicitly unassigned storage from missing and contradictory acquisition facts", async (context) => {
+  const { db, d1 } = setup();
+  context.after(() => {
+    db.close();
+  });
+  const user = userIdForClerkUser("dev:tester");
+  db.prepare(
+    "insert into mcp_tool_audit_events(id,user_id,site_id,tool_name,target_kind,target_mcp_id,target_persisted_id,input_json,before_json,after_json,affected_record_count) values('add',?,'site','cellar.add_bottles','bottle','old','old','{}','{}','{}',1)",
+  ).run(user);
+  async function origin(facts: object) {
+    db.prepare("update mcp_tool_audit_events set after_json=? where id='add'").run(
+      JSON.stringify({ siteId: "site", bottleIds: ["old"], ...facts }),
+    );
+    return (await pageOfHistory(await history(d1, "old"))).acquisition.initial;
+  }
+  assert.equal((await origin({ storageLocationId: null }))?.storageLocationId, null);
+  for (const facts of [
+    {},
+    { allocation: { splits: [{ quantity: 1, storageLocationId: "rack", needsPutAway: true }] } },
+    { allocation: { splits: [{ quantity: 1, storageLocationId: null, positionHint: "A" }] } },
+  ])
+    assert.equal(await origin(facts), null, JSON.stringify(facts));
+});
+
+await it("recognises the original MCP move and consumption snapshots only with matching input and target", async (context) => {
+  const { db, d1 } = setup();
+  context.after(() => {
+    db.close();
+  });
+  const user = userIdForClerkUser("dev:tester");
+  const insert = db.prepare(
+    "insert into mcp_tool_audit_events(id,user_id,site_id,tool_name,target_kind,target_mcp_id,target_persisted_id,input_json,before_json,after_json,affected_record_count) values(?,?,'site',?,'bottle','old','old',?,?,?,1)",
+  );
+  insert.run(
+    "move",
+    user,
+    "cellar.set_bottle_location",
+    '{"bottleId":"old","position":"Top","storageLocationId":"location_1jxt4fnao5tnt"}',
+    '{"position":null,"storageLocationId":null}',
+    '{"position":"Top","storageLocationId":"location_1jxt4fnao5tnt"}',
+  );
+  for (const bottleId of ["old", "unknown"])
+    insert.run(
+      bottleId,
+      user,
+      "cellar.mark_bottle_consumed",
+      JSON.stringify({ bottleId }),
+      '{"status":"in_stock"}',
+      '{"status":"consumed"}',
+    );
+  const page = await pageOfHistory(await history(d1, "old"));
+  assert.equal(page.totalCount, 2);
+  assert.equal(page.data[0]?.after.status, "consumed");
+  assert.equal(page.data[1]?.after.positionHint, "Top");
+  assert.equal(page.data[1]?.after.storageLocationId, undefined);
+  assert.equal(page.data[1]?.before.storageLocationId, null);
+  assert.doesNotMatch(JSON.stringify(page), /location_1jxt4fnao5tnt/u);
+  assert.equal((await pageOfHistory(await history(d1, "unknown"))).totalCount, 0);
+});
+
+await it("retains the initial position when the original single-destination addition is moved later", async (context) => {
+  const { db, d1, post } = setup();
+  context.after(() => {
+    db.close();
+  });
+  const response = await app.request(
+    "http://localhost/api/additions/bottles",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-dev-user": "tester" },
+      body: JSON.stringify({
+        operationId: crypto.randomUUID(),
+        siteId: "site",
+        wineVintageId: "wine",
+        storageLocationId: "rack",
+        positionHint: "Top",
+        quantity: 1,
+      }),
+    },
+    { DB: d1 },
+  );
+  assert.equal(response.status, 201, await response.clone().text());
+  const id = db.prepare("select bottle_id from bottle_locations where position_hint='Top'").get()?.[
+    "bottle_id"
+  ];
+  assert.ok(typeof id === "string");
+  assert.equal(
+    (await post(command({ kind: "move", storageLocationId: null }, { id, stockRevision: 0 })))
+      .status,
+    200,
+  );
+  const page = await pageOfHistory(await history(d1, id));
+  assert.equal(page.acquisition.initial?.positionHint, "Top");
+  assert.equal(page.acquisition.initial?.storageLocationId, "rack");
+  assert.equal(page.data[0]?.after.storageLocationId, null);
 });

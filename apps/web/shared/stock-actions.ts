@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { entityIdSchema } from "./entity-id.ts";
 
+export const removalReasons = ["given_away", "broken", "sold", "missing"] as const;
+
 export const stockActionSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("drink") }),
+  z.strictObject({ kind: z.literal("drink"), occurredOn: z.iso.date().optional() }),
   z
     .strictObject({
       kind: z.literal("move"),
@@ -16,7 +18,8 @@ export const stockActionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("release") }),
   z.strictObject({
     kind: z.literal("remove"),
-    reason: z.enum(["given_away", "broken", "sold", "missing"]),
+    occurredOn: z.iso.date().optional(),
+    reason: z.enum(removalReasons),
   }),
   z.strictObject({
     kind: z.literal("count"),

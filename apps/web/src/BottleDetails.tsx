@@ -3,7 +3,15 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { useRef, useState, type ReactElement, type ReactNode } from "react";
-import { StockActions, physicalStockStatus, type StockController } from "./StockActions.tsx";
+import { BottleHistory } from "./BottleHistory.tsx";
+import {
+  EventDate,
+  datedAction,
+  bottleStatusLabel,
+  StockActions,
+  physicalStockStatus,
+  type StockController,
+} from "./StockActions.tsx";
 import { LabelEvidence } from "./LabelEvidence.tsx";
 import { BottleModal } from "./BottleModal.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
@@ -93,18 +101,19 @@ export function BottleDetails({
       <BottleStatusAction
         key={action}
         consume={action === "consume"}
+        canDate={stock !== undefined && item.stockRevision !== undefined}
         item={item}
         locations={locations}
         sites={sites}
         onClose={returnToDetails}
-        onAction={async () => {
+        onAction={async (occurredOn) => {
           if (action === "consume" && stock && item.stockRevision !== undefined) {
             if (stock.blocked) return false;
             void stock.change(
               item.siteId,
               `Drink one · ${bottleTitle(item)} · ${item.id}`,
               [{ id: item.id, stockRevision: item.stockRevision }],
-              { kind: "drink" },
+              datedAction({ kind: "drink" }, occurredOn),
               `Marked ${bottleTitle(item)} as consumed.`,
             );
             onClose();
@@ -151,7 +160,7 @@ export function BottleDetails({
         role="group"
       >
         {physicalStockStatus(item) === "" ? null : <strong>{physicalStockStatus(item)}</strong>}
-        {canEdit ? (
+        {canEdit && ["in_stock", "consumed"].includes(item.status) ? (
           <>
             <div className="dialog-actions bottle-quick-actions" aria-label="Bottle actions">
               {item.status === "in_stock" ? (
@@ -241,6 +250,13 @@ export function BottleDetails({
             </details>
           </>
         ) : null}
+        <BottleHistory
+          key={item.id}
+          bottleId={item.id}
+          siteId={item.siteId}
+          getAuthHeaders={getAuthHeaders}
+          locations={locations}
+        />
         <LabelEvidence
           siteId={item.siteId}
           wineVintageId={item.wineVintageId}
@@ -250,14 +266,7 @@ export function BottleDetails({
         <FactSection
           title="Physical bottle"
           facts={[
-            [
-              "Status",
-              item.status === "in_stock"
-                ? "In stock"
-                : item.status === "consumed"
-                  ? "Consumed"
-                  : item.status,
-            ],
+            ["Status", bottleStatusLabel(item.status)],
             ["Acquired", item.acquiredAt],
             ["Supplier", item.supplier],
             ["Site", item.siteName],
@@ -444,6 +453,7 @@ function sourceValue(value: string | null): ReactNode {
 }
 
 function BottleStatusAction({
+  canDate,
   consume,
   item,
   locations,
@@ -452,12 +462,14 @@ function BottleStatusAction({
   onClose,
 }: {
   readonly consume: boolean;
+  readonly canDate: boolean;
   readonly item: InventoryItem;
   readonly locations: readonly LocationItem[];
   readonly sites: readonly SiteItem[];
-  readonly onAction: () => Promise<boolean>;
+  readonly onAction: (occurredOn: string) => Promise<boolean>;
   readonly onClose: () => void;
 }): ReactElement {
+  const [occurredOn, setDate] = useState("");
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -468,7 +480,7 @@ function BottleStatusAction({
     setPending(true);
     setError(null);
     try {
-      if (await onAction()) onClose();
+      if (await onAction(occurredOn)) onClose();
       else
         setError(
           "Bottle status was not updated. Reopen the bottle to check its latest details before retrying.",
@@ -514,6 +526,7 @@ function BottleStatusAction({
           ? "This physical bottle will leave in-stock inventory and remain available in consumed history. Its wine facts and source evidence stay stored."
           : "This physical bottle will return to in-stock inventory with its existing wine facts, location and notes."}
       </p>
+      {consume && canDate ? <EventDate kind="drink" value={occurredOn} onChange={setDate} /> : null}
       {error === null ? null : <Banner role="alert" status="error" title={error} />}
       <div className="dialog-actions">
         <Button label="Cancel" isDisabled={pending} onClick={onClose} />

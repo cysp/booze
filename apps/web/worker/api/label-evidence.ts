@@ -21,7 +21,7 @@ export const labelEvidenceQuerySchema = readPageQuerySchema
 // Check duplicate claims across the site before narrowing to the requested
 // wines. A deleted sibling can no longer support a preview, but doesn't erase
 // evidence for the surviving physical bottles. A foreign sibling invalidates it.
-function retainedLabels(userId: string, requested?: SQL, bottleId?: string): SQL {
+export function retainedImports(userId: string, requested?: SQL, bottleId?: string): SQL {
   return sql`
     ${requested ? sql`requested(siteId, wineVintageId) as (${requested}),` : sql``}
     receipts as (
@@ -60,7 +60,11 @@ function retainedLabels(userId: string, requested?: SQL, bottleId?: string): SQL
         min(currentWine is wineVintageId) as unchanged
       from claims group by captureId
       having count(*) = quantity and max(claimCount) = 1
-    ),
+    )`;
+}
+
+function retainedLabels(userId: string, requested?: SQL, bottleId?: string): SQL {
+  return sql`${retainedImports(userId, requested, bottleId)},
     labels as (
       select l.*, count(*) as imageCount, min(i.sort_order) as firstImage
       from links l join bottle_capture_images i on i.capture_id = l.captureId

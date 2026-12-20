@@ -143,6 +143,38 @@ test("protects reserved bottles, records discrepancies without guessing and move
   await page.reload();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect.poll(rows).toEqual(original);
+  const reserved = card.filter({ hasText: "Birthday" });
+  await reserved.getByRole("button", { name: "View details" }).click();
+  const details = page.getByRole("dialog", { name: "Bottle details" });
+  const history = details.locator(".bottle-history");
+  await history.getByText("Bottle history").click();
+  await expect(history).toContainText("Split allocation · 1 of 3 bottles · First rack");
+  await expect(history).toContainText("Reserved · Birthday");
+  await expect(history).toContainText("Event date unknown");
+  await expect(history.locator("li strong")).toHaveText(["Rack move undone", "Moved with rack"]);
+  await expect(history.locator("li").first()).toContainText(/Second shelf.*→ First rack/u);
+  await expect(history).not.toContainText("Check the kitchen");
+  await history.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("phone-history.png") });
+  await details.getByText("Manage stock").click();
+  await details.getByRole("button", { name: "Remove", exact: true }).click();
+  await details.getByRole("combobox", { name: "Removal reason" }).click();
+  await page.getByRole("option", { name: "Given away" }).click();
+  await details.getByLabel("Removed on (optional)").fill("2026-01-20");
+  await details.getByRole("button", { name: "Remove 1 bottle" }).click();
+  await expect(details).toHaveCount(0);
+  await expect.poll(() => rows().filter((row) => row["status"] === "given_away")).toHaveLength(1);
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Filters/u }).click();
+  await page.getByRole("radio", { name: "Removed", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Removed bottles" })).toBeVisible();
+  await page.reload();
+  await expect(card).toContainText("Removed");
+  await card.getByRole("button", { name: "View details" }).click();
+  await history.getByText("Bottle history").click();
+  await expect(history.locator("li").first()).toContainText("Removed · Given away");
+  await expect(history.locator("li").first()).toContainText("20 Jan 2026 · Entered");
+  await expect(details.getByRole("button", { name: "Mark consumed" })).toHaveCount(0);
 });
 
 test("keeps the selected source while loading the ninth size and moves exactly those two", async ({

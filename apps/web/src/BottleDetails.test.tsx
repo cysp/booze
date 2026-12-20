@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState, type ReactElement } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BottleDetails } from "./BottleDetails.tsx";
 import type { BottleModalSubmitResult } from "./bottle-payload.ts";
 import { inventoryItemFixture, locationsFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
@@ -23,6 +23,88 @@ function props() {
 }
 
 describe("read-only bottle details", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  it("loads a viewer’s history only when opened and drops earlier pages if access is lost", async () => {
+    const user = userEvent.setup();
+    const request = vi.fn<typeof fetch>();
+    const recordedAt = "2026-12-20 10:00:00";
+    const state = {
+      status: "in_stock",
+      storageLocationId: null,
+      positionHint: null,
+      reservedFor: null,
+      needsPutAway: false,
+    };
+    request
+      .mockResolvedValueOnce(
+        Response.json({
+          acquisition: {
+            acquiredAt: "2020-01-01",
+            supplier: "Private acquisition",
+            recordedAt,
+            delivery: true,
+            initial: null,
+          },
+          data: Array.from({ length: 10 }, (_, index) => ({
+            id: String(11 - index),
+            selection: "quantity",
+            recordedAt,
+            occurredOn: null,
+            reversal: false,
+            before: state,
+            after: { ...state, reservedFor: "Dinner" },
+            reassignment: null,
+          })),
+          totalCount: 11,
+          nextPageToken: "second",
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", request);
+    render(
+      <BottleDetails {...props()} canEdit={false} item={inventoryItemFixture({ id: ".." })} />,
+    );
+    expect(request).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Bottle history"));
+    expect(await screen.findByText("Private acquisition")).toBeVisible();
+    expect(screen.getByText(/1 Jan 2020 · Entered/u)).toBeVisible();
+    expect(screen.getAllByText("Selected by quantity")).toHaveLength(10);
+    expect(request.mock.calls[0]?.[0]).toBe("/api/bottles/history");
+    expect(request.mock.calls[0]?.[1]?.body).toContain('"bottleId":".."');
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Bottle history unavailable.")).toBeVisible();
+    expect(screen.queryByText("Private acquisition")).not.toBeInTheDocument();
+    expect(screen.queryByText("Selected by quantity")).not.toBeInTheDocument();
+  });
+
+  it("preserves uncertain legacy dates and distinguishes an unrecorded event date from entry time", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          acquisition: {
+            acquiredAt: "2026-02-30",
+            recordedAt: "2026-12-01 14:00:00",
+            supplier: null,
+            delivery: false,
+            initial: null,
+          },
+          data: [],
+          totalCount: 0,
+          nextPageToken: null,
+        }),
+      ),
+    );
+    render(<BottleDetails {...props()} canEdit={false} />);
+    await user.click(screen.getByText("Bottle history"));
+    const history = screen.getByText("Bottle history").parentElement;
+    await screen.findByText("No later changes recorded.");
+    expect(history).toHaveTextContent("2026-02-30");
+    expect(history).not.toHaveTextContent("2 Mar 2026");
+  });
   it("lets viewers inspect full historical facts and source evidence without mutation controls", async () => {
     const user = userEvent.setup();
     const shared = props();

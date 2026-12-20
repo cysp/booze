@@ -4,6 +4,8 @@ import { bottleResourceSchema } from "./catalogue-resources.ts";
 import { drinkStatuses } from "./drink-status.ts";
 import { readPageSchema } from "./read-pagination.ts";
 
+export const inventoryStatusSchema = z.enum(["in_stock", "consumed", "removed"]);
+export type InventoryStatus = z.infer<typeof inventoryStatusSchema>;
 export const drinkStatusSchema = z.enum(drinkStatuses);
 export type { DrinkStatus } from "./drink-status.ts";
 
@@ -96,7 +98,7 @@ export const wineSummarySchema = bottleSummarySchema
   })
   .extend({
     designation: z.string().nullable(),
-    status: z.enum(["in_stock", "consumed"]),
+    status: inventoryStatusSchema,
     drinkStatus: drinkStatusSchema,
     bottleCount: z.number().int().positive(),
     singleBottleId: z.string().nullable(),

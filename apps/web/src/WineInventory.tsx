@@ -3,7 +3,7 @@ import { Badge, type BadgeVariant } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { useState, type ReactElement } from "react";
 import { WineHeading } from "./WineHeading.tsx";
-import { StockActions, type StockController } from "./StockActions.tsx";
+import { bottleStatusLabel, StockActions, type StockController } from "./StockActions.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 import { fetchCatalogueQuery } from "./useReadPage.ts";
 import { wineInventoryPageSchema, type WineSummary } from "../shared/inventory-queries.ts";
@@ -150,8 +150,8 @@ function WineCard({
     >
       <WineHeading wine={wine} ambiguous={ambiguous} getAuthHeaders={context.getAuthHeaders} />
       <div className="wine-window">
-        {wine.status === "consumed" ? (
-          <Badge label="Consumed" variant="neutral" />
+        {wine.status === "consumed" || wine.status === "removed" ? (
+          <Badge label={bottleStatusLabel(wine.status)} variant="neutral" />
         ) : (
           <>
             <Badge
@@ -206,7 +206,9 @@ function WineCard({
         ) : (
           inspect
         )}
-        {writable ? <RepeatStock wine={wine} context={context} remaining={remaining} /> : null}
+        {writable && wine.status !== "removed" ? (
+          <RepeatStock wine={wine} context={context} remaining={remaining} />
+        ) : null}
       </div>
       {open && singleBottleId === null ? (
         <div className="bottle-options">

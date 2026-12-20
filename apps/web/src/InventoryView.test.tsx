@@ -268,7 +268,7 @@ describe("InventoryArea", () => {
 
   it("offers consumed history with its full count and no drink-window controls", async () => {
     const user = userEvent.setup();
-    const setInventoryStatus = vi.fn<(value: "in_stock" | "consumed") => void>();
+    const setInventoryStatus = vi.fn<(value: string) => void>();
     const consumed = inventoryItemFixture({ status: "consumed", siteId: "site-viewer" });
     renderInventory(new Set(), [consumed], noop, undefined, "storage", {
       inventoryStatus: "consumed",
