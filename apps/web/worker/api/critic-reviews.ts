@@ -1,3 +1,5 @@
+// oxlint-disable import/max-dependencies -- Review edits guard the physical bottle count alongside source and wine facts.
+import { wineBottleCount } from "./physical-stock.ts";
 import {
   criticReviews,
   reviewSources,
@@ -499,13 +501,14 @@ function reviewChanged(cause?: unknown): HTTPException {
 // Pin the whole observed row, including its source, or require the specific
 // source slot to be empty. A competing insert must not turn into an overwrite.
 function unchangedReview(
+  siteId: string,
   expected: ReviewExpectation | undefined,
   wineId: string,
   sourceId: string,
   reviewId: string,
 ): SQL {
   if (!expected) return sql`1`;
-  const count = sql`(select count(*) from bottles where wine_vintage_id=${wineId})=${expected.bottleCount}`;
+  const count = sql`${wineBottleCount(siteId, wineId)}=${expected.bottleCount}`;
   const { review } = expected;
   if (review === null)
     return sql`${count} and not exists(select 1 from critic_reviews where wine_vintage_id=${wineId} and review_source_id=${sourceId})`;
@@ -561,7 +564,7 @@ export async function upsertCriticReview({
         context.database,
         siteId,
         wineVintageId,
-        unchangedReview(expected, wineVintageId, sourceId, reviewId),
+        unchangedReview(siteId, expected, wineVintageId, sourceId, reviewId),
       ),
       audit.begin,
       ...statements,
@@ -606,7 +609,7 @@ export async function deleteCriticReview({
         .insert(criticReviews)
         .values({
           id: reviewId,
-          siteId: sql`(select site_id from critic_reviews where id = ${reviewId} and site_id = ${siteId} and ${unchangedReview(expected, review.wineVintageId, review.reviewSourceId, reviewId)})`,
+          siteId: sql`(select site_id from critic_reviews where id = ${reviewId} and site_id = ${siteId} and ${unchangedReview(siteId, expected, review.wineVintageId, review.reviewSourceId, reviewId)})`,
           wineVintageId: review.wineVintageId,
           reviewSourceId: review.reviewSourceId,
           ratingText: "",

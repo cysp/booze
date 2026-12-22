@@ -1,4 +1,7 @@
-import { createD1Client } from "@chikachow/booze-db";
+import { sql } from "drizzle-orm";
+import { retainedImports } from "./api/label-evidence.ts";
+import { retainReceiptTool } from "./api/receipts.ts";
+import { createD1Client, mcpToolAuditEvents } from "@chikachow/booze-db";
 import { requireSitePermission } from "./api/auth.ts";
 import { operationConstraintFailed, operationPermissionGuard } from "./operation-transaction.ts";
 import { errorDetails, logError, logInfo } from "./observability.ts";
@@ -29,10 +32,22 @@ export async function deleteBottleCaptureData({
     { database: client, userId, source: "http" },
     siteId,
   ).toSQL();
+  // A user may erase the photographs and extraction after receiving the
+  // bottles. Keep only corroborated stock membership, never the image data.
+  const retain = client
+    .insert(mcpToolAuditEvents)
+    .select(sql`
+    with ${retainedImports(userId)}
+    select ${crypto.randomUUID()},${userId},l.siteId,${retainReceiptTool},'capture',l.captureId,l.captureId,
+      '{}','{}',json_object('bottleIds',json(r.ids),'wineVintageId',l.wineVintageId,'allocation',json_extract(r.receipt,'$.allocation')),l.quantity,CURRENT_TIMESTAMP
+    from links l join receipts r on r.captureId=l.captureId
+    where l.captureId=${captureId} and l.siteId=${siteId}`)
+    .toSQL();
   let results: D1Result[];
   try {
     results = await database.batch([
       database.prepare(guard.sql).bind(...guard.params),
+      database.prepare(retain.sql).bind(...retain.params),
       database
         .prepare(`INSERT INTO r2_object_deletion_queue
       (r2_key, source_kind, source_id, multipart_upload_id)

@@ -1,3 +1,4 @@
+import { wineBottleCount } from "./api/physical-stock.ts";
 import { wineVintages } from "@chikachow/booze-db";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
@@ -70,7 +71,7 @@ export async function setDrinkingWindow({
   const matches =
     expected === undefined
       ? sql`1`
-      : sql`drink_from_year is ${expected.drinkFromYear} and drink_to_year is ${expected.drinkToYear} and (select count(*) from bottles where wine_vintage_id=${wineVintageId} and site_id=${siteId})=${expected.bottleCount}`;
+      : sql`drink_from_year is ${expected.drinkFromYear} and drink_to_year is ${expected.drinkToYear} and ${wineBottleCount(siteId, wineVintageId)}=${expected.bottleCount}`;
   const audit = createOperationAudit({
     context,
     siteId,
@@ -122,6 +123,6 @@ function wineWindowSnapshot(wineVintageId: string): SQL {
   return sql`(select json_object(
     'id', wine.id, 'siteId', wine.site_id,
     'drinkFromYear', wine.drink_from_year, 'drinkToYear', wine.drink_to_year,
-    'bottleCount', (select count(*) from bottles where site_id = wine.site_id and wine_vintage_id = wine.id)
+    'bottleCount', ${wineBottleCount(sql`wine.site_id`, sql`wine.id`)}
   ) from wine_vintages wine where wine.id = ${wineVintageId})`;
 }

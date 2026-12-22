@@ -11,7 +11,8 @@ import {
 import { placementProblem } from "../../shared/allocation.ts";
 import { entityIdSchema } from "../../shared/entity-id.ts";
 import { pageFromRows, pageLimit, readPaginationCursor } from "../read-pagination.ts";
-import { retainedImports } from "./label-evidence.ts";
+import { receiptOrigin } from "./receipts.ts";
+
 import { readPageQuerySchema } from "./read-page-input.ts";
 
 export const bottleHistoryQuerySchema = readPageQuerySchema
@@ -76,27 +77,6 @@ function initialPlacement(
     offset -= row.quantity;
   }
   return null;
-}
-
-function origin(userId: string, allowed: SQL, bottleId: string) {
-  // Only a completed import with consistent physical links can establish a
-  // photo allocation. A submission receipt alone proves no stock was added.
-  return sql<
-    string | null
-  >`(with ${retainedImports(userId, sql`select site_id as siteId,wine_vintage_id as wineVintageId from (${allowed})`, bottleId)},
- origins as (
-   select a.after_json as receipt,case when json_valid(a.input_json) then json_extract(a.input_json,'$.positionHint') end as position from mcp_tool_audit_events a
-   where a.site_id=visible.site_id and a.target_kind='bottle'
-     and a.tool_name in ('cellar.add_bottles','http.cellar.add_bottles') and a.affected_record_count>0
-     and instr(a.after_json,json_quote(${bottleId}))>0
-     and case when json_valid(a.after_json) then json_extract(a.after_json,'$.siteId')=a.site_id
-       and exists(select 1 from json_each(a.after_json,'$.bottleIds') where value=${bottleId}) end
-   union all
-   select r.receipt,null from links l join receipts r on r.captureId=l.captureId
-     where l.physical and l.siteId=visible.site_id and json_type(r.receipt,'$.allocation')='object'
- )
- select case when count(*)=1 and (json_type(receipt,'$.allocation')='object' or json_type(receipt,'$.storageLocationId') in ('text','null')) then json_object('positionHint',position,'bottleIds',json_extract(receipt,'$.bottleIds'),
-   'allocation',json_extract(receipt,'$.allocation'),'storageLocationId',json_extract(receipt,'$.storageLocationId')) end from origins)`;
 }
 
 // All three paths write their actual changes to the same transaction log.
@@ -186,7 +166,7 @@ export async function queryBottleHistory(
 ): Promise<BottleHistoryPage> {
   const input = { ...query, userId };
   const cursor = readPaginationCursor({ cursorSchema, input, toolName });
-  const allowed = sql`select b.* from bottles b join site_memberships m on m.site_id=b.site_id and m.user_id=${userId} where b.site_id=${query.siteId} and b.id=${query.bottleId}`;
+  const allowed = sql`select b.* from bottles b join site_memberships m on m.site_id=b.site_id and m.user_id=${userId} where b.status<>'voided' and b.site_id=${query.siteId} and b.id=${query.bottleId}`;
   const [[summary], rows] = await database.batch([
     database
       .select({
@@ -194,7 +174,7 @@ export async function queryBottleHistory(
         acquiredAt: sql<string | null>`acquired_at`,
         supplier: sql<string | null>`supplier`,
         delivery: sql<number>`delivery_id is not null`,
-        receipt: origin(userId, allowed, query.bottleId),
+        receipt: receiptOrigin(userId, allowed, query.bottleId),
       })
       .from(sql`(${allowed}) visible`),
     database

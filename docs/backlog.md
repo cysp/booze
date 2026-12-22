@@ -1,21 +1,21 @@
 # Booze delivery backlog
 
-**Next priority — validate everyday stock work.** Use the acquisition and hosted validation scenarios below to identify the next product change before expanding the catalogue.
+**Next priority — P1, a faster acquisition.** First validate the [receipt and reconciliation rules](stock.md) on a phone. Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 
-The order below is a recommendation. [Product requirements](product.md) define current behaviour and [implementation status](status.md) records what ships. The acceptance examples here are proposed tests. Use synthetic cellars for development and keep private records and photos out of the repository.
-
-[Receiving and using stock](stock.md) follows mobile inventory, wine stock and the drink queue. Next, test entire jobs from a mixed delivery through finding a specific bottle and checking a rack. Prioritise errors in stock or identity over adding new data.
+[Product requirements](product.md) describe current behaviour. The [cellar design](cellar-design.md) defines the next two releases. Keep fixtures synthetic and private data out of the repository.
 
 ## Sequence the cellar redesign
 
-Use the [cellar design](cellar-design.md) to guide changes. Deliver each step with the current stock, identity and permission guarantees intact.
-
-1. Measure the mixed case below. Unify the acquisition draft across search, typing and photography. Preserve the two-tap repeat for a single known source.
-2. Separate physical receipt from identification. Verify six alike and six assorted, historical identification, correction, competing edits and replay across browser and MCP before changing existing data.
-3. Link delivery receipts, expected counts, corrections and unfinished work across sessions. Exercise interrupted camera receiving and accountable retries before allowing offline submission.
-4. Introduce consolidated review and evidence-backed catalogue suggestions. Establish accuracy by field before accepting supplementary facts automatically.
-5. Link successive vintages and simplify inventory browsing. Prove that grouping never changes which bottles a stock action may select.
-6. Separate collection ownership from physical storage. Rehearse preservation of each existing access boundary before changing site semantics.
+| Priority | Outcome                                    | Evidence required                                                                                                                                                                    |
+| -------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P0       | Trust the inventory                        | Correct twelve received to six after consumption, retry after losing the acknowledgement, inspect the original evidence and resolve a rack difference without inventing a loss.      |
+| P1       | Make a familiar purchase quick             | Test the single draft with a repeat, similar wines, manual entry and photos. Preserve two taps for one known source. Compare visible choices and corrections alongside elapsed time. |
+| P2       | Receive before identifying                 | Confirm six alike and six assorted. Identify after a move and consumption, correct a subset, race another editor and replay across browser and MCP.                                  |
+| P3       | Maintain trustworthy catalogue facts       | Prioritise contradictory evidence, likely duplicates and missing facts that affect decisions. Require provenance, explicit scope and reversible corrections.                         |
+| P4       | Find, choose, locate and use a bottle      | Test the ten-second find, drinking-window maintenance and exact exceptions.                                                                                                          |
+| P5       | Finish larger acquisitions                 | Resume independent confirmed progress, group deliveries by intent and test consolidated review only where repetition warrants it.                                                    |
+| P6       | Recognise related vintages                 | Keep availability, drinking windows and selection separate by vintage.                                                                                                               |
+| P7       | Separate collection ownership from storage | Prove existing access boundaries survive before changing site semantics.                                                                                                             |
 
 ## Validation and maintenance
 

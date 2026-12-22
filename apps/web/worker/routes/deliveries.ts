@@ -1,3 +1,4 @@
+import { physicalBottle } from "../api/physical-stock.ts";
 import { bottleCaptures, bottles, createD1Client, siteMemberships } from "@chikachow/booze-db";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -29,7 +30,13 @@ export const deliveryRoutes = new Hono<{ Bindings: Bindings }>().get(
         })
         .from(bottles)
         .innerJoin(siteMemberships, eq(siteMemberships.siteId, bottles.siteId))
-        .where(and(eq(siteMemberships.userId, userId), eq(bottles.deliveryId, deliveryId))),
+        .where(
+          and(
+            physicalBottle,
+            eq(siteMemberships.userId, userId),
+            eq(bottles.deliveryId, deliveryId),
+          ),
+        ),
       database
         .select({ pending: sql<number>`count(*)` })
         .from(bottleCaptures)

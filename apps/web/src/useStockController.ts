@@ -6,12 +6,13 @@ import {
   type StockAction,
   type StockLine,
 } from "../shared/stock-actions.ts";
+import { correctionSchema, correctionResult, type ReceiptRack } from "../shared/receiving.ts";
 import type { CatalogueOperation } from "./useCatalogue.ts";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 
 const requestSchema = z.object({
-  command: stockCommandSchema,
+  command: z.union([stockCommandSchema, correctionSchema]),
   description: z.string(),
   confirmation: z.string().optional(),
   rackId: z.string().optional(),
@@ -21,12 +22,17 @@ type Feedback = {
   readonly message: string;
   readonly rackId?: string;
   readonly siteId?: string;
+  readonly receiptId?: string;
+  readonly resumeRack?: string;
   readonly failed?: boolean;
   readonly retry?: Request;
   readonly undo?: Request;
 };
 
 export type StockController = {
+  readonly resumeRack?: (id: string) => void;
+  readonly reviewReceipt?: (bottleId?: string, rack?: ReceiptRack) => void;
+  readonly correctionId?: string | undefined;
   readonly blocked: boolean;
   readonly filtered: boolean;
   readonly query: string;
@@ -74,30 +80,27 @@ function unconfirmed(request: Request): Feedback {
 
 async function submit(request: Request, getAuthHeaders: AuthHeadersProvider): Promise<Feedback> {
   const { command, description } = request;
-  const response = await writeCatalogueJson("/api/stock", "POST", await getAuthHeaders(), command);
-  if (!response.ok) {
-    if (response.status === 403 || response.status === 404)
-      return { failed: true, message: "Stock or edit access is no longer available." };
-    if (response.status === 409)
-      return {
-        failed: true,
-        message:
-          "Stock has changed. Check the latest inventory before trying again. " + description,
-      };
-    if (response.status === 422) {
-      const message = "This selection is too large. Choose fewer bottles and try again.";
-      try {
-        const problem = z
-          .object({ detail: z.string().trim().min(1) })
-          .safeParse(await response.json());
-        return { failed: true, message: problem.data?.detail ?? message };
-      } catch {
-        return { failed: true, message };
-      }
-    }
-    if ([400, 413, 415].includes(response.status))
-      return { failed: true, message: "Stock was not updated. Check the selection and try again." };
-    return unconfirmed(request);
+  const response = await writeCatalogueJson(
+    "receiptId" in command ? "/api/receipts/correct" : "/api/stock",
+    "POST",
+    await getAuthHeaders(),
+    command,
+  );
+  if (!response.ok) return failure(response, request);
+  if ("receiptId" in command) {
+    const { data } = z.object({ data: correctionResult }).parse(await response.json());
+    if (
+      data.siteId !== command.siteId ||
+      data.operationId !== command.operationId ||
+      data.receiptId !== command.receiptId ||
+      data.received !== command.received
+    )
+      return unconfirmed(request);
+    return {
+      message: `Receipt corrected · ${data.received} received · ${data.inStock} in stock at confirmation.`,
+      siteId: data.siteId,
+      ...(command.rack ? { resumeRack: command.rack.rackId } : { receiptId: data.receiptId }),
+    };
   }
   const { data } = z.object({ data: stockReceiptSchema }).parse(await response.json());
   if (data.operationId !== command.operationId || data.siteId !== command.siteId)
@@ -138,6 +141,7 @@ export function useStockController({
 }): StockController {
   const key = `booze:stock:v1:${encodeURIComponent(additionScope)}`;
   const [notice, setNotice] = useState<Feedback | null>(() => restore(key));
+  const [correctionId, setCorrectionId] = useState<string>();
   const [pending, setPending] = useState(false);
   const active = useRef<Request | null>(null);
   const parameters = new URL(
@@ -146,7 +150,7 @@ export function useStockController({
   ).searchParams;
   parameters.delete("limit");
   parameters.delete("pageToken");
-  const site = notice?.retry?.command.siteId ?? notice?.undo?.command.siteId;
+  const site = notice?.retry?.command.siteId ?? notice?.undo?.command.siteId ?? notice?.siteId;
   const authorised = site === undefined || writableSiteIds.has(site);
   const feedback = authorised && !pending ? notice : null;
 
@@ -169,7 +173,12 @@ export function useStockController({
   );
 
   async function send(request: Request): Promise<void> {
-    if (active.current || !writableSiteIds.has(request.command.siteId)) return;
+    if (
+      active.current ||
+      (feedback?.retry && feedback.retry !== request) ||
+      !writableSiteIds.has(request.command.siteId)
+    )
+      return;
     active.current = request;
     setPending(true);
     // Record the entire command before sending. Reload offers a deliberate retry,
@@ -190,6 +199,8 @@ export function useStockController({
           ? result
           : { ...result, rackId: request.rackId, siteId: request.command.siteId },
       );
+      if ("receiptId" in request.command && !result.retry)
+        setCorrectionId(request.command.operationId);
       if (result.retry) setStatus("");
       else await completeMutation({ refresh: "catalogue", successMessage: "" });
     } finally {
@@ -202,6 +213,7 @@ export function useStockController({
 
   return {
     feedback,
+    correctionId,
     blocked: pending || feedback?.retry !== undefined,
     query: parameters.get("query") ?? "",
     filtered:
@@ -225,4 +237,33 @@ export function useStockController({
       });
     },
   };
+}
+
+async function failure(response: Response, request: Request): Promise<Feedback> {
+  const { command, description } = request;
+
+  if (response.status === 403 || response.status === 404)
+    return { failed: true, message: "Stock or edit access is no longer available." };
+  if (response.status === 409)
+    return {
+      failed: true,
+      message:
+        "receiptId" in command
+          ? "This receipt changed. Review the current bottles before correcting it again."
+          : "Stock has changed. Check the latest inventory before trying again. " + description,
+    };
+  if (response.status === 422) {
+    const message = "This selection is too large. Choose fewer bottles and try again.";
+    try {
+      const problem = z
+        .object({ detail: z.string().trim().min(1) })
+        .safeParse(await response.json());
+      return { failed: true, message: problem.data?.detail ?? message };
+    } catch {
+      return { failed: true, message };
+    }
+  }
+  if ([400, 413, 415].includes(response.status))
+    return { failed: true, message: "Stock was not updated. Check the selection and try again." };
+  return unconfirmed(request);
 }

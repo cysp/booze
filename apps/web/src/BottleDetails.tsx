@@ -85,7 +85,7 @@ export function BottleDetails({
     return (
       <DestructiveActionDialog
         actionLabel="Delete bottle"
-        description={`${item.wineryName} · ${bottleTitle(item)} · ${storagePath(item, locations, sites)} · ${item.volumeMl} ml. This permanently removes bottle ${item.id} and its extraction record. The shared wine facts, reviews and awards remain stored. This action cannot be undone.`}
+        description={`${item.wineryName} · ${bottleTitle(item)} · ${storagePath(item, locations, sites)} · ${item.volumeMl} ml. This permanently removes bottle ${item.id} and its extraction record. The shared wine facts, reviews and awards remain stored. Deleting a bottle can prevent further receipt corrections. For a counting error, use Receipts instead. This action cannot be undone.`}
         failureMessage="Bottle was not deleted. Reopen the bottle to check its latest details before retrying."
         isOpen
         title="Delete this bottle?"
@@ -251,6 +251,7 @@ export function BottleDetails({
           </>
         ) : null}
         <BottleHistory
+          stock={stock}
           key={item.id}
           bottleId={item.id}
           siteId={item.siteId}

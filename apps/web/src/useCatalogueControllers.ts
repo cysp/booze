@@ -53,6 +53,15 @@ import {
 } from "./inventory-model.ts";
 import { useNamedResourceActions, type NamedResourceActions } from "./useNamedResourceActions.ts";
 
+function additionMessage(count: number) {
+  return count === 1 ? "Bottle saved." : String(count) + " bottles saved.";
+}
+function firstBottle(result: unknown): string {
+  const ids = objectProperty(objectProperty(result, "data"), "bottleIds");
+  if (!Array.isArray(ids) || typeof ids[0] !== "string" || !ids[0])
+    throw new Error("Missing bottle receipt");
+  return ids[0];
+}
 type SharedControllerContext = {
   readonly additionScope?: string;
   readonly beginOperation: () => CatalogueOperation;
@@ -231,6 +240,7 @@ export function useBottleController({
     }
     setIsSaving(true);
     setStatus("Saving bottle...");
+    let receiptId: string;
     let retryOperationId = submission.expectedOperationId;
     try {
       const { bottleCreatePayload } = await import("./bottle-payload.ts");
@@ -267,6 +277,7 @@ export function useBottleController({
         setStatus(message);
         return { message, ok: false, retryOperationId: invalid ? undefined : operationId };
       }
+      receiptId = firstBottle(await response.json());
       const { allocation } = submission;
       if (allocation?.deliveryId === undefined)
         setAddFormDefaults({
@@ -298,7 +309,11 @@ export function useBottleController({
       setIsSaving(false);
     }
     onSaved?.(form);
-    await completeMutation({ refresh: "catalogue", successMessage: "Bottle saved." });
+    await completeMutation({
+      refresh: "catalogue",
+      successMessage: additionMessage(quantity.value),
+      receiptId,
+    });
     return { ok: true };
   }
 
@@ -804,6 +819,7 @@ export function useCaptureController({
   ): Promise<CaptureImportResult> {
     const { setStatus, completeMutation } = beginOperation();
     setStatus("Adding bottles from capture...");
+    let receiptId: string;
     let differentAllocation = false;
     try {
       const response = await writeCatalogueJson(
@@ -827,6 +843,7 @@ export function useCaptureController({
       // A concurrent reviewer can confirm the capture first. A successful
       // replay returns their original receipt even when our split differs.
       const result: unknown = await response.json();
+      receiptId = firstBottle(result);
       const receipt = objectProperty(objectProperty(result, "data"), "allocation");
       differentAllocation =
         canonicalAdditionInput(receipt) !== canonicalAdditionInput(options?.allocation);
@@ -838,6 +855,7 @@ export function useCaptureController({
     }
     await completeMutation({
       refresh: "catalogue",
+      receiptId,
       successMessage: differentAllocation
         ? "This capture was already imported with different bottle details. Check the saved bottles in inventory."
         : "Bottles added from capture.",

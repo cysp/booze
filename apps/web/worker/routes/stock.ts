@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- HTTP adapter for stock, rack checks, receipt corrections and bottle history.
 import { createD1Client } from "@chikachow/booze-db";
 import { Hono } from "hono";
 
@@ -8,6 +9,9 @@ import { rackCheckInput } from "../../shared/rack-check.ts";
 import { requireAuthenticatedUser, verifiedClerkUserId } from "../api/auth.ts";
 import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import type { Bindings } from "../api/types.ts";
+import { correctionSchema } from "../../shared/receiving.ts";
+import { correctReceipt } from "../receiving.ts";
+import { listReceipts, receiptQuery } from "../api/receipts.ts";
 import { applyStock, previewRack } from "../stock-operations.ts";
 
 async function stockContext(request: Request, env: Bindings) {
@@ -23,6 +27,21 @@ async function stockContext(request: Request, env: Bindings) {
 }
 
 export const stockRoutes = new Hono<{ Bindings: Bindings }>()
+  .post("/receipts", async (context) => {
+    const actor = await stockContext(context.req.raw, context.env);
+    return context.json(
+      await listReceipts(actor, receiptQuery.parse(await readRequestJson(context.req.raw))),
+    );
+  })
+  .post("/receipts/correct", async (context) => {
+    const actor = await stockContext(context.req.raw, context.env);
+    return context.json({
+      data: await correctReceipt(
+        actor,
+        correctionSchema.parse(await readRequestJson(context.req.raw)),
+      ),
+    });
+  })
   .post("/bottles/history", async (context) => {
     const { database, userId } = await stockContext(context.req.raw, context.env);
     const input = bottleHistoryQuerySchema.parse(await readRequestJson(context.req.raw));

@@ -34,6 +34,7 @@ type CollectionName =
 export type MutationCompletion = {
   readonly refresh: "captures" | "catalogue";
   readonly successMessage: string;
+  readonly receiptId?: string | undefined;
   readonly deletedSiteId?: string;
 };
 export type RefreshIssue = { readonly collection: CollectionName; readonly message: string };
@@ -84,6 +85,7 @@ type CatalogueController = {
   readonly refreshSites: () => Promise<void>;
   readonly retryRefresh: (collection?: CollectionName) => Promise<void>;
   readonly status: string;
+  readonly receiptId: string | undefined;
   readonly trackPendingCapture: (id: string) => void;
 };
 
@@ -96,6 +98,7 @@ export function useCatalogue(
   const [sites, setSites] = useState<readonly SiteItem[] | null>(null);
   const [summary, setSummary] = useState(emptySummary);
   const [isLoadingShared, setIsLoadingShared] = useState(true);
+  const [receiptId, setReceiptId] = useState<string>();
   const [status, setStatusValue] = useState("Loading cellar data...");
   const [issues, setIssues] = useState<Partial<Record<CollectionName, string>>>({});
   const versions = useRef({ locations: 0, sites: 0, summary: 0, statuses: 0 });
@@ -212,14 +215,15 @@ export function useCatalogue(
     const active = () => mounted.current && auth.current === getAuthHeaders;
     nextOperation.current += 1;
     const version = nextOperation.current;
-    const setStatus = (message: string) => {
+    const setStatus = (message: string, receipt?: string) => {
       if (!active() || version < displayedOperation.current) return;
       displayedOperation.current = version;
+      setReceiptId(receipt);
       setStatusValue(message);
     };
     return {
       setStatus,
-      async completeMutation({ refresh, successMessage, deletedSiteId }) {
+      async completeMutation({ refresh, successMessage, deletedSiteId, receiptId: received }) {
         if (!active()) return;
         // A confirmed deletion supersedes cached write access even if the next read fails.
         if (deletedSiteId !== undefined)
@@ -233,6 +237,7 @@ export function useCatalogue(
           results.some((result) => result.status === "rejected")
             ? successMessage + " Latest data could not be refreshed."
             : successMessage,
+          received,
         );
       },
     };
@@ -450,6 +455,7 @@ export function useCatalogue(
     refreshSites,
     retryRefresh,
     status,
+    receiptId,
     trackPendingCapture,
   };
 }

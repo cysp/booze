@@ -1,3 +1,4 @@
+import { physicalBottle, wineBottleCount } from "./physical-stock.ts";
 import {
   bottleLocations,
   bottles,
@@ -64,11 +65,9 @@ export const bottleColumns = {
   ...wineColumns,
   id: bottles.id,
   wineVintageId: bottles.wineVintageId,
-  wineBottleCount: sql<number>`(
-      select count(*) from bottles related
-      where related.site_id = ${bottles.siteId}
-        and related.wine_vintage_id = ${bottles.wineVintageId}
-    )`.as("wine_bottle_count"),
+  wineBottleCount: wineBottleCount(sql`${bottles.siteId}`, sql`${bottles.wineVintageId}`).as(
+    "wine_bottle_count",
+  ),
   storageLocationId: sql<string | null>`${bottleLocations.storageLocationId}`.as(
     "storage_location_id",
   ),
@@ -162,7 +161,7 @@ export function authorisedBottleQuery<TSelection extends SelectedFieldsFlat>({
         eq(bottleLocations.storageLocationId, storageLocations.id),
       ),
     )
-    .where(and(eq(siteMemberships.userId, userId), where));
+    .where(and(physicalBottle, eq(siteMemberships.userId, userId), where));
 }
 
 // oxlint-disable-next-line typescript/explicit-module-boundary-types -- Preserve the exact generic selection and join types inferred by Drizzle.

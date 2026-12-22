@@ -34,6 +34,10 @@ The health route confirms that the Worker responds; it does not verify Clerk sig
 
 The wine identity migration has additional release and rollback constraints. Complete the [wine identity release checklist](wine-identity-release.md) before merging it. CI success alone does not satisfy those checks.
 
+### Receipt corrections
+
+After the first correction, use a Worker that understands voided stock and correction receipts. An older Worker can expose voids in historical totals and permit edits. Preserve the receipt and audit rows and fix forward. No schema migration or backfill is required.
+
 ### Addition receipts and capture uploads
 
 Deploy the shared-image writer from #222 before applying the capture upload migrations in #210. Until the first write with #210, that writer can serve the migrated schema. From the first write, keep #210 as the earliest Worker rollback target. Earlier Workers cannot replay addition receipts or drain multipart cleanup records. If #210 itself needs repair after that point, deploy a forward fix that preserves the receipts, upload manifests and cleanup queue.

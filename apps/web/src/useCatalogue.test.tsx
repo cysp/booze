@@ -859,7 +859,12 @@ it.each(["add", "edit", "delete", "capture"] as const)(
           return init.method === "DELETE"
             ? new Response(null, { status: 204 })
             : response({
-                data: { id: bottle.id, captureId: "confirmed-capture", intakeComplete: true },
+                data: {
+                  id: bottle.id,
+                  bottleIds: [bottle.id],
+                  captureId: "confirmed-capture",
+                  intakeComplete: true,
+                },
               });
         }
         if (path === `/api/bottles/${bottle.id}`) return response({ data: bottle });
@@ -925,6 +930,7 @@ it.each(["add", "edit", "delete", "capture"] as const)(
       });
     }
     expect(mutations).toHaveLength(1);
+    if (action === "add") expect(result.current.catalogue.receiptId).toBe(bottle.id);
     expect(result.current.catalogue.status).toContain("Latest data could not be refreshed.");
     expect(result.current.catalogue.refreshIssues).toContainEqual({
       collection: "sites",

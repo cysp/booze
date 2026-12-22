@@ -1,3 +1,4 @@
+import { physicalBottle } from "../api/physical-stock.ts";
 import {
   bottles,
   siteMemberships,
@@ -31,7 +32,7 @@ export async function getInventorySummary({
       .from(sites)
       .innerJoin(siteMemberships, eq(sites.id, siteMemberships.siteId))
       .innerJoin(bottles, eq(sites.id, bottles.siteId))
-      .where(eq(siteMemberships.userId, userId))
+      .where(and(physicalBottle, eq(siteMemberships.userId, userId)))
       .groupBy(sites.id, sites.name, bottles.status)
       .orderBy(asc(sites.name), asc(bottles.status)),
     database

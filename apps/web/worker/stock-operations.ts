@@ -17,7 +17,7 @@ import { receiptGuardFailed } from "./api/catalogue-preconditions.ts";
 import { authorisedBottleQuery } from "./api/catalogue-projections.ts";
 import { inventoryLocationWhere, inventorySelection } from "./api/inventory.ts";
 import { inventoryQuerySchema } from "./api/read-query-inputs.ts";
-import { ordinaryBottle, stockKey, stockOrder } from "./api/stock-key.ts";
+import { ordinaryBottle, stockKey, stockOrder, unchangedStock } from "./api/stock-key.ts";
 import {
   commitOperation,
   createOperationAudit,
@@ -348,11 +348,7 @@ async function selectStock(context: OperationContext, command: ActionCommand): P
     throw new HTTPException(422, { message: "These bottles are already at this destination." });
   // Reuse the authorised filter inside the transaction. Check the complete
   // group, including protected and unselected rows, even for Drink one.
-  const expected = JSON.stringify(rows.map((row) => [row.id, row.stockRevision]));
-  const guard = sql`with current_stock as ${candidates},
-    expected as (select json_extract(value, '$[0]') as id, json_extract(value, '$[1]') as revision from json_each(${expected}))
-    select (select count(*) from current_stock) = (select count(*) from expected)
-    and not exists (select id, stock_revision from current_stock except select id, revision from expected)`;
+  const guard = unchangedStock(sql`${candidates}`, rows);
   return { before, after: before.map((row) => applyAction(row, command.action)), guard };
 }
 

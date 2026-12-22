@@ -6,6 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import {
   captureReviewCandidateSchema,
   isIdentifiedCapture,
+  firstBottleDefaults,
   savedReviewResolvesIssue,
 } from "../../shared/capture-review.ts";
 import { allocationSchema, type Allocation } from "../../shared/allocation.ts";
@@ -306,7 +307,14 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
               bottle: z.object({ bottle: captureReviewCandidateSchema.shape.bottle }).parse(source)
                 .bottle,
             });
-      const candidate: ImportCandidate = { ...reviewed, rawSuggestion: {} };
+      const candidate: ImportCandidate = {
+        ...reviewed,
+        rawSuggestion: {},
+        bottle: {
+          ...reviewed.bottle,
+          ...firstBottleDefaults(capture.reviewCandidate, capture.intakeNote),
+        },
+      };
       if (
         payload.wineVintageId === undefined &&
         !isIdentifiedCapture(reviewed) &&

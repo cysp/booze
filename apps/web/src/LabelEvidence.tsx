@@ -283,6 +283,11 @@ function CaptureFacts({
   return (
     <div className="label-facts">
       <section>
+        {(capture.intakeNote ?? "") ? (
+          <p>
+            <strong>Note from intake</strong> · {capture.intakeNote}
+          </p>
+        ) : null}
         <h3>Label reading</h3>
         <FactList candidate={original} includeWine />
         {unclearReadings(original).map(({ label, value }) => (
@@ -311,6 +316,7 @@ function CaptureFacts({
         ) : null}
         <FactList
           candidate={reviewed}
+          firstBottleNote={objectField(capture.latestRun?.importResult, "firstBottleNote")}
           includeWine={choice === "create_new"}
           defaultSize={defaultSize}
         />
@@ -384,10 +390,12 @@ function FactList({
   candidate,
   includeWine,
   defaultSize = false,
+  firstBottleNote,
 }: {
   readonly candidate: unknown;
   readonly includeWine: boolean;
   readonly defaultSize?: boolean;
+  readonly firstBottleNote?: unknown;
 }): ReactElement {
   const wine = objectField(candidate, "wine");
   const designation = objectField(wine, "designation");
@@ -415,7 +423,11 @@ function FactList({
       label: "Bottle size",
       value: defaultSize ? "750 mL (default)" : volume + " mL",
     });
-  recorded.push(...facts(bottle, physicalFields));
+  const physical =
+    typeof firstBottleNote === "string" && typeof bottle === "object" && bottle !== null
+      ? { ...bottle, notes: firstBottleNote }
+      : bottle;
+  recorded.push(...facts(physical, physicalFields));
   if (recorded.length === 0) return <p>No recorded details.</p>;
   return (
     <dl>

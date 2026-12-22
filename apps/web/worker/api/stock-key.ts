@@ -27,3 +27,14 @@ export function stockOrder(): SQL[] {
     asc(bottles.id),
   ];
 }
+
+export function unchangedStock(
+  candidates: SQL,
+  rows: readonly { readonly id: string; readonly stockRevision: number }[],
+): SQL {
+  const expected = JSON.stringify(rows.map((row) => [row.id, row.stockRevision]));
+  return sql`with current_stock as ${candidates},
+    expected as (select json_extract(value, '$[0]') as id, json_extract(value, '$[1]') as revision from json_each(${expected}))
+    select (select count(*) from current_stock) = (select count(*) from expected)
+    and not exists (select id, stock_revision from current_stock except select id, revision from expected)`;
+}

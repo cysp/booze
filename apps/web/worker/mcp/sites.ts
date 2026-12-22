@@ -1,3 +1,4 @@
+import { physicalBottle } from "../api/physical-stock.ts";
 import {
   bottles,
   siteMemberships,
@@ -115,6 +116,7 @@ function bottleCountsBySiteQuery(database: ReturnType<typeof createD1Client>) {
         ),
     })
     .from(bottles)
+    .where(physicalBottle)
     .groupBy(bottles.siteId)
     .as("bottle_counts_by_site");
 }

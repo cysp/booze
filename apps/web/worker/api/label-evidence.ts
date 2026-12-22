@@ -106,7 +106,7 @@ export async function queryLabelEvidence(
     query.bottleId === undefined
       ? sql`select ${query.siteId}, ${query.wineVintageId}`
       : sql`select site_id, wine_vintage_id from bottles
-          where id = ${query.bottleId} and site_id = ${query.siteId} and wine_vintage_id = ${query.wineVintageId}`;
+          where status<>'voided' and id = ${query.bottleId} and site_id = ${query.siteId} and wine_vintage_id = ${query.wineVintageId}`;
   const rows = await database.all<LabelEvidence & { totalCount: number; physical: number }>(sql`
     with ${retainedLabels(userId, requested, query.bottleId)},
     relevant as (

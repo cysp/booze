@@ -255,6 +255,8 @@ export async function getBottleCapture({
       deliveryId: bottleCaptures.deliveryId,
       workflowInstanceId: bottleCaptures.workflowInstanceId,
       importedBottleIdsJson: bottleCaptures.importedBottleIdsJson,
+      voidedJson: sql<string>`(select json_group_array(b.id) from bottles b join json_each(case when json_valid(${bottleCaptures.importedBottleIdsJson}) then ${bottleCaptures.importedBottleIdsJson} end) i on i.value=b.id
+      where b.site_id=${bottleCaptures.siteId} and b.status='voided')`,
       reviewCandidateJson: bottleCaptures.reviewCandidateJson,
       reviewRevision: bottleCaptures.reviewRevision,
       errorMessage: bottleCaptures.errorMessage,
@@ -282,11 +284,12 @@ export async function getBottleCapture({
     listCaptureImages({ database, userId, captureId }),
     listLatestRuns({ database, userId, captureId }),
   ]);
-  const { importedBottleIdsJson, reviewCandidateJson, ...capture } = row;
+  const { importedBottleIdsJson, reviewCandidateJson, voidedJson, ...capture } = row;
   return {
     ...capture,
     status: captureStatus(row.status),
     importedBottleIds: parseStringArray(importedBottleIdsJson),
+    voidedBottleIds: parseStringArray(voidedJson),
     reviewCandidate: parseStoredCaptureReviewCandidate(reviewCandidateJson),
     images: imagesByCapture.get(row.id) ?? [],
     latestRun: runsByCapture.get(row.id) ?? null,

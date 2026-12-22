@@ -335,3 +335,26 @@ it("drops loaded evidence after permission denial and retries from page one", as
   expect(await screen.findByText(/No linked label photos/u)).toBeVisible();
   expect(api.mock.calls[2]?.[1]?.body).toBe(JSON.stringify(query));
 });
+
+it("separates the first bottle note recorded on direct import from the original reading", async () => {
+  const user = userEvent.setup();
+  const data = {
+    ...capture,
+    intakeNote: "First label",
+    reviewRevision: 0,
+    reviewCandidate: null,
+    latestRun: { ...run, importResult: { ...run.importResult, firstBottleNote: "First label" } },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(Response.json({ data }))
+      .mockResolvedValueOnce(new Response("photo")),
+  );
+  render(<LabelEvidence {...query} getAuthHeaders={getAuthHeaders} />);
+  await user.click(screen.getByText(summary));
+  expect(await screen.findByText("First label", { selector: "dd" })).toBeVisible();
+  expect(screen.getAllByText("Unclear note")).toHaveLength(1);
+});
