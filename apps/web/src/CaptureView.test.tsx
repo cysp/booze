@@ -368,7 +368,7 @@ describe("CaptureArea photo picker", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Only 4 photos can be attached. 1 extra file was not added.",
     );
-    expect(screen.getByRole("button", { name: "Add more bottle photos" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Add photos" })).toHaveAttribute(
       "aria-disabled",
       "true",
     );

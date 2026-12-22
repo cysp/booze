@@ -838,7 +838,6 @@ function PhotoPicker({
             isDisabled={files.length >= MAX_CAPTURE_FILES}
             icon={<CellarIcon name="photo" />}
             label={files.length === 0 ? "Choose photos" : "Add photos"}
-            aria-label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
             onClick={() => {
               fileInputRef.current?.click();
             }}
