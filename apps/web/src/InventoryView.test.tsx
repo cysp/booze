@@ -77,6 +77,7 @@ function renderInventory(
       getAuthHeaders={async () => ({})}
       inventoryPath="/api/wine-inventory?status=in_stock&limit=50"
       onRepeat={noop}
+      onWindow={noop}
       onLoadMore={async () => "refreshed"}
       locations={locationsFixture}
       onCreateSite={onCreateSite}
@@ -90,6 +91,21 @@ function renderInventory(
 }
 
 describe("InventoryArea", () => {
+  it("opens the selected wine for editors and hides date changes for viewers", async () => {
+    const user = userEvent.setup();
+    const onWindow = vi.fn<ComponentProps<typeof InventoryArea>["onWindow"]>();
+    const viewer = renderInventory(new Set(), inventoryFixtures.one);
+    expect(screen.queryByRole("button", { name: /^(Set|Edit) window$/u })).not.toBeInTheDocument();
+    viewer.unmount();
+    renderInventory(new Set(["site-owner"]), inventoryFixtures.one, noop, undefined, "winery", {
+      onWindow,
+    });
+    await user.click(screen.getByRole("button", { name: /^(Set|Edit) window$/u }));
+    expect(onWindow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ wineVintageId: inventoryFixtures.one[0]?.wineVintageId }),
+    );
+  });
+
   it("previews the entire rack before committing an unfiltered move to a different same-site location", async () => {
     const user = userEvent.setup();
     const stock = {

@@ -86,13 +86,22 @@ export function InventoryFilters({
         hasClear
         htmlName="inventorySearch"
         label="Search bottles"
-        placeholder="Site, location, wine, or grape"
+        placeholder="Wine, rack, grape or bottle number"
         startIcon="search"
         value={filter}
         onChange={setFilter}
       />
       <div className="inventory-modes">
-        {queue ? null : (
+        {queue ? (
+          <Button
+            label="Review missing windows"
+            variant="ghost"
+            onClick={() => {
+              setFiltersOpen(false);
+              setDrinkStatusFilter("unknown");
+            }}
+          />
+        ) : (
           <SegmentedControl
             layout="fill"
             label="Inventory grouping"
@@ -187,16 +196,7 @@ export function InventoryFilters({
           ) : null}
         </div>
         {queue ? (
-          <div className="queue-order">
-            Past window first, then drink soon and ready now.
-            <Button
-              label="Review missing windows"
-              variant="ghost"
-              onClick={() => {
-                setDrinkStatusFilter("unknown");
-              }}
-            />
-          </div>
+          <div className="queue-order">Past window first, then drink soon and ready now.</div>
         ) : null}
       </div>
       {activeFilters.length === 0 ? null : (

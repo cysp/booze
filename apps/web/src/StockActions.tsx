@@ -9,6 +9,7 @@ import {
   bottleTitle,
   countLabel,
   storagePath,
+  storageLocationLabel,
   type InventoryItem,
   type LocationItem,
   type SiteItem,
@@ -128,36 +129,18 @@ export function StockActions(props: StockProps): ReactElement | null {
     return props.inspect ?? null;
   const first = groups[0];
   const complete = "stock" in source && first?.bottleCount === source.bottleCount;
-  const eligible = groups.filter((row) => row.ordinaryCount > 0);
-  const direct =
-    "stock" in source &&
-    eligible.length === 1 &&
-    groups.reduce((sum, row) => sum + row.bottleCount, 0) === source.bottleCount
-      ? eligible[0]
-      : undefined;
   const actions = availableActions(source, groups);
   return (
     <>
-      {direct === undefined ? null : (
-        <Button
-          label="Drink one"
-          variant="secondary"
-          isDisabled={stock.blocked}
-          onClick={() => {
-            const line = groupLine(source.wineVintageId, direct, "drink", {
-              quantity: "1",
-              all: false,
-            });
-            void stock.change(
-              source.siteId,
-              `Drink one · ${bottleTitle(source)} · ${storagePath({ ...source, ...direct }, locations, sites)} · ${direct.volumeMl} ml`,
-              [line],
-              { kind: "drink" },
-              `Marked 1 bottle of ${bottleTitle(source)} as consumed.`,
-            );
-          }}
+      {"stock" in source ? (
+        <QuickDrink
+          source={source}
+          stock={stock}
+          groups={groups}
+          locations={locations}
+          sites={sites}
         />
-      )}
+      ) : null}
       {props.inspect}
       <details
         className="action-disclosure stock-actions"
@@ -583,5 +566,80 @@ export function EventDate({
         }}
       />
     </label>
+  );
+}
+
+function QuickDrink({
+  source,
+  groups,
+  stock,
+  locations,
+  sites,
+}: Pick<StockProps, "locations" | "sites" | "stock"> & {
+  readonly source: WineSummary;
+  readonly groups: readonly Group[];
+}): ReactElement | null {
+  if (groups.reduce((sum, row) => sum + row.bottleCount, 0) !== source.bottleCount) return null;
+  const eligible = groups.filter((row) => row.ordinaryCount > 0);
+  const first = eligible[0];
+  if (!first) return null;
+  function sourceLabel(group: Group): string {
+    return (
+      (storageLocationLabel(group, locations) ?? "No location") + " · " + group.volumeMl + "ml"
+    );
+  }
+  function drink(group: Group): void {
+    const path = storagePath({ ...source, ...group }, locations, sites);
+    const line = groupLine(source.wineVintageId, group, "drink", { quantity: "1", all: false });
+    void stock.change(
+      source.siteId,
+      `Drink one · ${bottleTitle(source)} · ${path} · ${group.volumeMl} ml`,
+      [line],
+      { kind: "drink" },
+      confirmation({ kind: "drink" }, 1, bottleTitle(source), locations),
+    );
+  }
+  if (groups.length === 1)
+    return (
+      <Button
+        label="Drink one"
+        variant="secondary"
+        isDisabled={stock.blocked}
+        onClick={() => {
+          drink(first);
+        }}
+      />
+    );
+  if (eligible.length === 1)
+    return (
+      <button
+        type="button"
+        className="browse-action drink-source"
+        disabled={stock.blocked}
+        onClick={() => {
+          drink(first);
+        }}
+      >
+        Drink one <span>{sourceLabel(first)}</span>
+      </button>
+    );
+  return (
+    <details className="drink-sources">
+      <summary className="browse-action">Drink from…</summary>
+      <p>Choose where to take one unreserved, unmarked bottle.</p>
+      {eligible.map((row) => (
+        <button
+          key={row.stockKey}
+          type="button"
+          className="browse-action"
+          disabled={stock.blocked}
+          onClick={() => {
+            drink(row);
+          }}
+        >
+          Drink one · {sourceLabel(row)}
+        </button>
+      ))}
+    </details>
   );
 }

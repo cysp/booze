@@ -17,6 +17,7 @@ import {
   type Ref,
 } from "react";
 
+import type { WineSummary } from "../shared/inventory-queries.ts";
 import type { ReceiptRack } from "../shared/receiving.ts";
 import { recoverBottleDraft } from "./bottle-draft.ts";
 import { LocationScopePicker } from "./LocationScopePicker.tsx";
@@ -50,6 +51,9 @@ type CatalogueProps = {
   readonly getAuthHeaders: () => Promise<Record<string, string>>;
 };
 
+const DrinkingWindow = lazy(async () => ({
+  default: (await import("./DrinkingWindow.tsx")).DrinkingWindow,
+}));
 const RackCheckDialog = lazy(async () => ({
   default: (await import("./RackCheckDialog.tsx")).RackCheckDialog,
 }));
@@ -230,6 +234,7 @@ function CatalogueWorkspace({
     beginOperation,
     getAuthHeaders,
   });
+  const windowEditor = useWindowEditor({ beginOperation, getAuthHeaders }, writableSiteIds);
   const bottleDialog = bottleController.dialog;
   const unfinished = useMemo(
     () =>
@@ -395,6 +400,7 @@ function CatalogueWorkspace({
           <Suspense fallback={<p role="status">Loading cellar workspace…</p>}>
             {area === "inventory" ? (
               <InventoryArea
+                onWindow={windowEditor.open}
                 onCheckRack={setRackId}
                 stock={stock}
                 controls={urlState}
@@ -500,6 +506,7 @@ function CatalogueWorkspace({
             )}
           </Suspense>
         </LazyLoadErrorBoundary>
+        {windowEditor.dialog}
         <RackTool
           rackId={rackId}
           actor={additionScope}
@@ -733,4 +740,43 @@ function CatalogueStatus({
       )}
     </p>
   );
+}
+
+function useWindowEditor(
+  {
+    beginOperation,
+    getAuthHeaders,
+  }: Pick<ComponentProps<typeof DrinkingWindow>, "beginOperation" | "getAuthHeaders">,
+  writableSiteIds: ReadonlySet<string>,
+) {
+  const [windowWine, setWindowWine] = useState<WineSummary>();
+  const rememberWindowTrigger = useReturnFocus(
+    windowWine !== undefined,
+    'input[name="inventorySearch"], .cellar-links button, #inventory-title[tabindex]',
+  );
+  return {
+    open: (wine: WineSummary) => {
+      rememberWindowTrigger();
+      setWindowWine(wine);
+    },
+    dialog:
+      windowWine && writableSiteIds.has(windowWine.siteId) ? (
+        <LazyLoadErrorBoundary
+          title="Drinking window could not be loaded"
+          description="Reload the application to reopen the wine."
+        >
+          <Suspense fallback={<p role="status">Opening drinking window…</p>}>
+            <DrinkingWindow
+              key={windowWine.wineVintageId}
+              selected={windowWine}
+              beginOperation={beginOperation}
+              getAuthHeaders={getAuthHeaders}
+              onClose={() => {
+                setWindowWine(undefined);
+              }}
+            />
+          </Suspense>
+        </LazyLoadErrorBoundary>
+      ) : null,
+  };
 }

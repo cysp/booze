@@ -134,6 +134,7 @@ export async function queryWineInventory({
       reserved: sql<number>`count(${bottles.reservedFor})`.as("reserved"),
       putAway: sql<number>`count(*) filter(where ${bottles.needsPutAway})`.as("put_away"),
       bottleId: sql<string>`min(${bottles.id})`.as("bottle_id"),
+      bottleNumber: sql<string | null>`min(${bottles.bottleNumber})`.as("bottle_number"),
       positionHint: sql<string | null>`min(${bottleLocations.positionHint})`.as("position_hint"),
       rank: sql<number>`row_number() over (
         partition by ${bottles.siteId}, ${bottles.wineVintageId}
@@ -173,6 +174,8 @@ export async function queryWineInventory({
         'storageLocationName', ${group.storageLocationName},
         'volumeMl', ${group.volumeMl},
         'bottleCount', ${group.bottleCount},
+        'singleBottle',case when ${group.bottleCount}=1 then json_object(
+          'positionHint',${group.positionHint}, 'bottleNumber',${group.bottleNumber}) end,
         'ordinaryCount', ${group.ordinary},
         'reservedCount', ${group.reserved},
         'putAwayCount', ${group.putAway},

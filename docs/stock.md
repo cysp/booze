@@ -33,13 +33,13 @@ A quantity may draw from bottles with different purchase dates, suppliers, barco
 
 A number, individual note, position hint or reservation protects a bottle from automatic selection. Clearing the last distinction makes it interchangeable again. Missing facts alone never exclude stock. A reservation can have a reason. It counts in inventory and stays out of the drink queue. An explicit whole group or rack move can include protected bottles. Moving to another location clears old position hints and keeps reservations.
 
-| Intent             | Consequence                                                                                                                                                                                                 |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Drink one          | When exactly one known group has interchangeable bottles and all groups are loaded, take one from it. Otherwise select the source or exact bottle. Consumed history retains its identity.                   |
-| Move               | Select quantities from one or more groups or preview an entire rack under By location. A whole rack covers its own in-stock bottles, including those beyond the current page. Child locations are separate. |
-| Reserve or release | Reserve a quantity or individual bottle. Release an individual reservation or explicitly release all in a group.                                                                                            |
-| Remove             | Record given away, broken or discarded, sold or returned, or missing. These outcomes are separate from consumption. Permanent deletion is for erroneous records.                                            |
-| Report discrepancy | Record the observed count and optional note against a matching group. Reporting and closing a report leave stock untouched. Investigate and make any correction separately.                                 |
+| Intent             | Consequence                                                                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Drink one          | Once all groups are loaded, Drink one uses the sole eligible source. Drink from… asks for one location and size when several qualify. Both select only interchangeable stock. Choose marked bottles individually. |
+| Move               | Select quantities from one or more groups or preview an entire rack under By location. A whole rack covers its own in-stock bottles, including those beyond the current page. Child locations are separate.       |
+| Reserve or release | Reserve a quantity or individual bottle. Release an individual reservation or explicitly release all in a group.                                                                                                  |
+| Remove             | Record given away, broken or discarded, sold or returned, or missing. These outcomes are separate from consumption. Permanent deletion is for erroneous records.                                                  |
+| Report discrepancy | Record the observed count and optional note against a matching group. Reporting and closing a report leave stock untouched. Investigate and make any correction separately.                                       |
 
 ## Check a rack
 

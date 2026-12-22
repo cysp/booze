@@ -1,6 +1,8 @@
 # Booze delivery backlog
 
-**Next priority — P4, find, choose, locate and use a bottle.** Try a ten-second search from a phone through to the correct rack. Compare a known wine, choosing what to open from the drink queue and finding a marked exception. Test missing drinking windows and stale placements before adding more filters.
+**Next priority — P5, finish larger acquisitions.** Try a delivery in several sittings with repeats, lookalikes and one interrupted save. Check what remains to be put away and whether the next wine can be added without reconstructing earlier work. Keep individual saves independent. Test a consolidated review only if it removes repeated work.
+
+Time a known wine and a marked exception through to the correct rack on a real phone. The ten-second target remains unverified until that trial.
 
 Keep validating [acquisition and reconciliation](stock.md). Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 

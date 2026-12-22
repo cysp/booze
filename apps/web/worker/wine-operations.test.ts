@@ -174,6 +174,66 @@ await describe("drinking-window operations", async () => {
     sqlite.close();
   });
 
+  await it("does not apply reviewed dates to a renamed wine at commit", async () => {
+    const sqlite = cellar();
+    let rename = false;
+    const context = operationContext(sqlite, {
+      beforeBatch() {
+        if (rename)
+          sqlite.exec("UPDATE wine_vintages SET display_name='Another wine' WHERE id='wine'");
+      },
+    });
+    const command = {
+      context: { ...context, source: "http" as const },
+      wineVintageId: "wine",
+      expected: {
+        wineVintageId: "wine",
+        siteId: "site",
+        displayName: "Wine",
+        wineryName: "",
+        vintageLabel: "Unknown",
+        vintageYear: null,
+        vintageStatus: "unknown" as const,
+        brandName: null,
+        designation: null,
+        region: null,
+        appellation: null,
+        grapeVarieties: [],
+        drinkFromYear: null,
+        drinkToYear: null,
+        bottleCount: 2,
+      },
+      drinkFromYear: null,
+      drinkToYear: null,
+    };
+    assert.equal((await setDrinkingWindow(command)).changed, false);
+    const count = auditCount(sqlite);
+    rename = true;
+    await assert.rejects(
+      setDrinkingWindow({ ...command, drinkToYear: 2040 }),
+      (error: unknown) => error instanceof HTTPException && error.status === 409,
+    );
+    assert.equal(wine(sqlite)["drink_to_year"], null);
+    assert.equal(auditCount(sqlite), count);
+    sqlite.close();
+  });
+
+  await it("returns the same missing wine response outside membership", async () => {
+    const sqlite = cellar();
+    const context = { ...operationContext(sqlite), userId: "elsewhere", source: "http" as const };
+    for (const wineVintageId of ["absent", "wine"]) {
+      await assert.rejects(
+        setDrinkingWindow({ context, wineVintageId, drinkFromYear: 2030, drinkToYear: null }),
+        (error: unknown) =>
+          error instanceof HTTPException &&
+          error.status === 404 &&
+          error.message === "Wine vintage not found",
+      );
+    }
+    assert.equal(auditCount(sqlite), 0);
+    sqlite.close();
+  });
+
   await it("rechecks membership inside the batch before any wine or success-audit write", async () => {
     const sqlite = cellar();
     const before = wine(sqlite);

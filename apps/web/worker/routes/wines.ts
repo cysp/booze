@@ -1,3 +1,6 @@
+// oxlint-disable import/max-dependencies -- Authorised wine reads and edits share the route adapter.
+import { windowUpdateSchema } from "../../shared/drinking-window.ts";
+import { setDrinkingWindow } from "../wine-operations.ts";
 import { readDetailId, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { Hono, type Context } from "hono";
@@ -13,9 +16,20 @@ export const wineRoutes = new Hono<{ Bindings: Bindings }>()
   .on("POST", "/wines/query", readWines)
   .on("POST", "/wines/matches", readMatches)
   .on("GET", "/wines/:wineId", readWine)
-  .on("POST", "/wines/detail", readWine);
+  .on("POST", "/wines/detail", readWine)
+  .post("/wines/drinking-window", async (context) => {
+    const authenticated = await wineContext(context);
+    const { expected, window } = windowUpdateSchema.parse(await readRequestJson(context.req.raw));
+    const result = await setDrinkingWindow({
+      context: { ...authenticated, source: "http" },
+      wineVintageId: expected.wineVintageId,
+      expected,
+      ...window,
+    });
+    return context.json({ data: result });
+  });
 
-async function wineReader(context: Context<{ Bindings: Bindings }>) {
+async function wineContext(context: Context<{ Bindings: Bindings }>) {
   const database = createD1Client(context.env.DB);
   const { userId } = await requireAuthenticatedUser({
     database,
@@ -27,16 +41,16 @@ async function wineReader(context: Context<{ Bindings: Bindings }>) {
 }
 
 async function readMatches(context: Context<{ Bindings: Bindings }>) {
-  const reader = await wineReader(context);
+  const authenticated = await wineContext(context);
   const input = wineMatchesQuerySchema.parse(await readRequestJson(context.req.raw));
-  return context.json({ data: await findWineMatches({ ...reader, input }) });
+  return context.json({ data: await findWineMatches({ ...authenticated, input }) });
 }
 
 async function readWines(context: Context<{ Bindings: Bindings }>) {
-  const reader = await wineReader(context);
+  const authenticated = await wineContext(context);
   return context.json(
     await listWineOptions({
-      ...reader,
+      ...authenticated,
       input: wineOptionsQuerySchema.parse(
         context.req.method === "POST"
           ? await readRequestJson(context.req.raw)
@@ -47,10 +61,10 @@ async function readWines(context: Context<{ Bindings: Bindings }>) {
 }
 
 async function readWine(context: Context<{ Bindings: Bindings }>) {
-  const reader = await wineReader(context);
+  const authenticated = await wineContext(context);
   return context.json({
     data: await getWine({
-      ...reader,
+      ...authenticated,
       wineId: await readDetailId(context.req.raw, context.req.param("wineId")),
     }),
   });

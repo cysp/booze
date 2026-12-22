@@ -37,6 +37,7 @@ type InventoryAreaProps = InventoryActions &
   };
 
 export function InventoryArea({
+  onWindow,
   controls,
   onCheckRack,
   page,
@@ -59,6 +60,7 @@ export function InventoryArea({
 }: InventoryAreaProps): ReactElement {
   const { drinkStatusFilter, inventoryStatus } = controls;
   const queue = drinkStatusFilter === "queue";
+
   const winePage = page && "bottleCount" in page ? page : null;
   const visible = page?.data.length ?? 0;
   return (
@@ -98,6 +100,7 @@ export function InventoryArea({
               sites,
               onOpenBottle,
               onRepeat,
+              onWindow,
               queue,
             }}
           />

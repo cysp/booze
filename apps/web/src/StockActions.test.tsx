@@ -81,6 +81,7 @@ function Harness({
     inventoryPath: path,
     onOpenBottle: vi.fn(),
     onRepeat: vi.fn(),
+    onWindow: vi.fn(),
     queue: false,
   };
   return (
@@ -167,7 +168,7 @@ it("requires explicit group selection and a separate choice to move every bottle
   const user = userEvent.setup();
   const commands = recordCommands();
   render(<Harness wines={[wine([rack, incoming], 5)]} />);
-  expect(screen.getByText("1 reserved")).toBeVisible();
+  expect(screen.getByText("1 reserved · 1 individually marked")).toBeVisible();
   expect(screen.getByText("1 to put away")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Drink one" })).not.toBeInTheDocument();
   await user.click(screen.getByText("Manage stock"));
@@ -331,10 +332,34 @@ it("can drink from the sole eligible source when another location is fully reser
   render(
     <Harness wines={[wine([{ ...rack, ordinaryCount: 0, reservedCount: 4 }, incoming], 5)]} />,
   );
-  await user.click(screen.getByRole("button", { name: "Drink one" }));
+  await user.click(screen.getByRole("button", { name: "Drink one No location · 1500ml" }));
   expect(commands[0]).toMatchObject({
     lines: [{ stockKey: "key-incoming", quantity: 1, pick: "ordinary" }],
   });
+});
+
+it("asks which source to use, keeping the chosen size and current search", async () => {
+  const user = userEvent.setup();
+  const commands = recordCommands();
+  render(<Harness wines={[wine([rack, incoming], 5)]} />);
+  await user.click(screen.getByText("Drink from…"));
+  expect(commands).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: /Drink one.*1500ml/u }));
+  expect(commands).toEqual([
+    expect.objectContaining({
+      action: { kind: "drink" },
+      filters: { query: "Rosé", drinkQueue: "true", status: "in_stock" },
+      lines: [
+        expect.objectContaining({
+          storageLocationId: null,
+          volumeMl: 1500,
+          stockKey: "key-incoming",
+          quantity: 1,
+          pick: "ordinary",
+        }),
+      ],
+    }),
+  ]);
 });
 
 it("can reserve without giving a reason", async () => {

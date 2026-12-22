@@ -32,7 +32,7 @@ import {
   bottleSummaryColumns,
   readGrapeVarieties,
 } from "./catalogue-projections.ts";
-import { bottleTextSearch } from "./catalogue-search.ts";
+import { bottleLocationPath, bottleTextSearch } from "./catalogue-search.ts";
 
 export type { BottleResource } from "../../shared/catalogue-resources.ts";
 export { calculateDrinkStatus } from "../../shared/drink-status.ts";
@@ -256,6 +256,7 @@ export async function getBottle({
     database,
     columns: {
       ...bottleColumns,
+      storageLocationPath: bottleLocationPath().as("storage_location_path"),
       grapeVarieties:
         sql<string>`(select json_group_array(json_object('name', grape.name, 'percentage', constituent.percentage, 'blendText', constituent.blend_text) order by grape.name)
         from wine_constituents constituent join grape_varieties grape on grape.id = constituent.grape_variety_id
