@@ -1,6 +1,10 @@
 # Booze delivery backlog
 
-**Next priority — P2, receive before identifying.** Rehearse the physical receipt and identification contracts before changing storage. Validate [acquisition and reconciliation](stock.md) on a phone alongside this work. Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
+**Next priority — P2, identify wines as they arrive.** Compare compact manual entry and photo review with the current flow on a phone. Use the same sequence of several wines for both paths, including a new wine, lookalike labels and a wrong vintage. Use search and **Add more** for a known wine as controls.
+
+Check the saved wine, vintage, quantity and location against independent answers. Measure total time and interactions from starting the first wine through correctly saved stock for the whole sequence, including waits, corrections and retries. Record wrong matches and duplicate records separately. Scripted label readings can test the review experience but cannot establish extraction accuracy.
+
+Keep validating [acquisition and reconciliation](stock.md). Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 
 [Product requirements](product.md) describe current behaviour. The [cellar design](cellar-design.md) defines the direction for subsequent releases. Keep fixtures synthetic and private data out of the repository.
 
@@ -10,7 +14,7 @@
 | -------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | P0       | Trust the inventory                        | Correct twelve received to six after consumption, retry after losing the acknowledgement, inspect the original evidence and resolve a rack difference without inventing a loss.      |
 | P1       | Make a familiar purchase quick             | Test the single draft with a repeat, similar wines, manual entry and photos. Preserve two taps for one known source. Compare visible choices and corrections alongside elapsed time. |
-| P2       | Receive before identifying                 | Confirm six alike and six assorted. Identify after a move and consumption, correct a subset, race another editor and replay across browser and MCP.                                  |
+| P2       | Identify wines as they arrive              | Reduce effort across consecutive wines while preserving correct matches, evidence and the two-tap repeat.                                                                            |
 | P3       | Maintain trustworthy catalogue facts       | Prioritise contradictory evidence, likely duplicates and missing facts that affect decisions. Require provenance, explicit scope and reversible corrections.                         |
 | P4       | Find, choose, locate and use a bottle      | Test the ten-second find, drinking-window maintenance and exact exceptions.                                                                                                          |
 | P5       | Finish larger acquisitions                 | Resume independent confirmed progress, group deliveries by intent and test consolidated review only where repetition warrants it.                                                    |
@@ -27,6 +31,7 @@
 
 ## What waits and what would move it forward
 
+- **Independent bulk receipt.** Most wines are identified on arrival. Revisit [counting before identification](cellar-design.md#receive-before-identifying-deferred) if identification regularly delays putting bottles away. Include later identification and correction work in the comparison before changing storage.
 - **Batch reconciliation.** Keep [rack corrections](stock.md#check-a-rack) individual until observed stocktakes justify a bulk action and its recovery requirements.
 - **Backup and recovery.** Defer coordinated D1 and R2 snapshots, hosted restore rehearsals and scheduled backups. Keep the existing [deployment procedure](deployment.md) and synthetic drill. Revisit before destructive migrations or bulk reconciliation. When resumed, verify records, originals, pending uploads, cleanup and replay safety in an isolated restore before choosing retention and scheduling.
 - **Portable export.** Revisit a versioned single-site export when owners need migration. Exclude private audit and operational records.
