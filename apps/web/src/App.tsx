@@ -10,9 +10,11 @@ import {
   Suspense,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactElement,
+  type Ref,
 } from "react";
 
 import type { ReceiptRack } from "../shared/receiving.ts";
@@ -175,6 +177,7 @@ function CatalogueWorkspace({
     () => new Set(writableSites.map((site) => site.id)),
     [writableSites],
   );
+  const statusRef = useRef<HTMLParagraphElement>(null);
   const [receipt, setReceipt] = useState<{ id: string; rack?: ReceiptRack | undefined } | null>(
     null,
   );
@@ -336,6 +339,7 @@ function CatalogueWorkspace({
       <div className="app-content">
         <h1 className="visually-hidden">Wine cellar</h1>
         <CatalogueStatus
+          statusRef={statusRef}
           status={status}
           received={received}
           onContinue={continueAcquisition()}
@@ -465,7 +469,16 @@ function CatalogueWorkspace({
                 setForm={captureController.setCaptureForm}
                 onDelete={captureController.deleteCapture}
                 onOpenBottle={openBottle}
-                onImport={captureController.importCapture}
+                onImport={async (...args) => {
+                  // Only follow the receipt if the user stayed at this confirmation.
+                  const origin = document.activeElement;
+                  const result = await captureController.importCapture(...args);
+                  if (result.ok && document.activeElement === origin) {
+                    statusRef.current?.focus({ preventScroll: true });
+                    statusRef.current?.scrollIntoView?.({ block: "start" });
+                  }
+                  return result;
+                }}
                 onSaveReview={captureController.saveCaptureReview}
                 onRetry={captureController.retryCapture}
                 onSubmit={captureController.submitCapture}
@@ -681,6 +694,7 @@ function RackTool({
 }
 
 function CatalogueStatus({
+  statusRef,
   status,
   received,
   onContinue,
@@ -688,6 +702,7 @@ function CatalogueStatus({
   reviewReceipt,
 }: {
   readonly status: string;
+  readonly statusRef: Ref<HTMLParagraphElement>;
   readonly received: string | undefined;
   readonly onContinue: (() => void) | undefined;
   readonly loading: boolean;
@@ -695,6 +710,8 @@ function CatalogueStatus({
 }): ReactElement {
   return (
     <p
+      ref={statusRef}
+      tabIndex={-1}
       className={status === "" && !loading ? "visually-hidden" : "cellar-status"}
       aria-live="polite"
       role="status"

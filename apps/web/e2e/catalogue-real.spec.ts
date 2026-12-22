@@ -27,6 +27,7 @@ async function fillAddition(page: Page, siteName: string, quantity: number): Pro
     .getByRole("textbox", { exact: true, name: "Designation (optional)" })
     .fill("Native integration Shiraz");
   await dialog.locator("input[name='quantity']").fill(String(quantity));
+  await dialog.getByText("Bottle identifiers and notes", { exact: true }).click();
   await dialog.getByRole("textbox", { name: "Position note" }).fill("Initial row");
   await dialog.getByRole("textbox", { name: "Bottle notes" }).fill("Bought for the native flow");
 }
@@ -892,6 +893,7 @@ test("keeps quantity and rack when the intake has no photos yet", async ({
   await review.click();
   const dialog = page.getByRole("dialog");
   const notes = dialog.getByRole("textbox", { name: "Bottle notes" });
+  await dialog.getByText("Bottle identifiers and notes", { exact: true }).click();
   await notes.fill("temporary");
   await notes.clear();
   await page.reload();
@@ -1191,4 +1193,129 @@ test("confirms a searched wine in place and resumes its one receipt after a lost
   await expect(page.getByRole("button", { name: "Add another" })).toBeVisible();
   expect(bottleRows(siteId)).toHaveLength(5);
   await page.screenshot({ path: testInfo.outputPath("continued.png") });
+});
+
+test("compares consecutive wines through saved stock", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  const { siteId, siteName } = localCatalogue;
+  await page.setViewportSize({ width: 360, height: 780 });
+  const seeded = new Map<number, string>();
+  for (const [vintageYear, appellation] of [
+    [2020, "Eden Valley"],
+    [2021, "Barossa"],
+  ] as const) {
+    const response = await request.post("/api/additions/bottles", {
+      headers: { "x-dev-user": "local-browser" },
+      data: {
+        operationId: crypto.randomUUID(),
+        siteId,
+        wine: { wineryName: "Hills", designation: "Reserve", vintageYear, appellation },
+      },
+    });
+    expect(response.status()).toBe(201);
+    seeded.set(vintageYear, additionSchema.parse(await response.json()).data.wineVintageId);
+  }
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  async function snap(step: string) {
+    await page.screenshot({ path: testInfo.outputPath(step + ".png") });
+  }
+  await button("Add bottles").click();
+  const intake = page.locator(".capture-form");
+  await intake.getByRole("combobox", { name: "Bottle location" }).click();
+  await page.getByRole("option", { name: siteName + " / First rack" }).click();
+  await intake.getByRole("textbox", { name: "Search wines" }).fill("Hills");
+  await intake.getByRole("button", { name: /Eden Valley/u }).click();
+  const confirm = button("Add 1 bottle · 750 ml");
+  await snap("01-selected");
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await confirm.click();
+  await button("Add another").click();
+  await button("Enter wine details").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Winery", exact: true }).fill("North Ridge");
+  await dialog.getByRole("textbox", { name: "Designation (optional)", exact: true }).fill("Pinot");
+  await dialog.getByRole("textbox", { name: "Vintage year" }).fill("2022");
+  await dialog.getByRole("textbox", { name: "Vintage year" }).press("Enter");
+  await expect(dialog.getByText("Catalogue title: 2022 North Ridge Pinot")).toBeVisible();
+  await expect(button("Save bottle")).toBeInViewport({ ratio: 1 });
+  await expect(button("Save bottle")).toBeEnabled();
+  await snap("02-manual");
+  await button("Save bottle").click();
+  await button("Add another").click();
+  await page
+    .locator("#capture-bottle-photos")
+    .setInputFiles({ buffer: labelPhoto, mimeType: "image/png", name: "label.png" });
+  await expect(button("Send photos for review")).toBeInViewport({ ratio: 1 });
+  await snap("03-photos");
+  await button("Send photos for review").click();
+  await expect(button("Review latest photos")).toBeInViewport({ ratio: 1 });
+  await snap("04-queue");
+  await button("Review latest photos").click();
+  const producer = page.getByRole("textbox", { name: "Producer / winery", exact: true });
+  await expect(producer).toHaveValue("Producer");
+  const year = page.getByRole("textbox", { name: "Vintage year", exact: true });
+  await expect(year).toHaveValue("2020");
+  await expect(producer).toBeInViewport({ ratio: 1 });
+  await snap("05-review");
+  await page.getByRole("textbox", { name: /Wine name \/ designation/u }).fill("Estate Reserve");
+  await year.fill("2019");
+  await expect(button("Save corrections")).toBeInViewport({ ratio: 1 });
+  await snap("06-corrected");
+  await button("Save corrections").click();
+  await expect(button("Add bottles as new wine")).toBeEnabled();
+  expect(bottleRows(siteId)).toHaveLength(4);
+  await expect(button("Add bottles as new wine")).toBeInViewport({ ratio: 1 });
+  await snap("07-confirm");
+  await button("Add bottles as new wine").click();
+  await page.getByText("View added bottles", { exact: true }).waitFor();
+  await expect(button("Add another")).toBeInViewport({ ratio: 1 });
+  await expect(button("Correct quantity")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".cellar-status")).toBeFocused();
+  await snap("08-received");
+  await button("Add another").click();
+  await expect(intake.getByRole("textbox", { name: "Search wines" })).toHaveValue("");
+  expect(
+    bottleRows(siteId).filter((row) => row["wine_vintage_id"] === seeded.get(2020)),
+  ).toHaveLength(2);
+  expect(
+    bottleRows(siteId).filter((row) => row["wine_vintage_id"] === seeded.get(2021)),
+  ).toHaveLength(1);
+  expect(bottleRows(siteId)).toHaveLength(5);
+  const rack = localCatalogue.firstLocationId;
+  expect(
+    nativeRows(
+      `SELECT w.name, v.designation, v.vintage_year, l.storage_location_id, b.volume_ml
+       FROM bottles b JOIN wine_vintages v ON v.id = b.wine_vintage_id
+       JOIN wineries w ON w.id = v.winery_id JOIN bottle_locations l ON l.bottle_id = b.id
+       WHERE b.site_id = ? ORDER BY w.name`,
+      siteId,
+    ),
+  ).toEqual([
+    {
+      name: "Hills",
+      designation: "Reserve",
+      vintage_year: 2020,
+      storage_location_id: rack,
+      volume_ml: 750,
+    },
+    {
+      name: "North Ridge",
+      designation: "Pinot",
+      vintage_year: 2022,
+      storage_location_id: rack,
+      volume_ml: 750,
+    },
+    {
+      name: "Producer",
+      designation: "Estate Reserve",
+      vintage_year: 2019,
+      storage_location_id: rack,
+      volume_ml: 1500,
+    },
+  ]);
 });

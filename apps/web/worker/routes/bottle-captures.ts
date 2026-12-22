@@ -11,6 +11,7 @@ import {
 } from "../../shared/capture-review.ts";
 import { allocationSchema, type Allocation } from "../../shared/allocation.ts";
 import {
+  candidateIssueReason,
   bottleQuantitySchema,
   candidateValidationIssueSchema,
 } from "../../shared/catalogue-inputs.ts";
@@ -294,7 +295,7 @@ export const bottleCaptureRoutes = new Hono<{ Bindings: Bindings }>()
       });
       if (unresolved.length > 0) {
         throw new HTTPException(400, {
-          message: `${unresolved.map((issue) => `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`).join(" ")} Save corrected details before importing this capture.`,
+          message: `${unresolved.map((issue) => candidateIssueReason(issue)).join(" ")} Save corrected details before importing this capture.`,
         });
       }
       // Reusing a selected wine does not apply OCR wine metadata. Validate only

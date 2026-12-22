@@ -1,7 +1,17 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WineMatch } from "../shared/wine-matches.ts";
-import { WineMatches } from "./WineMatches.tsx";
+import { useWineMatches, WineMatches as Results } from "./WineMatches.tsx";
+import type { ComponentProps } from "react";
+
+function WineMatches({
+  siteId,
+  excludedId,
+  ...props
+}: Omit<ComponentProps<typeof Results>, "lookup"> & { siteId: string; excludedId?: string }) {
+  const lookup = useWineMatches(siteId, props.wine, props.getAuthHeaders, { excludedId });
+  return <Results {...props} lookup={lookup} />;
+}
 
 const match = {
   siteId: "home",
@@ -87,6 +97,25 @@ it("waits for a usable identity and debounces only the authenticated identity re
   expect(props.onSelect).not.toHaveBeenCalled();
 });
 
+it("offers retry after a stalled comparison and ignores the late response", async () => {
+  const pending = Promise.withResolvers<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+  render(<WineMatches {...props} />);
+  await settle();
+  expect(screen.getByText("Checking for similar wines…")).toBeVisible();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  const retry = screen.getByRole("button", { name: "Retry wine matches" });
+  await act(async () => {
+    pending.resolve(Response.json({ data: [match] }));
+    await pending.promise;
+  });
+  expect(retry).toBeVisible();
+  fireEvent.click(retry);
+  await settle();
+  expect(screen.getByRole("button", { name: /first/u })).toBeVisible();
+});
 it("immediately drops superseded results and ignores late successful and failed requests", async () => {
   const late = Promise.withResolvers<Response>();
   const failed = Promise.withResolvers<Response>();

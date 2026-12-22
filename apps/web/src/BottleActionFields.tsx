@@ -4,6 +4,7 @@ import type { Control, UseFormSetValue, UseFormWatch } from "react-hook-form";
 import { BottleLocationPicker } from "./BottleLocationPicker.tsx";
 import {
   BottleQuantityInput,
+  NewWineVintage,
   BottleTextArea,
   BottleTextInput,
   type BottleFormFieldProps,
@@ -21,8 +22,13 @@ export function BottleFactFields({
   control,
   originalForm,
   adding,
-  repeating = false,
-}: FieldsProps & { readonly adding: boolean; readonly repeating?: boolean }): ReactElement {
+  showNotes = false,
+  includePosition = false,
+}: FieldsProps & {
+  readonly adding: boolean;
+  readonly showNotes?: boolean;
+  readonly includePosition?: boolean;
+}): ReactElement {
   const note = (
     <BottleTextArea
       control={control}
@@ -45,7 +51,7 @@ export function BottleFactFields({
   );
   return (
     <section className="form-section">
-      <h3>Bottle facts</h3>
+      {adding ? null : <h3>Bottle facts</h3>}
       <div className={adding ? "field-row bottle-quantity" : "field-row"}>
         {adding ? <BottleQuantityInput control={control} /> : null}
         <BottleTextInput
@@ -59,15 +65,23 @@ export function BottleFactFields({
         />
       </div>
       {adding ? (
-        <details>
-          <summary>{repeating ? "Bottle identifiers and notes" : "Bottle identifiers"}</summary>
+        <details open={showNotes}>
+          <summary>Bottle identifiers and notes</summary>
+          {includePosition ? (
+            <BottleTextInput
+              control={control}
+              name="position"
+              label="Position note"
+              placeholder="Row 3, slot 2"
+            />
+          ) : null}
+          {note}
           {identifiers}
-          {repeating ? note : null}
         </details>
       ) : (
         identifiers
       )}
-      {repeating ? null : note}
+      {adding ? null : note}
     </section>
   );
 }
@@ -92,7 +106,7 @@ export function BottleStorageFields({
   const storageLocationId = watch("storageLocationId");
   return (
     <section className="form-section">
-      <h3>Storage</h3>
+      {adding ? null : <h3>Storage</h3>}
       <BottleLocationPicker
         disabledSite={!adding}
         idPrefix={adding ? "add-bottle-storage" : "move-bottle-storage"}
@@ -112,7 +126,7 @@ export function BottleStorageFields({
           if (selection.storageLocationId === "") setValue("position", "", { shouldDirty: true });
         }}
       />
-      {adding && storageLocationId === "" ? null : (
+      {adding ? null : (
         <BottleTextInput
           control={control}
           label="Position note"
@@ -129,14 +143,34 @@ export function BottleStorageFields({
 }
 
 export function WineIdentityFields({
+  adding,
   control,
   originalForm,
   setValue,
   watch,
 }: FieldsProps & {
+  readonly adding: boolean;
   readonly setValue: UseFormSetValue<FormState>;
   readonly watch: UseFormWatch<FormState>;
 }): ReactElement {
+  if (adding)
+    return (
+      <section className="form-section">
+        <FieldGrid
+          control={control}
+          originalForm={originalForm}
+          fields={[
+            { label: "Winery", name: "wineryName", placeholder: "Rowlee Wines" },
+            {
+              label: "Designation (optional)",
+              name: "designation",
+              placeholder: "Wine name, range or vineyard",
+            },
+          ]}
+        />
+        <NewWineVintage control={control} />
+      </section>
+    );
   const vintageStatus = watch("vintageStatus");
   return (
     <section className="form-section">
@@ -189,6 +223,35 @@ export function WineIdentityFields({
         />
       ) : null}
     </section>
+  );
+}
+
+export function BrandAndGrapes({
+  control,
+  setValue,
+  watch,
+  originalForm,
+}: FieldsProps & {
+  readonly watch: UseFormWatch<FormState>;
+  readonly setValue: UseFormSetValue<FormState>;
+}): ReactElement {
+  return (
+    <>
+      <BottleTextInput
+        control={control}
+        originalForm={originalForm}
+        label="Label / brand"
+        name="brandName"
+        placeholder="Rowlee"
+      />
+      <GrapeVarietiesInput
+        name="grapeVarieties"
+        value={watch("grapeVarieties")}
+        onChange={(value) => {
+          setValue("grapeVarieties", value, { shouldDirty: true, shouldTouch: true });
+        }}
+      />
+    </>
   );
 }
 

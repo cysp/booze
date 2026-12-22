@@ -1,3 +1,4 @@
+import { enabledButton } from "./test/enabledButton.ts";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -119,7 +120,7 @@ it("adds more of a stored vintage from history without copying physical identifi
   expect(field("Bottle size")).toHaveValue("1500");
   expect(field("Position note")).toHaveValue("");
   expect(posts).toHaveLength(0);
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await button("New");
   expect(JSON.parse(posts[0] ?? "")).toEqual({
     operationId: expect.any(String) as unknown,
@@ -147,9 +148,10 @@ it("offers the original form and evidence after reload and preserves the same un
   fireEvent.change(field("Designation (optional)"), { target: { value: "Reserve" } });
   await user.click(screen.getByRole("combobox", { name: /Bottle location/u }));
   await user.click(await screen.findByRole("option", { name: "Home cellar / Left rack" }));
+  await user.click(screen.getByText("Bottle identifiers and notes"));
   fireEvent.change(field("Position note"), { target: { value: "Row one" } });
   fireEvent.change(field("Bottle notes"), { target: { value: "Keep me" } });
-  await user.click(screen.getByText("Wine reference and evidence"));
+  await user.click(screen.getByText("More wine details"));
   await user.click(await button("Add review"));
   fireEvent.change(screen.getByRole("textbox", { name: /^Source.*Required/iu }), {
     target: { value: "Guide" },
@@ -166,7 +168,7 @@ it("offers the original form and evidence after reload and preserves the same un
   expect(field("Position note")).toHaveValue("Row one");
   expect(posts).toHaveLength(0);
   loseResponse = true;
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await screen.findByRole("alert");
   expect(field("Winery")).toBeDisabled();
   tab.unmount();
@@ -175,7 +177,7 @@ it("offers the original form and evidence after reload and preserves the same un
   await user.click(await button("New"));
   await user.click(await button("Resume draft"));
   expect(field("Winery")).toBeDisabled();
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await button("New");
   expect(posts).toHaveLength(2);
   expect(posts[1]).toBe(posts[0]);
@@ -218,7 +220,7 @@ it("never offers an uncertain draft without its original operation when storage 
     throw new Error("Quota");
   });
   loseResponse = true;
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await waitFor(() => {
     expect(posts).toHaveLength(1);
   });
@@ -410,6 +412,7 @@ it("keeps a split addition and its operation ID together after an unconfirmed sa
   fireEvent.change(field("Winery"), { target: { value: "House" } });
   fireEvent.change(field("Designation (optional)"), { target: { value: "Reserve" } });
   fireEvent.change(screen.getByRole("textbox", { name: /^Quantity/u }), { target: { value: "4" } });
+  await user.click(screen.getByText("Bottle identifiers and notes"));
   fireEvent.change(field("Bottle notes"), { target: { value: "One damaged seal" } });
   expect(screen.getByText(/first bottle only/u)).toBeVisible();
   await user.click(screen.getByRole("checkbox", { name: "Needs putting away" }));
@@ -429,7 +432,7 @@ it("keeps a split addition and its operation ID together after an unconfirmed sa
   fireEvent.change(field("Supplier"), { target: { value: "Estate" } });
   fireEvent.change(screen.getByLabelText("Acquired on"), { target: { value: "2026-12-17" } });
   loseResponse = true;
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await screen.findByRole("alert");
   expect(JSON.parse(posts[0] ?? "")).toMatchObject({
     quantity: 4,
@@ -453,7 +456,7 @@ it("keeps a split addition and its operation ID together after an unconfirmed sa
   render(<Workspace />);
   await user.click(await button("New"));
   await user.click(await button("Resume draft"));
-  await user.click(await button("Save bottle"));
+  await user.click(await enabledButton("Save bottle"));
   await button("New");
   expect(posts).toHaveLength(2);
   expect(posts[1]).toBe(posts[0]);

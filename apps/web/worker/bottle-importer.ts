@@ -18,7 +18,11 @@ import type { WineOption } from "../shared/wine-options.ts";
 import { createBottleStatements, prepareWineVintage } from "./api/catalogue.ts";
 import { generatedId, stableId } from "./api/ids.ts";
 import { retryCatalogueTransaction } from "./api/catalogue-transaction.ts";
-import { bottleQuantitySchema, catalogueCandidateSchema } from "../shared/catalogue-inputs.ts";
+import {
+  candidateIssueReason,
+  bottleQuantitySchema,
+  catalogueCandidateSchema,
+} from "../shared/catalogue-inputs.ts";
 import type { ImportCandidate } from "./bottle-extractor.ts";
 import { commitOperation } from "./operation-transaction.ts";
 import { latestCaptureRunId, type CaptureImportClaim } from "./capture-store.ts";
@@ -391,9 +395,7 @@ function candidateValidationReasons(
   candidate: ImportCandidate,
   quantity?: number,
 ): readonly string[] {
-  const reasons = (candidate.validationIssues ?? []).map(
-    (issue) => `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`,
-  );
+  const reasons = (candidate.validationIssues ?? []).map((issue) => candidateIssueReason(issue));
   const validated = catalogueCandidateSchema.safeParse(candidate);
   if (!validated.success) {
     reasons.push(

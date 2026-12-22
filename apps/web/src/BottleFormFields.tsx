@@ -1,3 +1,4 @@
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import type { ReactElement } from "react";
@@ -190,6 +191,49 @@ function useBottleField({
             type: "error" as const,
           },
   };
+}
+
+// A blank year is unknown. Non-vintage requires an explicit label claim.
+export function NewWineVintage({
+  control,
+}: {
+  readonly control: Control<FormState>;
+}): ReactElement {
+  const { field: status } = useController({ control, name: "vintageStatus" });
+  const { field, status: issue } = useBottleField({
+    control,
+    name: "vintageYear",
+    label: "Vintage year",
+  });
+  const nv = status.value === "non_vintage";
+  return (
+    <div className="field-row vintage-fields">
+      <TextInput
+        ref={field.ref}
+        autoComplete="off"
+        inputMode="numeric"
+        label="Vintage year"
+        htmlName={field.name}
+        value={field.value}
+        placeholder={nv ? "NV" : "Unknown"}
+        isDisabled={nv}
+        {...(issue === undefined ? {} : { status: issue })}
+        onBlur={field.onBlur}
+        onChange={(value) => {
+          field.onChange(value);
+          status.onChange(value.trim() === "" ? "unknown" : "year");
+        }}
+      />
+      <CheckboxInput
+        label="Non-vintage"
+        value={nv}
+        onChange={(checked) => {
+          status.onChange(checked ? "non_vintage" : "unknown");
+          field.onChange("");
+        }}
+      />
+    </div>
+  );
 }
 
 export function BottleQuantityInput({

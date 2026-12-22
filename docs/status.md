@@ -9,7 +9,7 @@ Booze is a private mobile-first wine-cellar catalogue with a React/Vite browser 
 - A drink queue ordered by urgency, with window explanations and separate review of missing dates. MCP callers can opt in to the same order.
 - [Mixed deliveries and stock actions](stock.md) with split quantities, pending put-away, reservations, quantity and whole-rack moves, removal reasons, count reports, resumable rack checks and guarded Undo.
 - [Receipt review and correction](stock.md#correct-a-receipt) with exact reinstatement, supplementary bottles, same-tab retry and protected rack observations.
-- Repeat additions from wine cards or bottle details, same-tab manual draft recovery and bottle entry with quantity, wine metadata, source details, critic reviews, awards, and optional storage position.
+- Compact manual identification, direct review of the latest submitted photos, repeat additions from wine cards or bottle details, same-tab manual draft recovery and bottle entry with quantity, wine metadata, source details, critic reviews, awards, and optional storage position.
 - Same-site wine suggestions across entry, photo review and reassignment. Stock, original labels and import facts load on demand. [Label evidence](product.md#original-label-evidence) distinguishes the physical bottle from the shared wine. Shared corrections preview changes and warn about affected blend measurements.
 - Individual bottle selection within grouped wines, full read-only details, and focused actions for movement, bottle facts, shared wine corrections, reassignment, consumption, restoration, and deletion.
 - Searchable consumed and removed bottles with [physical history](stock.md#bottle-history) across editors, assignments and reversals.

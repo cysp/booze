@@ -114,3 +114,7 @@ export type WinePatchInput = z.infer<typeof winePatchInputSchema>;
 export type BottleInput = z.infer<typeof bottleInputSchema>;
 export type CatalogueCandidate = z.infer<typeof catalogueCandidateSchema>;
 export type CandidateValidationIssue = z.infer<typeof candidateValidationIssueSchema>;
+
+export function candidateIssueReason(issue: CandidateValidationIssue): string {
+  return `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`;
+}

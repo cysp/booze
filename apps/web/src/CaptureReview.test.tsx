@@ -1,3 +1,4 @@
+import { enabledButton } from "./test/enabledButton.ts";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { CaptureReviewCandidate } from "../shared/capture-review.ts";
@@ -11,11 +12,10 @@ import {
 } from "./test/catalogue-fixtures.ts";
 import type { CaptureRunResource } from "./inventory-model.ts";
 
-import type { ComponentProps } from "react";
 import { DeliveryProvider } from "./Delivery.tsx";
 import { CaptureDraftHarness } from "./test/CaptureDraftHarness.tsx";
 
-function CaptureReview(props: ComponentProps<typeof Review>) {
+function CaptureReview(props: Parameters<typeof Review>[0]) {
   return (
     <CaptureDraftHarness>
       <Review {...props} />
@@ -156,6 +156,7 @@ it("preserves unsaved corrections when a newer extraction arrives", async () => 
   expect(onImport).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
   expect(screen.getByRole("textbox", { name: "Producer / winery" })).toHaveValue("New extraction");
+  expect(screen.getByText("Review wine and bottle details")).toHaveFocus();
   expect(screen.queryByText("Unsaved corrections.")).not.toBeInTheDocument();
 });
 
@@ -198,10 +199,7 @@ it("offers explicit recovery from concurrent corrections without silently discar
   );
   await user.click(screen.getByRole("button", { name: "Load latest corrections" }));
   expect(screen.getByRole("textbox", { name: "Producer / winery" })).toHaveValue("Other editor");
-  expect(screen.getByRole("button", { name: "Save corrections" })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  expect(screen.queryByRole("button", { name: "Save corrections" })).not.toBeInTheDocument();
 });
 
 it("adopts newer extraction after local changes are undone instead of importing unseen facts", async () => {
@@ -354,7 +352,7 @@ it("labels an unknown physical size as a default and requires human confirmation
   await user.click(screen.getByText("Original extracted facts"));
   expect(screen.queryByText("750", { selector: "dd" })).not.toBeInTheDocument();
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 0,
   });
@@ -423,7 +421,7 @@ it("saves the corrected physical size before explicitly confirming stock with it
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
   expect(actions.onSaveReview.mock.calls[0]?.[2].bottle.volumeMl).toBe(1500);
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 1,
   });
@@ -507,7 +505,9 @@ it.each([
 it("drops a selected match on edit and reconfirms the wine against the saved revision", async () => {
   const user = userEvent.setup();
   const actions = reviewActions();
+  const lookup = Promise.withResolvers<boolean>();
   vi.mocked(fetch).mockImplementation(async (_input, options) => {
+    if (actions.onSaveReview.mock.calls.length > 0) await lookup.promise;
     const corrected =
       typeof options?.body === "string" && options.body.includes('"wineryName":"Other"');
     return Response.json({
@@ -535,6 +535,13 @@ it("drops a selected match on edit and reconfirms the wine against the saved rev
     await screen.findByRole("button", { name: /Use this wine: .*corrected/u }),
   ).toHaveAttribute("aria-disabled", "true");
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(screen.getByRole("button", { name: "Add bottles as new wine" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  expect(actions.onImport).not.toHaveBeenCalled();
+  lookup.resolve(true);
   await user.click(await screen.findByRole("button", { name: /Use this wine: .*corrected/u }));
   expect(actions.onImport).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
@@ -557,7 +564,7 @@ it("keeps search and separate creation available when a comparison fails", async
   expect(screen.getByRole("combobox", { name: "Existing wine in this site" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Cancel wine selection" }));
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 0,
   });
@@ -634,7 +641,7 @@ it("opens a saved non-vintage correction without asking the reviewer to resolve 
   render(<CaptureReview {...actions} capture={capture} />);
   expect(screen.getByRole("textbox", { name: "Vintage year" })).toHaveValue("");
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 1,
   });
@@ -691,7 +698,7 @@ it("shows the latest conflicting reading alongside the saved value used for conf
   expect(differences).toHaveTextContent(/Vintage year.*2022.*2023/u);
   expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toHaveValue("1500");
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 3,
   });
@@ -720,7 +727,7 @@ it("can save an unchanged draft after a failed retry before confirming", async (
   );
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
   expect(actions.onSaveReview).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 3,
   });
@@ -881,7 +888,7 @@ it("corrects the photo quantity and keeps its split across a separate review sav
   });
   await user.click(screen.getByRole("button", { name: "Save corrections" }));
   expect(actions.onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 1,
     quantity: 3,
@@ -934,7 +941,7 @@ it("remembers the review's corrected destination for the matching delivery only"
     );
     await user.click(screen.getByRole("combobox", { name: "Destination" }));
     await user.click(await screen.findByRole("option", { name: /Top shelf/u }));
-    await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+    await user.click(await enabledButton("Add bottles as new wine"));
     expect(JSON.parse(sessionStorage.getItem(key) ?? "null")).toMatchObject({
       deliveryId,
       destination: { siteId: "site-owner", storageLocationId: "location-top" },
