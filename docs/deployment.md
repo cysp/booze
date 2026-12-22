@@ -42,6 +42,16 @@ After the first correction, use a Worker that understands voided stock and corre
 
 Deploy the shared-image writer from #222 before applying the capture upload migrations in #210. Until the first write with #210, that writer can serve the migrated schema. From the first write, keep #210 as the earliest Worker rollback target. Earlier Workers cannot replay addition receipts or drain multipart cleanup records. If #210 itself needs repair after that point, deploy a forward fix that preserves the receipts, upload manifests and cleanup queue.
 
+## Maintenance window
+
+Use the [maintenance gate](../apps/web/worker/maintenance.ts) only for an approved outage. Verify the running version and bound private `IMAGE_BUCKET` on every serving Worker first. Confirm the reserved key `maintenance/closed` is absent before normal service. Each request other than liveness, each scheduled invocation and each fresh capture step consults R2 directly. Budget one metadata read per check. A failed check stops work. There is no public override.
+
+1. Stop competing releases. Let uploads and capture jobs settle, including instances started before the gate existed. Record queued, extracting and failed jobs, active instances, multipart uploads, unlinked completed objects and pending deletions. Arrange explicit recovery for anything outstanding.
+2. Create an empty object at `maintenance/closed` through authenticated storage administration. Confirm the write succeeded and read it back through the binding. Require HTTP 503 on authenticated browser and MCP requests at every hostname. Only `/healthz` and `/api/healthz` should continue to report Worker liveness. Cached assets do not prove access.
+3. Drain previously admitted work including scheduled and background jobs. [R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/) cannot cancel a request already in flight. Reconcile job states, D1 writes, uploads and R2 changes. Abort on unexplained activity or an uncertain marker write. Take the paired backup only after confirming quiescence.
+4. Preserve the marker across replacement and restore. Before exposing a restored bucket, create and verify the marker there too. Keep both hostnames closed, verify new bindings and repeat the denied requests. Use an isolated copy for write checks.
+5. After release approval and reconciliation, remove only the marker and verify absence and authorised access. Scheduled work becomes eligible immediately. The capture reconciler checks queued and stale extracting owners. Inspect exhausted jobs and deliberately retry failed captures from retained originals. Recover interrupted uploads with the same receipt and files per [recovery preparation](#recovery-preparation). Do not treat a 503 or lost reply as proof that a previous write failed.
+
 ## D1 migration lineage
 
 Migrations `0000` through `0008` establish the original lineage. A comment-only v1 baseline follows them; subsequent generated migrations use timestamped folders. Keep every existing SQL file unchanged and in order. Schema changes append a new migration; do not replace history with a generated initial migration, rename old files, or hide mismatches with `IF NOT EXISTS`.

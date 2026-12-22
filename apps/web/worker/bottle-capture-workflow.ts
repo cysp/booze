@@ -1,3 +1,4 @@
+import { requireOpen } from "./maintenance.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 
@@ -50,17 +51,19 @@ export class BottleCaptureWorkflow extends WorkflowEntrypoint<
     let failedStage = "start capture workflow";
     let runContext: CaptureRunContext | null = null;
     try {
-      const started = await step.do("mark capture extracting", async () =>
-        beginCaptureWorkflow({
+      const started = await step.do("mark capture extracting", async () => {
+        await requireOpen(this.env.IMAGE_BUCKET);
+        return beginCaptureWorkflow({
           captureId,
           database: createD1Client(this.env.DB),
           workflowInstanceId,
-        }),
-      );
+        });
+      });
       if (!started) return { captureId, status: "skipped" };
 
       failedStage = "create capture run";
       runContext = await step.do("create capture run", async () => {
+        await requireOpen(this.env.IMAGE_BUCKET);
         const database = createD1Client(this.env.DB);
         const run = await createCaptureRun({
           captureId,
@@ -81,6 +84,7 @@ export class BottleCaptureWorkflow extends WorkflowEntrypoint<
       if (context.reviewedExtraction !== true) {
         failedStage = "recover retained extraction evidence";
         const recovered = await step.do("recover retained extraction evidence", async () => {
+          await requireOpen(this.env.IMAGE_BUCKET);
           const retained = await readLegacyCaptureExtraction({
             bucket: this.env.IMAGE_BUCKET,
             captureId,
@@ -124,18 +128,20 @@ export class BottleCaptureWorkflow extends WorkflowEntrypoint<
       if (artifact === null) return { captureId, status: "skipped" };
 
       failedStage = "record capture result";
-      const recorded = await step.do("record reviewed capture draft", async () =>
-        recordCaptureResult({
+      const recorded = await step.do("record reviewed capture draft", async () => {
+        await requireOpen(this.env.IMAGE_BUCKET);
+        return recordCaptureResult({
           captureId,
           context,
           env: this.env,
           draft,
           artifact,
           workflowInstanceId,
-        }),
-      );
+        });
+      });
       return { captureId, status: recorded ? "needs_review" : "skipped" };
     } catch (error) {
+      await requireOpen(this.env.IMAGE_BUCKET);
       const database = createD1Client(this.env.DB);
       const message = shortErrorMessage(error, failedStage);
       const artifact =
@@ -188,6 +194,7 @@ async function activeRun({
 }): Promise<boolean> {
   // Recheck current state inside every fresh side-effect step. Old deployments
   // may have cached start/run contexts without Workflow ownership fields.
+  await requireOpen(env.IMAGE_BUCKET);
   return updateCaptureStatus({
     captureId,
     database: createD1Client(env.DB),

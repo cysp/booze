@@ -1,6 +1,7 @@
 // oxlint-disable import/no-default-export -- Cloudflare Workers requires the module worker as the default export.
 // oxlint-disable import/max-dependencies -- Worker composition root explicitly registers every route and workflow.
 
+import { maintenance, unavailable } from "./maintenance.ts";
 import { Hono } from "hono";
 import { createD1Client } from "@chikachow/booze-db";
 
@@ -27,6 +28,10 @@ const app = new Hono<{ Bindings: Bindings }>();
 
 app.route("/", healthRoutes);
 app.route("/api", healthRoutes);
+app.use("*", async (c, next) => {
+  if (await maintenance(c.env.IMAGE_BUCKET)) return unavailable();
+  return next();
+});
 app.route("/api", bottleRoutes);
 app.route("/api", wineRoutes);
 app.route("/api", bottleCaptureRoutes);
@@ -44,7 +49,12 @@ app.onError(problemResponseForError);
 
 const worker = {
   fetch: app.fetch,
-  scheduled(controller, env, context): void {
+  async scheduled(
+    controller: Pick<ScheduledController, "scheduledTime">,
+    env: Bindings,
+    context: Pick<ExecutionContext, "waitUntil">,
+  ): Promise<void> {
+    if (await maintenance(env.IMAGE_BUCKET)) return;
     context.waitUntil(
       reconcileCaptureWorkflows({
         database: createD1Client(env.DB),
