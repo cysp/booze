@@ -418,9 +418,7 @@ function CaptureForm({
           autoComplete="off"
           placeholder="What you can read or want to remember"
           value={form.description ?? ""}
-          description={
-            withPhotos ? "Saved with the photos for review." : "Applies to the first bottle only."
-          }
+          description="Applies to the first bottle only. You can edit it in review."
           onChange={(description) => {
             setForm({ ...form, description });
           }}
@@ -519,7 +517,7 @@ function useCaptureDetail(
     readonly linkRevision?: number;
   },
 ) {
-  const { reviewStatus, forgetReview } = useCaptureReviews();
+  const { reviewStatus, forgetReview, correctionId } = useCaptureReviews();
   const { pending, dirty } = reviewStatus(id);
   const [version, setVersion] = useState(0);
   const [state, setState] = useState<{ auth: AuthHeadersProvider; load: CaptureDetailLoad } | null>(
@@ -572,6 +570,7 @@ function useCaptureDetail(
     getAuthHeaders,
     linkRevision,
     summary?.status,
+    correctionId,
     summary?.updatedAt,
     summary?.errorMessage,
     listed,
@@ -1109,7 +1108,7 @@ function CaptureCard({
       </div>
       <dl>
         <div>
-          <dt>Quantity</dt>
+          <dt>{status === "imported" ? "Originally imported" : "Quantity"}</dt>
           <dd>{capture.quantity}</dd>
         </div>
         {detail === null ? null : (
@@ -1334,14 +1333,18 @@ function AddedBottles({
         {capture.importedBottleIds.map((id, index) => (
           <li key={id}>
             <div>Bottle ID: {id}</div>
-            <Button
-              label={`View details for bottle ${index + 1}`}
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                onOpenBottle({ id });
-              }}
-            />
+            {capture.voidedBottleIds?.includes(id) === true ? (
+              <p>Voided · Review in Cellar tools → Receipts</p>
+            ) : (
+              <Button
+                label={`View details for bottle ${index + 1}`}
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  onOpenBottle({ id });
+                }}
+              />
+            )}
           </li>
         ))}
       </ul>

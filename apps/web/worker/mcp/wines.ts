@@ -1,3 +1,5 @@
+// oxlint-disable import/max-dependencies -- Wine summaries combine physical stock totals, vintage, search and pagination.
+import { physicalBottle } from "../api/physical-stock.ts";
 import { wineTextSearch } from "../api/catalogue-search.ts";
 import { storedVintageLabel } from "../api/wine-vintage.ts";
 import {
@@ -205,6 +207,7 @@ function bottleCountsByWineQuery(database: ReturnType<typeof createD1Client>) {
         ),
     })
     .from(bottles)
+    .where(physicalBottle)
     .groupBy(bottles.siteId, bottles.wineVintageId)
     .as("bottle_counts_by_wine");
 }

@@ -1,3 +1,4 @@
+import { wineBottleCount } from "./physical-stock.ts";
 import { bottles, wineVintages, type BoozeDatabase } from "@chikachow/booze-db";
 import { and, asc, desc, eq, gt, lt, or, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
@@ -106,10 +107,9 @@ export async function getWine({
     columns: {
       ...wineColumns,
       id: wineVintages.id,
-      bottleCount:
-        sql<number>`(select count(*) from ${bottles} where ${bottles.siteId} = ${wineVintages.siteId} and ${bottles.wineVintageId} = ${wineVintages.id})`.as(
-          "bottle_count",
-        ),
+      bottleCount: wineBottleCount(sql`${wineVintages.siteId}`, sql`${wineVintages.id}`).as(
+        "bottle_count",
+      ),
       inStockBottleCount:
         sql<number>`(select count(*) from ${bottles} where ${bottles.siteId} = ${wineVintages.siteId} and ${bottles.wineVintageId} = ${wineVintages.id} and ${bottles.status} = 'in_stock')`.as(
           "in_stock_bottle_count",

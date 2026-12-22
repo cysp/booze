@@ -448,7 +448,7 @@ await it("merges MCP corrections into extraction and saved drafts through browse
   context.after(close);
   sqlite
     .prepare(
-      "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity) VALUES ('draft','site',?,'needs_review',1)",
+      "INSERT INTO bottle_captures(id,site_id,user_id,status,quantity,intake_note) VALUES ('draft','site',?,'needs_review',1,'First only')",
     )
     .run(userId);
   const title = "X".repeat(181);
@@ -473,6 +473,13 @@ await it("merges MCP corrections into extraction and saved drafts through browse
     call("cellar.save_capture_review", { captureId: "draft", expectedRevision, candidate });
   const first = await save(0, { wine: { designation: "Reserve" } });
   assert.notEqual(first.isError, true, JSON.stringify(first));
+  const intermediate = await call("cellar.get_capture_review", { captureId: "draft" });
+  assert.equal(
+    z
+      .object({ reviewCandidate: z.object({ bottle: z.object({ notes: z.string() }) }) })
+      .parse(intermediate.structuredContent).reviewCandidate.bottle.notes,
+    "First only",
+  );
   const second = await save(1, { bottle: { notes: "Gift", barcode: null } });
   assert.notEqual(second.isError, true, JSON.stringify(second));
   assert.equal((await save(1, { bottle: { volumeMl: 750 } })).isError, true);

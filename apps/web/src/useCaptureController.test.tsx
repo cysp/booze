@@ -204,6 +204,7 @@ it.each(["different", "only server", "only browser"])(
       vi.fn(async () =>
         Response.json({
           data: {
+            bottleIds: ["winner", "second"],
             allocation:
               scenario === "only browser"
                 ? undefined
@@ -235,6 +236,7 @@ it.each(["different", "only server", "only browser"])(
     });
     expect(completeMutation).toHaveBeenCalledWith({
       refresh: "catalogue",
+      receiptId: "winner",
       successMessage:
         "This capture was already imported with different bottle details. Check the saved bottles in inventory.",
     });

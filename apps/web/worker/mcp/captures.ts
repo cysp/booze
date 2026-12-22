@@ -80,6 +80,12 @@ export function registerCaptureTools(
       annotations: readOnlyToolAnnotations,
       inputSchema: z.strictObject({ captureId: entityIdSchema }),
       outputSchema: captureFields.extend({
+        intakeNote: z
+          .string()
+          .nullable()
+          .describe(
+            "Original intake note. Applies to bottle one until a saved review replaces it.",
+          ),
         reviewRevision: reviewStateSchema.shape.reviewRevision,
         reviewCandidate: captureReviewCandidateResourceSchema.nullable(),
         extractedCandidate: extractedCandidateSchema.nullable(),
@@ -96,6 +102,7 @@ export function registerCaptureTools(
       const issues = validationIssuesSchema.safeParse(extraction);
       return toolJson({
         ...captureFields.parse({ ...capture, captureId }),
+        intakeNote: capture.intakeNote ?? null,
         reviewRevision: capture.reviewRevision,
         reviewCandidate: capture.reviewCandidate,
         extractedCandidate: extracted.success ? extracted.data : null,
@@ -137,6 +144,7 @@ export function registerCaptureTools(
         capture.latestRun?.importCandidate,
         capture.reviewCandidate,
         changes,
+        capture.intakeNote,
       );
       const result = await saveCaptureReview(
         { database, userId, source: "mcp" },

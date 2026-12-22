@@ -35,6 +35,7 @@ type PhotoSelection = {
 };
 
 type CaptureDraftState = {
+  readonly correctionId?: string | undefined;
   readonly restoring: boolean;
   readonly recoveryMessage: string | null;
   readonly photos: PhotoSelection;
@@ -58,11 +59,13 @@ function dirty(edit: ReviewEdit): boolean {
 // One owner per signed-in workspace. Object URLs and authorised detail reads
 // still belong to the visible view. Restore only after a successful site read.
 export function CaptureDrafts({
+  correctionId,
   recovery,
   siteId,
   writableSiteIds,
   children,
 }: {
+  readonly correctionId?: string | undefined;
   readonly recovery?: {
     readonly scope: string;
     readonly form: CaptureFormState;
@@ -209,7 +212,7 @@ export function CaptureDrafts({
   }, [hasEdits]);
   return (
     <CaptureDraftContext
-      value={{ photos, setPhotos, reviews, setReviews, restoring, recoveryMessage }}
+      value={{ correctionId, photos, setPhotos, reviews, setReviews, restoring, recoveryMessage }}
     >
       {reviewWarning === null ? null : <p role="alert">{reviewWarning}</p>}
       {children}
@@ -308,11 +311,12 @@ export function useCapturePhotos(siteId: string): {
 type ReviewStatus = { readonly pending: boolean; readonly dirty: boolean };
 
 export function useCaptureReviews(): {
+  readonly correctionId?: string | undefined;
   readonly forgetReview: (id: string) => void;
   readonly resumeReviews: () => ReadonlyMap<string, CaptureSummary>;
   readonly reviewStatus: (id: string) => ReviewStatus;
 } {
-  const { reviews, setReviews } = useDraftState();
+  const { reviews, setReviews, correctionId } = useDraftState();
   const forgetReview = useCallback(
     (id: string) => {
       setReviews((current) => {
@@ -325,6 +329,7 @@ export function useCaptureReviews(): {
     [setReviews],
   );
   return {
+    correctionId,
     forgetReview,
     resumeReviews: () =>
       new Map(

@@ -993,6 +993,12 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
     page.getByRole("button", { name: "Add bottles to selected wine" }).click(),
   ]);
   expect(receipt.status(), await receipt.text()).toBe(200);
+  const originals = additionSchema.parse(await receipt.json()).data.bottleIds;
+  const first = originals[0];
+  if (first === undefined) throw new Error("Missing imported bottle");
+  expect(
+    nativeRows("select id from bottles where site_id=? and notes='Check back label'", siteId),
+  ).toEqual([{ id: first }]);
   const final = bottleRows(siteId);
   expect(final).toHaveLength(7);
   expect(
@@ -1001,4 +1007,92 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
         row["storage_location_id"] === firstLocationId && row["wine_vintage_id"] === wineVintageId,
     ),
   ).toHaveLength(6);
+  await page.getByRole("button", { name: "Correct quantity" }).click();
+  const modal = page.getByRole("dialog", { name: "Review receipt" });
+  await modal.getByRole("textbox", { name: "How many did you receive?" }).fill("2");
+  await modal.getByRole("button", { name: "Void 1 record" }).click();
+  await expect(page.getByText(/Receipt corrected · 2 received · 2 in stock/u)).toBeVisible();
+  expect(
+    nativeRows("select imported_bottle_ids_json from bottle_captures where site_id=?", siteId),
+  ).toEqual([{ imported_bottle_ids_json: JSON.stringify(originals) }]);
+  const evidence = await request.post("/api/label-evidence", {
+    headers: { "x-dev-user": "local-browser" },
+    data: { siteId, wineVintageId, bottleId: first },
+  });
+  const {
+    data: [linked],
+  } = z
+    .object({
+      data: z.array(z.object({ scope: z.string(), quantity: z.number(), captureId: z.string() })),
+    })
+    .parse(await evidence.json());
+  expect(linked).toMatchObject({ scope: "both", quantity: 3 });
+  const headers = { "x-dev-user": "local-browser" };
+  const deleted = await request.post("/api/bottle-captures/delete", {
+    headers,
+    data: { id: linked?.captureId },
+  });
+  expect(deleted.ok(), await deleted.text()).toBe(true);
+  const history = await request.post("/api/bottles/history", {
+    headers,
+    data: { siteId, bottleId: first },
+  });
+  expect(await history.json()).toMatchObject({
+    acquisition: { initial: { storageLocationId: firstLocationId, quantity: 3 } },
+  });
+  const retained = await request.post("/api/receipts", { headers, data: { bottleId: first } });
+  expect(await retained.json()).toMatchObject({
+    data: [{ original: 3, corrections: [{ received: 2 }] }],
+  });
+});
+
+test("corrects a receipt after a lost acknowledgement and reviews exact records", async ({
+  page,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, siteName } = localCatalogue;
+  await page.setViewportSize({ width: 360, height: 780 });
+  await fillAddition(page, siteName, 12);
+  await page.getByRole("dialog").getByRole("textbox", { name: "Position note" }).clear();
+  await page.getByRole("button", { name: "Save bottle", exact: true }).click();
+  const shortcut = page.getByRole("button", { name: "Correct quantity" });
+  await expect(shortcut).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("01-save.png") });
+  await shortcut.click();
+  const modal = page.getByRole("dialog", { name: "Review receipt" });
+  const quantity = modal.getByRole("textbox", { name: "How many did you receive?" });
+  await expect(quantity).toHaveValue("12");
+  await page.screenshot({ path: testInfo.outputPath("02-review.png") });
+  await quantity.fill("6");
+  await page.screenshot({ path: testInfo.outputPath("03-preview.png") });
+  await expect(modal.getByRole("button", { name: "Void 6 records" })).toBeInViewport({ ratio: 1 });
+  await modal.getByText("Review selected records").click();
+  await expect(modal.getByRole("checkbox", { checked: true })).toHaveCount(6);
+  await expect(modal.getByRole("checkbox").first()).not.toBeChecked();
+  await page.screenshot({ path: testInfo.outputPath("03-select.png") });
+  const voidButton = modal.getByRole("button", { name: "Void 6 records" });
+  await voidButton.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("04-confirm.png") });
+  await page.route(
+    "**/api/receipts/correct",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status(), await response.text()).toBe(200);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await voidButton.click();
+  const retry = page.getByRole("button", { name: "Retry stock change" });
+  await expect(retry).toBeVisible();
+  await page.reload();
+  await retry.click();
+  await expect(page.getByText(/Receipt corrected · 6 received · 6 in stock/u)).toBeVisible();
+  expect(bottleRows(siteId).filter((row) => row["status"] === "in_stock")).toHaveLength(6);
+  await page.getByRole("button", { name: "Cellar tools" }).click();
+  await page.getByRole("menuitem", { name: "Receipts", exact: true }).click();
+  await page.getByRole("button", { name: /6 received · 6 in stock/u }).click();
+  await modal.getByText("1 correction", { exact: true }).click();
+  await expect(modal).toContainText("12 → 6");
+  await page.screenshot({ path: testInfo.outputPath("05-history.png") });
 });

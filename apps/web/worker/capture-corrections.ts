@@ -3,6 +3,7 @@ import { bottleInputSchema, wineInputSchema } from "../shared/catalogue-inputs.t
 import {
   captureReviewCandidateSchema,
   copiedWineNames,
+  firstBottleDefaults,
   type CaptureReviewCandidate,
 } from "../shared/capture-review.ts";
 import {
@@ -51,6 +52,7 @@ export function applyCaptureCorrections(
   original: unknown,
   saved: CaptureReviewCandidateResource | null,
   changes: CaptureCorrections,
+  intakeNote?: string | null,
 ): CaptureReviewCandidate {
   const extracted = extractedCandidateSchema.safeParse(original);
   const base = saved ?? (extracted.success ? extracted.data : null);
@@ -67,7 +69,11 @@ export function applyCaptureCorrections(
   if (wine["grapeVarieties"] === null) wine["grapeVarieties"] = [];
   if (changes.wine) applyVintageCorrection(wine, changes.wine);
   const bottle = Object.fromEntries(
-    Object.entries({ ...base?.bottle, ...changes.bottle }).filter(([, value]) => value !== null),
+    Object.entries({
+      ...base?.bottle,
+      ...firstBottleDefaults(saved, intakeNote),
+      ...changes.bottle,
+    }).filter(([, value]) => value !== null),
   );
   return captureReviewCandidateSchema.parse({
     wine,

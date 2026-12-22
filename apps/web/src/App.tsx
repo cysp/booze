@@ -15,6 +15,7 @@ import {
   type ReactElement,
 } from "react";
 
+import type { ReceiptRack } from "../shared/receiving.ts";
 import { recoverBottleDraft } from "./bottle-draft.ts";
 import { LocationScopePicker } from "./LocationScopePicker.tsx";
 import { DeliveryProvider, DeliveryProgress } from "./Delivery.tsx";
@@ -51,6 +52,7 @@ const RackCheckDialog = lazy(async () => ({
   default: (await import("./RackCheckDialog.tsx")).RackCheckDialog,
 }));
 
+const Receipts = lazy(async () => ({ default: (await import("./Receipts.tsx")).Receipts }));
 const StockActivity = lazy(async () => ({
   default: (await import("./StockActivity.tsx")).StockActivity,
 }));
@@ -158,6 +160,7 @@ function CatalogueWorkspace({
     sitesLoaded,
     summary,
     status,
+    receiptId: received,
     trackPendingCapture,
   } = useCatalogue(getAuthHeaders, {
     area: urlState.area,
@@ -172,15 +175,9 @@ function CatalogueWorkspace({
     () => new Set(writableSites.map((site) => site.id)),
     [writableSites],
   );
-  const stock = useStockController({
-    additionScope,
-    sitesLoaded,
-    beginOperation,
-    getAuthHeaders,
-    inventoryPath: read.path,
-    inInventory: urlState.area === "inventory",
-    writableSiteIds,
-  });
+  const [receipt, setReceipt] = useState<{ id: string; rack?: ReceiptRack | undefined } | null>(
+    null,
+  );
   const { area, setArea } = urlState;
   function openPhotos(task: "photograph" | "action" | "all"): void {
     setPhotoTask(task);
@@ -195,6 +192,23 @@ function CatalogueWorkspace({
     sitesLoaded,
     refreshSites,
   });
+  const stock = {
+    ...useStockController({
+      additionScope,
+      sitesLoaded,
+      beginOperation,
+      getAuthHeaders,
+      inventoryPath: read.path,
+      inInventory: urlState.area === "inventory",
+      writableSiteIds,
+    }),
+    resumeRack: setRackId,
+    reviewReceipt: (id = "", rack?: ReceiptRack) => {
+      bottleController.closeBottleDialog();
+      setRackId(null);
+      setReceipt({ id, rack });
+    },
+  };
   const captureController = useCaptureController({
     locations,
     additionScope,
@@ -264,6 +278,13 @@ function CatalogueWorkspace({
                     },
                   },
                   {
+                    label: "Receipts",
+                    icon: <CellarIcon name="history" />,
+                    onClick: () => {
+                      stock.reviewReceipt();
+                    },
+                  },
+                  {
                     label: "Check a rack",
                     icon: <CellarIcon name="checklist" />,
                     onClick: () => {
@@ -303,15 +324,12 @@ function CatalogueWorkspace({
     >
       <div className="app-content">
         <h1 className="visually-hidden">Wine cellar</h1>
-        <p
-          className={
-            status === "" && bottleDialog.kind !== "loading" ? "visually-hidden" : "cellar-status"
-          }
-          aria-live="polite"
-          role="status"
-        >
-          {bottleDialog.kind === "loading" ? "Loading bottle details..." : status}
-        </p>
+        <CatalogueStatus
+          status={status}
+          received={received}
+          loading={bottleDialog.kind === "loading"}
+          reviewReceipt={stock.reviewReceipt}
+        />
         <CellarNavigation
           urlState={urlState}
           summary={summary}
@@ -458,6 +476,19 @@ function CatalogueWorkspace({
           title="Bottle details could not be loaded"
         >
           <Suspense fallback={<p role="status">Opening bottle…</p>}>
+            {receipt === null ? null : (
+              <Receipts
+                bottleId={receipt.id}
+                rack={receipt.rack}
+                sites={sites}
+                locations={locations}
+                getAuthHeaders={getAuthHeaders}
+                stock={stock}
+                onClose={() => {
+                  setReceipt(null);
+                }}
+              />
+            )}
             {showActivity ? (
               <StockActivity
                 sites={sites}
@@ -515,6 +546,7 @@ function CatalogueWorkspace({
   );
   return (
     <CaptureDrafts
+      correctionId={stock.correctionId}
       recovery={{
         scope: additionScope,
         form: captureController.captureForm,
@@ -619,5 +651,36 @@ function RackTool({
         <RackCheckDialog initialRack={rackId} drafts={drafts} {...props} />
       </Suspense>
     </LazyLoadErrorBoundary>
+  );
+}
+
+function CatalogueStatus({
+  status,
+  received,
+  loading,
+  reviewReceipt,
+}: {
+  readonly status: string;
+  readonly received: string | undefined;
+  readonly loading: boolean;
+  readonly reviewReceipt: (id: string) => void;
+}): ReactElement {
+  return (
+    <p
+      className={status === "" && !loading ? "visually-hidden" : "cellar-status"}
+      aria-live="polite"
+      role="status"
+    >
+      {loading ? "Loading bottle details..." : status}
+      {received === undefined || loading ? null : (
+        <Button
+          variant="ghost"
+          label="Correct quantity"
+          onClick={() => {
+            reviewReceipt(received);
+          }}
+        />
+      )}
+    </p>
   );
 }

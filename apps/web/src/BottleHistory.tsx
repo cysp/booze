@@ -7,13 +7,14 @@ import {
   type Placement,
 } from "../shared/bottle-history.ts";
 import { countLabel, type LocationItem } from "./inventory-model.ts";
-import { bottleStatusLabel } from "./StockActions.tsx";
+import { bottleStatusLabel, type StockController } from "./StockActions.tsx";
 import { ReadPageStatus } from "./ReadPageStatus.tsx";
 import { useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
 // oxlint-disable-next-line import/no-unassigned-import -- Loaded with the bottle editor.
 import "./BottleHistory.css";
 
 type Props = {
+  readonly stock?: StockController | undefined;
   readonly siteId: string;
   readonly bottleId: string;
   readonly locations: readonly LocationItem[];
@@ -144,7 +145,7 @@ export function BottleHistory(props: Props): ReactElement {
   );
 }
 
-function HistoryList({ siteId, bottleId, locations, getAuthHeaders }: Props): ReactElement {
+function HistoryList({ stock, siteId, bottleId, locations, getAuthHeaders }: Props): ReactElement {
   const list = useRef<HTMLOListElement>(null);
   const params = new URLSearchParams({ siteId, bottleId, limit: "10" });
   const read = useReadPage({
@@ -182,6 +183,15 @@ function HistoryList({ siteId, bottleId, locations, getAuthHeaders }: Props): Re
   return (
     <>
       <Acquisition row={page.acquisition} locations={siteLocations} />
+      {stock?.reviewReceipt ? (
+        <Button
+          variant="secondary"
+          label="Review receipt and corrections"
+          onClick={() => {
+            stock.reviewReceipt?.(bottleId);
+          }}
+        />
+      ) : null}
       {page.totalCount === 0 ? (
         <p>No later changes recorded.</p>
       ) : (

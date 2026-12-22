@@ -62,3 +62,14 @@ export function copiedWineNames(
     )
     .map(([key]) => key);
 }
+
+// A saved review replaces the initial defaults, including an explicit clear.
+// Keep the unedited reading available separately as evidence.
+export function firstBottleDefaults(
+  saved: unknown,
+  intakeNote: string | null | undefined,
+): { notes?: string } {
+  if (saved === null && typeof intakeNote === "string" && intakeNote.trim() !== "")
+    return { notes: intakeNote };
+  return {};
+}

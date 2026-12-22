@@ -117,21 +117,43 @@ export function RackCorrection({
         ))}
       </>
     );
+  const receipts = stock.reviewReceipt ? (
+    <Button
+      variant="ghost"
+      label="Pause and check receipts"
+      onClick={() => {
+        stock.reviewReceipt?.("", {
+          siteId: rack.siteId,
+          rackId: rack.rackId,
+          seen: [...identified],
+          stockKey: rack.stockKey,
+        });
+      }}
+    />
+  ) : null;
   if (extra > 0)
     return (
       <p>
         Check other locations under Edit count. If you confirm a new bottle, pause and use Add
-        bottle.
+        bottle. {receipts}
       </p>
     );
   if (draft.unknown.length > 0)
     return <p>Check unidentified bottles before marking any missing.</p>;
   if (possible.length === 0)
-    return <p>These bottles are reserved or identified. Check their details in Inventory.</p>;
+    return (
+      <>
+        <p>These bottles are reserved or identified. Check their details in Inventory.</p>
+        {receipts}
+      </>
+    );
   return (
     <details>
       <summary>Investigate shortage</summary>
-      <p>Check for a move first. A count alone cannot identify a missing bottle.</p>
+      <p>
+        Check for a move or a receiving error first. A count alone cannot identify a missing bottle.
+      </p>
+      {receipts}
       {first ? (
         <Button
           variant="secondary"

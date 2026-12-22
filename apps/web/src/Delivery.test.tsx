@@ -48,7 +48,9 @@ afterEach(() => {
   sessionStorage.clear();
 });
 it("carries a confirmed destination across entry methods and reloads without overriding explicit choices", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ data: { intakeComplete: true } }));
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ data: { intakeComplete: true, bottleIds: ["delivered"] } }),
+  );
   let tab = openTab();
   act(() => {
     tab.result.current.delivery.start();

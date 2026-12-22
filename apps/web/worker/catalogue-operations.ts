@@ -1,4 +1,5 @@
 // oxlint-disable import/max-dependencies -- Complete bottle operations own wine preparation, related facts, authorization, and atomic audit.
+import { physicalBottle, wineBottleCount } from "./api/physical-stock.ts";
 import {
   bottleLocations,
   bottles,
@@ -675,7 +676,7 @@ function bottleGuard({
     .values({
       id: bottleId,
       siteId: sql`(select site_id from bottles where id = ${bottleId} and site_id = ${siteId}
-      and ${unchanged}
+      and status<>'voided' and ${unchanged}
       and (${moving ? 1 : 0} = 0 or status = 'in_stock')
       and (${storageLocationId ?? null} is null or exists (select 1 from storage_locations where id = ${storageLocationId ?? null} and site_id = ${siteId})))`,
       wineVintageId: sql`(select wine_vintage_id from bottles where id = ${bottleId})`,
@@ -732,7 +733,7 @@ function bottleSnapshot(bottleId: string, payload: BottlePatch = {}): SQL {
     fields.push(sql`'bottle', json(${jsonRow(bottles, Object.keys(payload.bottle))})`);
   if (hasWineEdits(payload))
     fields.push(
-      sql`'wineBottleCount', (select count(*) from bottles related where related.site_id = ${bottles.siteId} and related.wine_vintage_id = ${bottles.wineVintageId})`,
+      sql`'wineBottleCount', ${wineBottleCount(sql`${bottles.siteId}`, sql`${bottles.wineVintageId}`)}`,
     );
   if (payload.wine !== undefined) {
     const keys = [
@@ -784,7 +785,7 @@ async function getBottleSiteAndVintage({
       status: bottles.status,
     })
     .from(bottles)
-    .where(eq(bottles.id, bottleId))
+    .where(and(physicalBottle, eq(bottles.id, bottleId)))
     .limit(1);
 
   const row = rows[0];
@@ -976,7 +977,7 @@ function wineEditGuard({
       siteId,
       wineVintageId: sql`(select id from wine_vintages where id = ${expectedWineVintageId} and site_id = ${siteId}
       and exists (select 1 from bottles where id = ${bottleId} and wine_vintage_id = ${expectedWineVintageId})
-      and (${expectedCount ?? null} is null or (select count(*) from bottles where site_id = ${siteId} and wine_vintage_id = ${expectedWineVintageId}) = ${expectedCount ?? null})
+      and (${expectedCount ?? null} is null or ${wineBottleCount(siteId, expectedWineVintageId)} = ${expectedCount ?? null})
       and ${unchangedEvidence(criticReviews, expectedWineVintageId, evidence?.expectedCriticReviews)}
       and ${unchangedEvidence(wineAwards, expectedWineVintageId, evidence?.expectedAwards)}
       and ${expectedIdentity === undefined ? sql`1` : unchangedWineIdentity(expectedIdentity)})`,

@@ -12,6 +12,19 @@ Use Add bottles for a single purchase, Add more for a known wine or Start a deli
 - Wine identity and drinking window belong to the shared wine. Size, barcode and lot describe the physical stock. Preserve acquisition facts per bottle even when the user handles identical bottles together. A missing fact stays unknown.
 - Corrections before save are cheap. Once submitted, keep the request identity and contents for a retry after a lost acknowledgement. Never guess whether a timeout created stock. A new delivery can start while earlier photo sets are awaiting review.
 
+## Correct a receipt
+
+Choose **Correct quantity** after saving, open **Bottle history → Review receipt and corrections**, or find the addition in **Cellar tools → Receipts**. Use this for what arrived. For a genuine later change use the physical stock actions below.
+
+**Original** stays fixed. **Received** includes bottles already consumed or removed. **In stock** counts those still here. If twelve were recorded, six arrived and one was drunk, correct Received to six. The cellar should have five.
+
+- Review the proposed records before confirming. Only untouched ordinary records in one matching group can be proposed. Select exceptions explicitly. Consumed, removed and reassigned records cannot be voided. Zero reverses an eligible addition, including a duplicate.
+- A void keeps the record, evidence, markings and placement for review. Voids are excluded from stock, history filters, deliveries and linked bottle totals. Increase Received to reinstate exact records. Reinstate voids before adding more. For a short entry confirm the size and location of supplementary bottles, up to 24 total. Supplements have fresh IDs and no copied markings or original physical photo claim.
+- Only complete, unambiguous manual additions and confirmed imports qualify. No guessing from current wine or date. An explicit capture deletion removes its media and processing history while retaining verified stock membership. Permanently deleting a bottle can make the receipt incomplete.
+- Members can read receipts at their sites. Editors and owners can correct them. Every correction retains the original, reason, exact IDs, actor and result. The browser shows the changes without exposing private audit data. An uncertain acknowledgement uses the same stock Retry, including after a reload in this tab. To reverse a confirmed correction, review the current receipt again.
+
+`POST /api/receipts` pages by recorded time with optional site and member filters. `POST /api/receipts/correct` commits the reviewed revision, exact change and actor-scoped operation ID together. A competing edit requires a fresh review. The original addition replay still returns the original IDs. Corrections are made in the browser for both browser and MCP additions.
+
 ## Choose the bottles
 
 A stock group is one site, stored wine vintage, location and bottle size within the current filters. A text match on a lot or a visit through Drink queue narrows the selection. Never expand it to all bottles with a similar label. The first eight groups form the preview. More locations and sizes load on demand. Choose a bottle remains available for individual inspection.
@@ -35,6 +48,8 @@ Choose **Check rack** under By location, or open **Cellar tools → Check a rack
 Count each wine and size. Leave unchecked groups blank and enter zero for an empty group. Identifying a specific bottle includes it in that total. A bottle seen here but listed elsewhere can explain an apparent surplus or reveal a shortage even when totals agree. Record unidentified bottles separately and remove those observations once accounted for.
 
 Counts stay in this browser tab, scoped to the signed-in person, site and location. Resume and review require a fresh authorised read. Review shows changes since the opening count, including arrivals, departures and updated bottles, even when the totals match. A changed or unavailable identified bottle needs particular attention. Clearing the count leaves confirmed changes intact.
+
+If a difference suggests a receiving error, choose **Pause and check receipts**. Verify the specific purchase independently. No bottle is preselected from the discrepancy. Identified bottles are protected and the complete direct rack is checked again at commit. Resume the rack to compare the original observations against fresh stock.
 
 Counting leaves inventory unchanged. After review, confirm one identified move here or one missing bottle at a time. A shortage does not establish consumption. Check unidentified observations and reservations before removing stock. Pause and use Add bottles for genuinely new stock. Each correction checks the exact bottle revision and the whole reviewed rack again at commit. The usual Retry and Undo rules apply.
 

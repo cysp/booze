@@ -89,6 +89,7 @@ export const captureResourceSchema = z
     supplier: nullableText.optional(),
     workflowInstanceId: nullableText,
     importedBottleIds: z.array(text).readonly(),
+    voidedBottleIds: z.array(text).readonly().optional(),
     errorMessage: nullableText,
     createdAt: text,
     updatedAt: text,

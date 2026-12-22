@@ -12,7 +12,7 @@ export function StockFeedback({
     if (document.activeElement === document.body) notice.current?.focus();
   }, [stock?.feedback]);
   if (!stock || !stock.feedback) return null;
-  const { message, failed, retry, undo } = stock.feedback;
+  const { message, failed, retry, undo, resumeRack } = stock.feedback;
   return (
     <div className="stock-feedback" ref={notice} tabIndex={-1}>
       <span role={failed === true ? "alert" : "status"}>{message}</span>
@@ -25,6 +25,24 @@ export function StockFeedback({
         />
       ) : (
         <>
+          {resumeRack === undefined ? null : (
+            <Button
+              label="Resume count"
+              variant="ghost"
+              onClick={() => {
+                stock.resumeRack?.(resumeRack);
+              }}
+            />
+          )}
+          {stock.feedback.receiptId === undefined ? null : (
+            <Button
+              label="Review receipt"
+              variant="ghost"
+              onClick={() => {
+                stock.reviewReceipt?.(stock.feedback?.receiptId);
+              }}
+            />
+          )}
           {undo ? (
             <Button
               label="Undo"

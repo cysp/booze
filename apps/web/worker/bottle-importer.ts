@@ -25,6 +25,7 @@ import { latestCaptureRunId, type CaptureImportClaim } from "./capture-store.ts"
 
 export type BottleImportResult = {
   readonly kind: "imported";
+  readonly firstBottleNote?: string;
   readonly allocation?: Allocation;
   readonly bottleIds: readonly string[];
   readonly wineVintageId: string;
@@ -167,6 +168,7 @@ async function commitCaptureImport({
   });
   const result = {
     kind: "imported",
+    ...(candidate.bottle.notes === undefined ? {} : { firstBottleNote: candidate.bottle.notes }),
     ...(input.allocation === undefined ? {} : { allocation: input.allocation }),
     bottleIds,
     wineryId: vintage.wineryId,

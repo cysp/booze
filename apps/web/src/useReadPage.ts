@@ -6,7 +6,7 @@ export type RefreshResult = "refreshed" | "superseded";
 type ReadPage = {
   readonly data: readonly {
     readonly id?: string;
-    readonly captureId?: string;
+    readonly captureId?: string | null;
     readonly wineVintageId?: string;
     readonly bottleCount?: number;
   }[];
@@ -39,7 +39,9 @@ export type ReadPageController<Page> = {
 // exceed that once encoded in a continuation token or a list of capture IDs.
 const maximumUrlLength = 16 * 1024;
 function privateBottleRead(path: string): boolean {
-  return path === "/api/label-evidence" || path === "/api/bottles/history";
+  return (
+    path === "/api/receipts" || path === "/api/label-evidence" || path === "/api/bottles/history"
+  );
 }
 
 export async function fetchCatalogueQuery(

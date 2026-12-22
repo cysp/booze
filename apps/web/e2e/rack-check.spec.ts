@@ -178,3 +178,47 @@ test("accounts for a numbered bottle before marking one ordinary bottle missing 
   await expect(dialog).toContainText("1 missing");
   expect(statuses()).toEqual(original);
 });
+
+test("pauses a shortage to correct a receipt and resumes the original observations", async ({
+  page,
+  request,
+  localCatalogue,
+}) => {
+  const { siteId, firstLocationId } = localCatalogue;
+  const added = await request.post("/api/additions/bottles", {
+    headers: { "x-dev-user": "local-browser" },
+    data: {
+      siteId,
+      operationId: crypto.randomUUID(),
+      quantity: 2,
+      storageLocationId: firstLocationId,
+      wine: { wineryName: "South Hill", designation: "Riesling" },
+      bottle: { bottleNumber: "493", notes: "Gift" },
+    },
+  });
+  expect(added.ok(), await added.text()).toBe(true);
+  await page.goto("/");
+  await page.getByRole("radio", { name: "By location" }).click();
+  const check = page.getByRole("button", { name: "Check rack", exact: true });
+  await check.click();
+  const rack = page.getByRole("dialog", { name: "Check a rack" });
+  await rack.getByText(/Identify a bottle/u).click();
+  await rack.locator(".rack-identity").filter({ hasText: "Gift" }).getByText("Seen here").click();
+  await rack.getByRole("button", { name: "Review count" }).click();
+  await rack.getByText("Investigate shortage").click();
+  await rack.getByRole("button", { name: "Pause and check receipts" }).click();
+  await page.getByRole("button", { name: /South Hill.*Riesling/u }).click();
+  const receipt = page.getByRole("dialog", { name: "Review receipt" });
+  await receipt.getByRole("textbox", { name: "How many did you receive?" }).fill("1");
+  await expect(receipt.getByRole("checkbox")).toHaveCount(1);
+  await receipt.getByRole("checkbox").check();
+  await receipt.getByRole("button", { name: "Void 1 record" }).click();
+  await expect(page.getByText(/Receipt corrected · 1 received · 1 in stock/u)).toBeVisible();
+  await page.getByRole("button", { name: "Resume count" }).click();
+  await expect(rack).toContainText("1 seen · 1 listed");
+  await rack.getByRole("button", { name: "Review count" }).click();
+  await expect(rack).toContainText("1 matched");
+  expect(
+    nativeRows("select bottle_number from bottles where status='in_stock' and site_id=?", siteId),
+  ).toEqual([{ bottle_number: "493" }]);
+});

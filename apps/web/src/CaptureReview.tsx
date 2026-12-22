@@ -21,6 +21,7 @@ import type {
 } from "../shared/capture-import.ts";
 import {
   copiedWineNames,
+  firstBottleDefaults,
   extraWineNames,
   captureReviewCandidateSchema,
   savedReviewResolvesIssue,
@@ -135,8 +136,8 @@ export function CaptureReview({
     [capture],
   );
   const saved = useMemo(
-    () => reviewDraft(capture.reviewCandidate, original),
-    [capture.reviewCandidate, original],
+    () => reviewDraft(capture.reviewCandidate, original, capture.intakeNote),
+    [capture.reviewCandidate, original, capture.intakeNote],
   );
   const review = useReviewDraft(summary, { draft: saved, revision: capture.reviewRevision });
   const { draft, revision, dirty, pending } = review;
@@ -301,6 +302,7 @@ export function CaptureReview({
         ) : (
           <p className="field-hint">Original destination · {destination}</p>
         )}
+        {(draft.bottle["notes"] ?? "") ? <p>First bottle only · {draft.bottle["notes"]}</p> : null}
         {canWrite ? (
           <AllocationFields
             review
@@ -329,6 +331,7 @@ export function CaptureReview({
     return (
       <>
         {renderAllocation()}
+
         {draft.bottle["volumeMl"]?.trim() === "" && !volumeRequired ? (
           <p>No size recorded. These bottles will use 750 mL by default.</p>
         ) : null}
@@ -517,7 +520,11 @@ function requiresDraftSave(
   );
 }
 
-function reviewDraft(saved: CaptureResource["reviewCandidate"], original: unknown): ReviewDraft {
+function reviewDraft(
+  saved: CaptureResource["reviewCandidate"],
+  original: unknown,
+  intakeNote?: string | null,
+): ReviewDraft {
   const candidate = saved ?? original;
   const wine = objectField(candidate, "wine");
   const bottle = objectField(candidate, "bottle");
@@ -560,7 +567,10 @@ function reviewDraft(saved: CaptureResource["reviewCandidate"], original: unknow
         displayField(objectField(wine, "vintageStatus")) ||
         (typeof objectField(wine, "vintageYear") === "number" ? "year" : "unknown"),
     },
-    bottle: Object.fromEntries(bottleFields.map(([key]) => [key, value("bottle", key)])),
+    bottle: {
+      ...Object.fromEntries(bottleFields.map(([key]) => [key, value("bottle", key)])),
+      ...firstBottleDefaults(saved, intakeNote),
+    },
   };
 }
 function draftFields(
