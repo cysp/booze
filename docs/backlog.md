@@ -1,8 +1,8 @@
 # Booze delivery backlog
 
-**Next priority — P1, a faster acquisition.** First validate the [receipt and reconciliation rules](stock.md) on a phone. Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
+**Next priority — P2, receive before identifying.** Rehearse the physical receipt and identification contracts before changing storage. Validate [acquisition and reconciliation](stock.md) on a phone alongside this work. Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 
-[Product requirements](product.md) describe current behaviour. The [cellar design](cellar-design.md) defines the next two releases. Keep fixtures synthetic and private data out of the repository.
+[Product requirements](product.md) describe current behaviour. The [cellar design](cellar-design.md) defines the direction for subsequent releases. Keep fixtures synthetic and private data out of the repository.
 
 ## Sequence the cellar redesign
 

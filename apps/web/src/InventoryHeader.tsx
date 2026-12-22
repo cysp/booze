@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { CellarIcon } from "./CellarIcon.tsx";
 
 export type InventoryActions = {
+  readonly continuing?: boolean | undefined;
   readonly onAddBottle: () => void;
   readonly onOpenPhotos: (task: "action") => void;
   readonly photoCounts: { readonly actionable: number; readonly processing: number };
@@ -13,6 +14,7 @@ export function InventoryHeader({
   queue,
   status,
   canAdd,
+  continuing = false,
   onAddBottle,
   onOpenPhotos,
   photoCounts,
@@ -33,7 +35,7 @@ export function InventoryHeader({
                 ? "Removed bottles"
                 : "Inventory"}
         </h2>
-        {canAdd ? <AddBottles onClick={onAddBottle} /> : null}
+        {canAdd ? <AddBottles continuing={continuing} onClick={onAddBottle} /> : null}
       </div>
       {photoCounts.actionable + photoCounts.processing > 0 && !queue && status === "in_stock" ? (
         <button

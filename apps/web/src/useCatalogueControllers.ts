@@ -1,6 +1,8 @@
 // oxlint-disable import/max-dependencies -- Catalogue controllers coordinate domain payloads, durable addition identity, and mutation feedback.
 import {
   clearBottleDraft,
+  storeBottleDraft,
+  recoverBottleDraft,
   markBottleDraftSent,
   purgeInaccessibleBottleDrafts,
 } from "./bottle-draft.ts";
@@ -11,9 +13,15 @@ import { wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
 import { writeCatalogueJson } from "./writeCatalogueJson.ts";
 import { fetchCatalogueDetail } from "./useReadPage.ts";
 import { bottleResourceSchema } from "../shared/catalogue-resources.ts";
-import { clearCapturePhotos, markCapturePending } from "./capture-recovery.ts";
+import type { Allocation } from "../shared/allocation.ts";
+import type { AllocationDraft } from "./allocation-draft.ts";
+import { clearIntakeDetails, clearCapturePhotos, markCapturePending } from "./capture-recovery.ts";
 import { canonicalAdditionInput, contentDigest } from "../shared/addition-operation.ts";
-import { PendingAdditionChangedError, useAdditionOperation } from "./useAdditionOperation.ts";
+import {
+  PendingAdditionChangedError,
+  storedAdditionId,
+  useAdditionOperation,
+} from "./useAdditionOperation.ts";
 import {
   useEffect,
   useLayoutEffect,
@@ -56,11 +64,36 @@ import { useNamedResourceActions, type NamedResourceActions } from "./useNamedRe
 function additionMessage(count: number) {
   return count === 1 ? "Bottle saved." : String(count) + " bottles saved.";
 }
-function firstBottle(result: unknown): string {
-  const ids = objectProperty(objectProperty(result, "data"), "bottleIds");
+function bottleReceipt(result: unknown) {
+  const data = objectProperty(result, "data");
+  const ids = objectProperty(data, "bottleIds");
   if (!Array.isArray(ids) || typeof ids[0] !== "string" || !ids[0])
     throw new Error("Missing bottle receipt");
-  return ids[0];
+  return { receiptId: ids[0], count: ids.length, data };
+}
+function photoReceipt(
+  result: unknown,
+  wineId: string | undefined,
+  options: CaptureImportOptions | undefined,
+) {
+  const { data, receiptId, count } = bottleReceipt(result);
+  const differentWine =
+    wineId === undefined
+      ? objectProperty(objectProperty(data, "matchResult"), "kind") === "reuse_wine_vintage"
+      : objectProperty(data, "wineVintageId") !== wineId;
+  const differentAllocation =
+    canonicalAdditionInput(objectProperty(data, "allocation")) !==
+    canonicalAdditionInput(options?.allocation);
+  const message = differentWine
+    ? "This capture was already imported to a different wine. Check the saved bottles in inventory."
+    : differentAllocation
+      ? "This capture was already imported with different bottle details. Check the saved bottles in inventory."
+      : "";
+  return {
+    receiptId,
+    differentAllocation: differentWine || differentAllocation,
+    successMessage: [additionMessage(count), message].filter(Boolean).join(" "),
+  };
 }
 type SharedControllerContext = {
   readonly additionScope?: string;
@@ -75,7 +108,30 @@ type BottleDialog =
   | { readonly kind: "add"; readonly repeat?: RepeatWine; readonly intake?: CaptureFormState }
   | { readonly kind: "details"; readonly item: InventoryItem };
 
+function intakeForm(form: CaptureFormState): FormState {
+  return {
+    ...initialFormState,
+    siteId: form.siteId,
+    site: form.site,
+    location: form.location,
+    storageLocationId: form.storageLocationId,
+    position: form.position,
+    quantity: form.quantity,
+    bottleNotes: captureEvidence(form).intakeNote ?? "",
+  };
+}
+
+export type IntakeConfirmation = {
+  readonly intake: CaptureFormState;
+  readonly allocation: AllocationDraft;
+  readonly prepared: Allocation | undefined;
+};
 export type BottleController = {
+  readonly confirmIntake: (
+    confirmation: IntakeConfirmation,
+    onSaved: (form: FormState) => void,
+    onPending: () => void,
+  ) => Promise<void>;
   readonly addAction: BottleAddAction;
   readonly reviewIntake: (intake: CaptureFormState) => void;
   readonly openAddMore: (item: RepeatWine) => void;
@@ -98,7 +154,7 @@ export type BottleController = {
 };
 
 export type CaptureController = {
-  readonly finishManual: (intake: CaptureFormState, saved: FormState) => void;
+  readonly finishManual: (intake: CaptureFormState | undefined, saved?: FormState) => void;
   readonly edited: boolean;
   readonly captureForm: CaptureFormState;
   readonly cancelAddition: (siteId: string) => void;
@@ -171,7 +227,9 @@ export function useBottleController({
   const [addFormDefaults, setAddFormDefaults] = useState<FormState>(initialFormState);
   const [dialog, setDialog] = useState<BottleDialog>({ kind: "closed" });
   const addition = useAdditionOperation("bottles", additionScope);
+  const currentSites = useRef(writableSites);
   useLayoutEffect(() => {
+    currentSites.current = writableSites;
     if (sitesLoaded === true) purgeInaccessibleBottleDrafts(additionScope, writableSites);
   }, [additionScope, sitesLoaded, writableSites]);
   function cancelAddition(siteId: string): void {
@@ -191,6 +249,8 @@ export function useBottleController({
   }, [additionScope, getAuthHeaders]);
 
   function showDialog(next: BottleDialog): void {
+    // An in-flight addition exclusively owns the site's recoverable draft.
+    if (next.kind === "add" && isSaving) return;
     detailView.current = next.kind === "loading" || next.kind === "details" ? next : null;
     setDialog(next);
   }
@@ -220,9 +280,62 @@ export function useBottleController({
 
   useDefaultSite(writableSites, setAddFormDefaults);
 
+  // The inline form can disappear on navigation. Hand off a complete,
+  // stamped draft before POST or leave recovery to the full editor.
+  function transferIntake(
+    { intake, allocation }: IntakeConfirmation,
+    form: FormState,
+    operationId: string,
+  ): string | null {
+    if (!currentSites.current.some((site) => site.id === form.siteId && site.role !== "viewer")) {
+      addition.clear(form.siteId);
+      return "Write access changed. Check your sites before adding bottles.";
+    }
+    if (
+      storedAdditionId("bottles", additionScope, form.siteId) !== operationId ||
+      !storeBottleDraft(additionScope, {
+        form,
+        wine: intake.wine,
+        allocation,
+        criticReviews: [],
+        awards: [],
+        operationId,
+      })
+    ) {
+      addition.clear(form.siteId);
+      setOpenedForm(form);
+      showDialog({ kind: "add", intake });
+      return "Tab storage is unavailable. Keep this editor open until the save is confirmed.";
+    }
+    clearIntakeDetails(additionScope);
+    return null;
+  }
+
+  async function rejectedAddition(
+    response: Response,
+    siteId: string,
+    operationId: string,
+    setStatus: (message: string) => void,
+  ): Promise<BottleModalFailure> {
+    if (response.status === 403 || response.status === 404) void refreshSites?.();
+    const invalid = [400, 413, 415, 422].includes(response.status);
+    if (invalid)
+      addition.clear(siteId, () => {
+        clearBottleDraft(additionScope, siteId);
+      });
+    const message =
+      response.status >= 500
+        ? "The bottle save could not be confirmed. Your details are still here; retry without changing them to check the same addition."
+        : ((await responseErrorMessage(response)) ??
+          "Bottle was not saved. Check the entered details.");
+    setStatus(message);
+    return { message, ok: false, retryOperationId: invalid ? undefined : operationId };
+  }
+
   async function saveBottle(
     submission: BottleModalSubmit,
     onSaved?: (form: FormState) => void,
+    quick?: IntakeConfirmation,
   ): Promise<BottleModalSubmitResult> {
     const { setStatus, completeMutation } = beginOperation();
     if (submission.kind !== "add")
@@ -259,25 +372,21 @@ export function useBottleController({
         },
         submission.expectedOperationId,
       );
-      markBottleDraftSent(additionScope, form.siteId, operationId);
+      if (quick) {
+        const message = transferIntake(quick, form, operationId);
+        if (message !== null) {
+          setStatus(message);
+          return { ok: false, message };
+        }
+      } else markBottleDraftSent(additionScope, form.siteId, operationId);
       retryOperationId = operationId;
       const response = await writeCatalogueJson("/api/additions/bottles", "POST", headers, {
         ...payload,
         operationId,
       });
-      if (!response.ok) {
-        if (response.status === 403 || response.status === 404) void refreshSites?.();
-        const invalid = [400, 413, 415, 422].includes(response.status);
-        if (invalid) addition.clear(form.siteId);
-        const message =
-          response.status >= 500
-            ? "The bottle save could not be confirmed. Your details are still here; retry without changing them to check the same addition."
-            : ((await responseErrorMessage(response)) ??
-              "Bottle was not saved. Check the entered details.");
-        setStatus(message);
-        return { message, ok: false, retryOperationId: invalid ? undefined : operationId };
-      }
-      receiptId = firstBottle(await response.json());
+      if (!response.ok)
+        return await rejectedAddition(response, form.siteId, operationId, setStatus);
+      receiptId = bottleReceipt(await response.json()).receiptId;
       const { allocation } = submission;
       if (allocation?.deliveryId === undefined)
         setAddFormDefaults({
@@ -504,7 +613,7 @@ export function useBottleController({
     showDialog({ kind: "add" });
   }
 
-  const intake = dialog.kind === "add" ? dialog.intake : undefined;
+  const reviewedIntake = dialog.kind === "add" ? dialog.intake : undefined;
   const repeat = dialog.kind === "add" ? dialog.repeat : undefined;
   return {
     addAction: {
@@ -521,20 +630,34 @@ export function useBottleController({
               location: repeat.storageLocationName ?? "",
               bottleVolumeMl: String(repeat.volumeMl),
             },
-      wine: repeat === undefined ? intake?.wine : wineOptionSchema.parse(repeat),
-      ...(intake === undefined ? {} : { intake }),
+      wine: repeat === undefined ? reviewedIntake?.wine : wineOptionSchema.parse(repeat),
+      ...(reviewedIntake === undefined ? {} : { intake: reviewedIntake }),
+    },
+    async confirmIntake(confirmation, onSaved, onPending) {
+      const { intake, prepared } = confirmation;
+      const wine = intake.wine;
+      if (
+        !wine ||
+        wine.siteId !== intake.siteId ||
+        isSaving ||
+        recoverBottleDraft(additionScope, writableSites)
+      )
+        return;
+      const form = intakeForm(intake);
+      const result = await saveBottle(
+        {
+          kind: "add",
+          form,
+          targetWine: wine,
+          ...(prepared ? { allocation: prepared } : {}),
+        },
+        onSaved,
+        confirmation,
+      );
+      if (!result.ok && result.retryOperationId !== undefined) onPending();
     },
     reviewIntake(form) {
-      setOpenedForm({
-        ...initialFormState,
-        siteId: form.siteId,
-        site: form.site,
-        location: form.location,
-        storageLocationId: form.storageLocationId,
-        position: form.position,
-        quantity: form.quantity,
-        bottleNotes: captureEvidence(form).intakeNote ?? "",
-      });
+      setOpenedForm(intakeForm(form));
       showDialog({ kind: "add", intake: form });
     },
     openAddMore(item) {
@@ -590,8 +713,8 @@ function useCaptureForm(
   return {
     edited: draft !== undefined,
     captureForm: draft ?? defaults,
-    finishManual: (intake: CaptureFormState, saved: FormState) => {
-      if (!intake.delivery) setStandalone(saved);
+    finishManual: (intake: CaptureFormState | undefined, saved?: FormState) => {
+      if (saved && !intake?.delivery) setStandalone(saved);
       setDraft((current) => (current === intake ? undefined : current));
     },
     setCaptureForm: setDraft,
@@ -819,8 +942,7 @@ export function useCaptureController({
   ): Promise<CaptureImportResult> {
     const { setStatus, completeMutation } = beginOperation();
     setStatus("Adding bottles from capture...");
-    let receiptId: string;
-    let differentAllocation = false;
+    let receipt: ReturnType<typeof photoReceipt>;
     try {
       const response = await writeCatalogueJson(
         "/api/bottle-captures/import",
@@ -842,11 +964,7 @@ export function useCaptureController({
       }
       // A concurrent reviewer can confirm the capture first. A successful
       // replay returns their original receipt even when our split differs.
-      const result: unknown = await response.json();
-      receiptId = firstBottle(result);
-      const receipt = objectProperty(objectProperty(result, "data"), "allocation");
-      differentAllocation =
-        canonicalAdditionInput(receipt) !== canonicalAdditionInput(options?.allocation);
+      receipt = photoReceipt(await response.json(), wineVintageId, options);
     } catch {
       const message =
         "The import result could not be confirmed. Check your connection and refresh capture status before trying again.";
@@ -855,12 +973,10 @@ export function useCaptureController({
     }
     await completeMutation({
       refresh: "catalogue",
-      receiptId,
-      successMessage: differentAllocation
-        ? "This capture was already imported with different bottle details. Check the saved bottles in inventory."
-        : "Bottles added from capture.",
+      receiptId: receipt.receiptId,
+      successMessage: receipt.successMessage,
     });
-    return differentAllocation ? { ok: true, differentAllocation: true } : { ok: true };
+    return receipt.differentAllocation ? { ok: true, differentAllocation: true } : { ok: true };
   }
 
   async function saveCaptureReview(

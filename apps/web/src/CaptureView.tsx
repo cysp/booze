@@ -16,6 +16,8 @@ import {
   type ReactElement,
 } from "react";
 
+import { initialAllocation, manualAllocation } from "./allocation-draft.ts";
+import type { IntakeConfirmation } from "./useCatalogueControllers.ts";
 import { IntakeWine } from "./IntakeWine.tsx";
 import { useDelivery } from "./Delivery.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
@@ -51,6 +53,7 @@ type CaptureAreaProps = {
   readonly focusQueue?: boolean;
   readonly onShowAll: () => void;
   readonly onAddBottle?: () => void;
+  readonly onConfirmWine?: (confirmation: IntakeConfirmation) => Promise<void>;
   readonly linkedCapture?: CaptureLink | undefined;
   readonly captures: readonly CaptureSummary[];
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -106,6 +109,7 @@ export function CaptureArea({
   focusQueue = false,
   linkedCapture,
   onShowAll,
+  onConfirmWine,
   onAddBottle,
   captures,
   getAuthHeaders,
@@ -154,7 +158,7 @@ export function CaptureArea({
       />
     );
   return (
-    <section className="workspace" aria-labelledby="capture-title">
+    <section className="workspace intake-workspace" aria-labelledby="capture-title">
       <div className="workspace-header">
         <div>
           <h2 id="capture-title" tabIndex={-1}>
@@ -197,6 +201,7 @@ export function CaptureArea({
       ) : (
         <CaptureForm
           getAuthHeaders={getAuthHeaders}
+          onConfirmWine={unfinished ? undefined : onConfirmWine}
           onAddBottle={unfinished ? undefined : onAddBottle}
           form={form}
           photos={photos}
@@ -283,7 +288,24 @@ function IntakeDelivery({
   );
 }
 
+function intakeState(
+  photos: ReturnType<typeof useCapturePhotos>,
+  form: CaptureFormState,
+  isSaving: boolean,
+  onConfirmWine: CaptureAreaProps["onConfirmWine"],
+) {
+  const missingPhotos = photos.reselect && photos.files.length === 0;
+  const withPhotos = photos.files.length > 0 || photos.retryUnchanged || missingPhotos;
+  return {
+    missingPhotos,
+    withPhotos,
+    locked: isSaving || photos.retryUnchanged || missingPhotos,
+    confirmation: form.wine && !withPhotos ? onConfirmWine : undefined,
+  };
+}
+
 function CaptureForm({
+  onConfirmWine,
   getAuthHeaders,
   onAddBottle,
   form,
@@ -298,6 +320,7 @@ function CaptureForm({
   CaptureAreaProps,
   "getAuthHeaders" | "form" | "sites" | "locations" | "setForm" | "isSaving" | "onSubmit"
 > & {
+  readonly onConfirmWine: CaptureAreaProps["onConfirmWine"];
   readonly onAddBottle: CaptureAreaProps["onAddBottle"];
   readonly photos: ReturnType<typeof useCapturePhotos>;
   readonly onCancelAddition: CaptureAreaProps["onCancelAddition"];
@@ -307,10 +330,12 @@ function CaptureForm({
   const quantityValidation = validateBottleQuantity(form.quantity);
   const missingLocation =
     !photos.retryUnchanged && missingBottleLocation(form.siteId, form.storageLocationId, locations);
-  const missingPhotos = photos.reselect && files.length === 0;
-  const withPhotos = files.length > 0 || photos.retryUnchanged || missingPhotos;
-  const locked = isSaving || photos.retryUnchanged || missingPhotos;
-
+  const { missingPhotos, withPhotos, locked, confirmation } = intakeState(
+    photos,
+    form,
+    isSaving,
+    onConfirmWine,
+  );
   async function submitCapture(): Promise<void> {
     if (isSaving || missingLocation) return;
     if (!quantityValidation.ok) {
@@ -334,7 +359,8 @@ function CaptureForm({
       className="capture-form"
       onSubmit={(event) => {
         event.preventDefault();
-        void submitCapture();
+        // Typing a note or quantity must never implicitly confirm stock.
+        if (!confirmation) void submitCapture();
       }}
     >
       <fieldset className="capture-inputs intake-identity" disabled={locked}>
@@ -386,19 +412,9 @@ function CaptureForm({
             });
           }}
         />
-        <div className="field-row capture-facts">
-          <TextInput
-            autoComplete="off"
-            htmlName="capturePosition"
-            isDisabled={form.storageLocationId === ""}
-            label="Position note"
-            placeholder="Row 3, slot 2"
-            value={form.position}
-            onChange={(value: string) => {
-              setForm({ ...form, position: value });
-            }}
-          />
+        <div className="capture-facts">
           <QuantityInput
+            shortcuts
             status={
               isQuantityTouched && !quantityValidation.ok
                 ? { message: quantityValidation.message, type: "error" }
@@ -413,16 +429,29 @@ function CaptureForm({
             }}
           />
         </div>
-        <TextInput
-          label="Label or bottle note"
-          autoComplete="off"
-          placeholder="What you can read or want to remember"
-          value={form.description ?? ""}
-          description="Applies to the first bottle only. You can edit it in review."
-          onChange={(description) => {
-            setForm({ ...form, description });
-          }}
-        />
+        <div className="intake-notes">
+          <TextInput
+            label="Label or bottle note"
+            autoComplete="off"
+            placeholder="Optional note"
+            value={form.description ?? ""}
+            {...(form.quantity === "1" ? {} : { description: "First bottle only" })}
+            onChange={(description) => {
+              setForm({ ...form, description });
+            }}
+          />
+          <TextInput
+            isDisabled={form.storageLocationId === ""}
+            autoComplete="off"
+            htmlName="capturePosition"
+            label="Position note"
+            placeholder="Row 3, slot 2"
+            value={form.position}
+            onChange={(position) => {
+              setForm({ ...form, position });
+            }}
+          />
+        </div>
       </fieldset>
       {missingLocation ? (
         <p role="alert">
@@ -435,13 +464,25 @@ function CaptureForm({
           Review these photos before confirming stock. Sending adds no bottles.
         </p>
       ) : null}
-      <Button
-        isDisabled={missingLocation || (withPhotos ? files.length === 0 : !onAddBottle)}
-        isLoading={isSaving}
-        label={withPhotos ? "Send photos for review" : "Review bottle details"}
-        type="submit"
-        variant="primary"
-      />
+      {confirmation ? (
+        <ConfirmSelection
+          form={form}
+          onConfirm={confirmation}
+          isSaving={isSaving}
+          missingLocation={missingLocation}
+          onAddBottle={onAddBottle}
+        />
+      ) : (
+        <Button
+          isDisabled={
+            isSaving || missingLocation || (withPhotos ? files.length === 0 : !onAddBottle)
+          }
+          isLoading={isSaving}
+          label={withPhotos ? "Send photos for review" : "Enter wine details"}
+          type="submit"
+          variant="primary"
+        />
+      )}
       <SubmissionStatus
         photos={photos}
         isSaving={isSaving}
@@ -449,6 +490,66 @@ function CaptureForm({
         onCancelAddition={onCancelAddition}
       />
     </form>
+  );
+}
+
+function ConfirmSelection({
+  form,
+  onConfirm,
+  isSaving,
+  missingLocation,
+  onAddBottle,
+}: Pick<CaptureAreaProps, "form" | "isSaving"> & {
+  readonly onConfirm: (confirmation: IntakeConfirmation) => Promise<void>;
+  readonly missingLocation: boolean;
+  readonly onAddBottle: CaptureAreaProps["onAddBottle"];
+}): ReactElement {
+  const quantityValidation = validateBottleQuantity(form.quantity);
+  const allocation = initialAllocation(form.delivery ?? {});
+  const { plan } = manualAllocation(allocation, form, "", form.description ?? "");
+  const pending = useRef(false);
+
+  async function confirm() {
+    if (isSaving || missingLocation || pending.current || plan.problem !== undefined) return;
+    pending.current = true;
+    try {
+      await onConfirm({ intake: form, allocation, prepared: plan.allocation });
+    } finally {
+      pending.current = false;
+    }
+  }
+  return (
+    <div className="intake-confirm">
+      {plan.problem !== undefined && quantityValidation.ok ? (
+        <p role="alert">{plan.problem}</p>
+      ) : null}
+      <Button
+        isDisabled={isSaving || missingLocation || plan.problem !== undefined}
+        isLoading={isSaving}
+        label={
+          quantityValidation.ok
+            ? "Add " +
+              quantityValidation.value +
+              (quantityValidation.value === 1 ? " bottle" : " bottles") +
+              " · 750 ml"
+            : "Check quantity"
+        }
+        type="button"
+        variant="primary"
+        onClick={() => {
+          void confirm();
+        }}
+      />
+      <Button
+        label="Change size or add details"
+        variant="ghost"
+        type="button"
+        isDisabled={isSaving}
+        onClick={() => {
+          onAddBottle?.();
+        }}
+      />
+    </div>
   );
 }
 
@@ -705,12 +806,12 @@ function PhotoPicker({
   return (
     <>
       <div className="capture-file-control">
-        <div>
-          <label htmlFor="capture-bottle-photos">Bottle photos</label>
-          <p id="capture-bottle-photos-description">
-            Front, back or detail of the same wine. {files.length} of {MAX_CAPTURE_FILES} selected.
-          </p>
-        </div>
+        <p
+          id="capture-bottle-photos-description"
+          className={files.length === 0 ? "visually-hidden" : undefined}
+        >
+          Same wine · {files.length} of {MAX_CAPTURE_FILES} selected.
+        </p>
         <div className="capture-sources">
           <Button
             label="Take photo"
@@ -736,7 +837,8 @@ function PhotoPicker({
           <Button
             isDisabled={files.length >= MAX_CAPTURE_FILES}
             icon={<CellarIcon name="photo" />}
-            label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
+            label={files.length === 0 ? "Choose photos" : "Add photos"}
+            aria-label={files.length === 0 ? "Choose bottle photos" : "Add more bottle photos"}
             onClick={() => {
               fileInputRef.current?.click();
             }}
@@ -750,6 +852,7 @@ function PhotoPicker({
           accept="image/*,.heic,.heif"
           aria-describedby="capture-bottle-photos-description"
           className="capture-file-input"
+          aria-label="Bottle photos"
           id="capture-bottle-photos"
           multiple
           tabIndex={-1}
@@ -812,8 +915,26 @@ function SelectedPhoto({
           onRemove={onRemove}
         />
       )}
-      <span>{file.name}</span>
+      <span className="field-hint">{file.name}</span>
     </li>
+  );
+}
+
+function hideEmptyQueue(
+  focusQueue: boolean,
+  view: "action" | "all",
+  loading: boolean,
+  visible: number,
+  counts: CaptureCounts,
+  writable: number,
+) {
+  return (
+    !focusQueue &&
+    view === "action" &&
+    !loading &&
+    visible === 0 &&
+    counts.actionable + counts.processing === 0 &&
+    writable > 0
   );
 }
 
@@ -862,6 +983,7 @@ function CaptureDashboard({
   const actualView = onViewChange === undefined ? localView : view;
   const { resumeReviews, forgetReview } = useCaptureReviews();
   const [opened, setOpened] = useState<ReadonlyMap<string, CaptureSummary>>(resumeReviews);
+  const [keepQueue, setKeepQueue] = useState(false);
   const [deletingCapture, setDeletingCapture] = useState<CaptureSummary | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const sectionHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -878,6 +1000,17 @@ function CaptureDashboard({
   const visibleCaptures = new Map(displayed.map((capture) => [capture.id, capture]));
   for (const [id, retained] of opened) visibleCaptures.set(id, listed.get(id) ?? retained);
   const allCount = counts.actionable + counts.processing + counts.imported;
+  if (
+    hideEmptyQueue(
+      focusQueue || keepQueue,
+      actualView,
+      isLoading,
+      visibleCaptures.size,
+      counts,
+      writableSiteIds.size,
+    )
+  )
+    return <></>;
   return (
     <>
       <div className="capture-list-header">
@@ -935,6 +1068,8 @@ function CaptureDashboard({
               onSaveReview={onSaveReview}
               onRequestDelete={(target, trigger) => {
                 deleteTriggerRef.current = trigger;
+                // Keep the confirmation and its focus target mounted as the last row disappears.
+                setKeepQueue(true);
                 setDeletingCapture(target);
               }}
               onOpenedChange={(isOpen) => {
@@ -1036,6 +1171,7 @@ function CaptureCard({
   const detail = detailLoad?.data ?? null;
   const detailIsCurrent = detailLoad?.status === "ready";
   const currentCapture = detailIsCurrent ? detailLoad.data : listed ? capture : (detail ?? capture);
+  const issue = currentCapture.errorMessage ?? detail?.latestRun?.errorMessage ?? "";
   const { status } = currentCapture;
   const canReview = status === "needs_review" || status === "failed";
   const queuedStartUnconfirmed =
@@ -1111,20 +1247,20 @@ function CaptureCard({
           <dt>{status === "imported" ? "Originally imported" : "Quantity"}</dt>
           <dd>{capture.quantity}</dd>
         </div>
-        {detail === null ? null : (
+        {detail === null || canReview ? null : (
           <div>
             <dt>Candidate</dt>
             <dd>{candidateLabel(detail.reviewCandidate ?? detail.latestRun?.importCandidate)}</dd>
           </div>
         )}
-        <div>
-          <dt>Issue</dt>
-          <dd>
-            <CaptureIssue
-              message={currentCapture.errorMessage ?? detail?.latestRun?.errorMessage ?? null}
-            />
-          </dd>
-        </div>
+        {issue === "" ? null : (
+          <div>
+            <dt>Issue</dt>
+            <dd>
+              <CaptureIssue message={issue} />
+            </dd>
+          </div>
+        )}
       </dl>
       <ImportedCaptureReviewNotice status={status} hasUnsavedReview={hasUnsavedReview} />
       {queuedStartUnconfirmed ? (
@@ -1199,11 +1335,7 @@ function captureCard(captureId: string): HTMLElement | null {
   );
 }
 
-function CaptureIssue({ message }: { readonly message: string | null }): ReactElement {
-  if (message === null || message === "") {
-    return <span>None</span>;
-  }
-
+function CaptureIssue({ message }: { readonly message: string }): ReactElement {
   const preview = compactIssuePreview(message);
   if (message.length <= preview.length) {
     return <span className="capture-issue">{message}</span>;

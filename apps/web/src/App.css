@@ -300,8 +300,7 @@
   .astryx-empty-state,
   .inventory-list,
   .location-grid,
-  .capture-card,
-  .capture-file-control {
+  .capture-card {
     border: 1px solid var(--color-border);
     border-radius: var(--radius-container);
     background: var(--color-background-surface);
@@ -592,41 +591,70 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   }
 
-  .capture-form .capture-facts {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
-    gap: var(--spacing-3);
-  }
-
-  .capture-file-control {
-    align-items: center;
-    border-style: dashed;
-    border-color: var(--color-border-emphasized);
+  .receipt-next,
+  .intake-choice,
+  .intake-workspace > .workspace-header {
     display: flex;
-    gap: var(--spacing-3);
+    flex-wrap: wrap;
+    flex-direction: row;
+    align-items: center;
     justify-content: space-between;
-    padding: var(--spacing-4);
+    gap: var(--spacing-2);
   }
-
-  .capture-file-control label {
-    color: var(--color-text-primary);
+  .cellar-status:has(.receipt-next) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-1);
+  }
+  .intake-choice + p .record-id {
     display: block;
-    font-family: var(--font-family-body);
-    font-size: var(--text-body-size);
-    font-weight: var(--font-weight-semibold);
-    line-height: var(--text-body-leading);
   }
-
-  .capture-file-control label span,
+  .intake-choice strong {
+    flex: 1 1 10rem;
+  }
+  .intake-choice button {
+    margin: 0;
+  }
+  .capture-file-control {
+    display: grid;
+    gap: var(--spacing-1);
+  }
+  .capture-form p {
+    margin: 0;
+  }
   .capture-file-control p {
     color: var(--color-text-secondary);
-    font-weight: var(--font-weight-normal);
+    font-size: var(--text-supporting-size);
   }
-
-  .capture-file-control p {
-    font-family: var(--font-family-body);
-    font-size: var(--text-body-size);
-    line-height: var(--text-body-leading);
-    margin: var(--spacing-1) 0 0;
+  .capture-form .quantity-input,
+  .intake-notes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--spacing-2);
+    align-items: end;
+  }
+  .capture-form .quantity-input {
+    grid-template-columns: minmax(0, 1fr) minmax(11.75rem, 1.35fr);
+  }
+  .bottle-form-fields:has(.selected-wine) + .form-stack .dialog-actions button {
+    min-height: 44px;
+    width: 100%;
+  }
+  .capture-form .quantity-presets button[aria-pressed="true"] {
+    color: var(--color-accent);
+    background: var(--cellar-tint);
+    font-weight: var(--font-weight-semibold);
+  }
+  .intake-confirm {
+    display: grid;
+    gap: var(--spacing-1);
+  }
+  .intake-confirm button,
+  .receipt-next button,
+  .intake-choice button {
+    min-height: 44px;
   }
 
   .visually-hidden,
@@ -772,11 +800,13 @@
       grid-column: 1 / -1;
     }
 
-    .capture-file-control {
-      flex-direction: column;
-      align-items: stretch;
-      justify-content: center;
-      text-align: center;
+    .capture-form {
+      max-width: 50rem;
+      width: 100%;
+      margin-inline: auto;
+    }
+    .capture-form > .capture-inputs {
+      align-content: start;
     }
   }
 
@@ -818,10 +848,6 @@
       grid-template-columns: 1fr;
     }
 
-    .capture-file-control {
-      padding: var(--spacing-3);
-    }
-
     .capture-sources button,
     .workspace-header .card-actions button {
       padding-inline: var(--spacing-2);
@@ -831,8 +857,7 @@
 
     .workspace-header,
     .capture-list-header,
-    .inventory-pagination,
-    .capture-file-control {
+    .inventory-pagination {
       align-items: stretch;
       flex-direction: column;
     }
@@ -988,11 +1013,13 @@
     }
   }
 
-  @media (min-width: 350px) and (max-width: 760px) {
-    .capture-form .capture-facts {
-      grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+  @media (max-width: 349px) {
+    .capture-form .quantity-input,
+    .intake-notes {
+      grid-template-columns: minmax(0, 1fr);
     }
-
+  }
+  @media (min-width: 350px) and (max-width: 760px) {
     .bottle-form-fields:has(.selected-wine) .field-row.bottle-quantity {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

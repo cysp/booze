@@ -1,7 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { initialCaptureFormState, initialFormState } from "./inventory-model.ts";
-import { sitesFixture } from "./test/catalogue-fixtures.ts";
+import { storeBottleDraft, recoverBottleDraft } from "./bottle-draft.ts";
+import { initialAllocation } from "./allocation-draft.ts";
+import { wineOptionSchema } from "../shared/wine-options.ts";
+import { inventoryItemFixture, sitesFixture } from "./test/catalogue-fixtures.ts";
 import { useBottleController, useCaptureController } from "./useCatalogueControllers.ts";
 
 const form = { ...initialFormState, siteId: "site", wineryName: "Estate", quantity: "2" };
@@ -250,3 +253,139 @@ it("keeps the next capture draft when the preceding upload finishes", async () =
   await done;
   expect(hook.result.current.captureForm).toEqual(next);
 });
+
+const searched = {
+  intake: {
+    ...initialCaptureFormState,
+    siteId: "site-owner",
+    quantity: "2",
+    wine: wineOptionSchema.parse(inventoryItemFixture()),
+  },
+  allocation: initialAllocation({}),
+  prepared: undefined,
+};
+it("prevents another editor from snapshotting an unstamped addition while waiting for auth", async () => {
+  const auth = Promise.withResolvers<Record<string, string>>();
+  const waiting = Promise.withResolvers<null>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ data: { bottleIds: ["a", "b"] } })),
+  );
+  const shared = {
+    ...context(),
+    getAuthHeaders: async () => {
+      waiting.resolve(null);
+      return auth.promise;
+    },
+  };
+  const { result } = renderHook(() => useBottleController(shared));
+  let sending: Promise<void> | undefined;
+  await act(async () => {
+    sending = result.current.confirmIntake(searched, vi.fn<() => void>(), vi.fn<() => void>());
+    await waiting.promise;
+  });
+  try {
+    act(() => {
+      result.current.openAddMore(inventoryItemFixture());
+    });
+    expect(result.current.dialog.kind).toBe("closed");
+  } finally {
+    await act(async () => {
+      auth.resolve({});
+      await sending;
+    });
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it.each(["operation", "stamp"])(
+  "keeps the purchase editable without posting if the %s cannot be stored",
+  async (stage) => {
+    const store = sessionStorage.setItem.bind(sessionStorage);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (
+        stage === "operation"
+          ? key.startsWith("booze:addition:")
+          : key.startsWith("booze:bottle-draft:") && value.includes("operationId")
+      )
+        throw new Error("quota");
+      store(key, value);
+    });
+    const shared = context();
+    const pending = vi.fn<() => void>();
+    const saved = vi.fn<() => void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("lost receipt");
+      }),
+    );
+    const { result } = renderHook(() => useBottleController(shared));
+    try {
+      await act(async () => {
+        await result.current.confirmIntake(searched, saved, pending);
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(saved).not.toHaveBeenCalled();
+      expect(pending).not.toHaveBeenCalled();
+      expect(result.current.addAction.form.quantity).toBe("2");
+      expect(result.current.addAction.wine).toEqual(searched.intake.wine);
+    } finally {
+      write.mockRestore();
+    }
+  },
+);
+
+it.each(["unmount", "revocation"])(
+  "late auth cannot claim a quick draft after %s",
+  async (scenario) => {
+    const auth = Promise.withResolvers<Record<string, string>>();
+    const waiting = Promise.withResolvers<null>();
+    const shared = {
+      ...context(),
+      sitesLoaded: true,
+      getAuthHeaders: async () => {
+        waiting.resolve(null);
+        return auth.promise;
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("unexpected post");
+      }),
+    );
+    const hook = renderHook((props: typeof shared) => useBottleController(props), {
+      initialProps: shared,
+    });
+    let sending: Promise<void> | undefined;
+    await act(async () => {
+      sending = hook.result.current.confirmIntake(
+        searched,
+        vi.fn<() => void>(),
+        vi.fn<() => void>(),
+      );
+      await waiting.promise;
+    });
+    if (scenario === "unmount") {
+      hook.unmount();
+      storeBottleDraft("development", {
+        form: { ...initialFormState, siteId: "site-owner", bottleNotes: "new draft" },
+        wine: undefined,
+        awards: [],
+        criticReviews: [],
+      });
+    } else hook.rerender({ ...shared, writableSites: [] });
+    await act(async () => {
+      auth.resolve({});
+      await sending;
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(recoverBottleDraft("development", sitesFixture)?.form.bottleNotes).toBe(
+      scenario === "unmount" ? "new draft" : undefined,
+    );
+  },
+);

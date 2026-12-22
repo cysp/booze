@@ -238,7 +238,39 @@ it.each(["different", "only server", "only browser"])(
       refresh: "catalogue",
       receiptId: "winner",
       successMessage:
-        "This capture was already imported with different bottle details. Check the saved bottles in inventory.",
+        "2 bottles saved. This capture was already imported with different bottle details. Check the saved bottles in inventory.",
     });
   },
 );
+
+it("reports the winning quantity and different wine even with identical placement", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ data: { bottleIds: ["first", "second"], wineVintageId: "other" } }),
+    ),
+  );
+  const completeMutation = vi.fn(async () => {
+    await Promise.resolve();
+  });
+  const { result } = renderHook(() =>
+    useCaptureController({
+      beginOperation: () => ({ completeMutation, setStatus: vi.fn<(message: string) => void>() }),
+      getAuthHeaders: async () => ({}),
+      refreshSites: vi.fn(),
+      writableSites: sitesFixture,
+    }),
+  );
+  await act(async () => {
+    expect(await result.current.importCapture("capture", "chosen")).toEqual({
+      ok: true,
+      differentAllocation: true,
+    });
+  });
+  expect(completeMutation).toHaveBeenCalledWith({
+    refresh: "catalogue",
+    receiptId: "first",
+    successMessage:
+      "2 bottles saved. This capture was already imported to a different wine. Check the saved bottles in inventory.",
+  });
+});

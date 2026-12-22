@@ -13,7 +13,7 @@ test("receives a delivery into two racks, puts stock away and reverses a drink o
   await page.getByText("Delivery details", { exact: true }).click();
   await page.getByRole("textbox", { name: "Supplier" }).fill("Estate store");
   await page.locator('input[type="date"]').fill("2026-01-19");
-  await page.getByRole("button", { name: "Review bottle details" }).click();
+  await page.getByRole("button", { name: "Enter wine details" }).click();
   const dialog = page.getByRole("dialog", { name: "Add bottle", exact: true });
   await dialog.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { name: siteName + " / First rack", exact: true }).click();
