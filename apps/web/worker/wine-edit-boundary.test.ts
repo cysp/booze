@@ -9,6 +9,7 @@ import { problemResponseForError } from "./api/http.ts";
 import { userIdForClerkUser } from "./api/ids.ts";
 import type { Bindings } from "./api/types.ts";
 import { asD1, migratedDatabase } from "./d1-support.ts";
+import { stockRoutes } from "./routes/stock.ts";
 import { bottleRoutes } from "./routes/bottles.ts";
 import {
   bottleEditPayload,
@@ -51,6 +52,7 @@ function setup() {
       VALUES ('site', 'wine', 'grape', 100, 'Estate grown');`);
   const app = new Hono<{ Bindings: Bindings }>()
     .route("/", bottleRoutes)
+    .route("/", stockRoutes)
     .onError(problemResponseForError);
   const d1 = asD1(sqlite);
   const item = inventoryItemFixture({
@@ -75,6 +77,35 @@ function setup() {
     sqlite,
     item,
     d1,
+    stock: async (payload: unknown) =>
+      app.request(
+        "http://localhost/stock",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-dev-user": "tester" },
+          body: JSON.stringify(payload),
+        },
+        { DB: d1 },
+      ),
+    changes: async (bottleId = "one", opts: Record<string, unknown> = {}) => {
+      const result = await app.request(
+        "http://localhost/bottles/wine-changes",
+        {
+          method: "POST",
+          headers: { "x-dev-user": "tester", "content-type": "application/json" },
+          body: JSON.stringify({ bottleId, wineVintageId: "wine", siteId: "site", ...opts }),
+        },
+        { DB: d1 },
+      );
+      assert.equal(result.status, 200, await result.clone().text());
+      return z
+        .object({
+          data: z.array(z.record(z.string(), z.unknown())),
+          totalCount: z.number(),
+          nextPageToken: z.string().nullable(),
+        })
+        .parse(await result.json());
+    },
     review: async () => {
       const response = await app.request(
         "http://localhost/bottles/edit-review",
@@ -425,4 +456,157 @@ await it("rejects ambiguous awards on reassignment without creating or moving st
   );
   assert.equal(sqlite.prepare("select count(*) n from wine_awards").get()?.["n"], 0);
   sqlite.close();
+});
+
+void it("binds a reviewed correction to the exact physical membership and a real retained source", async () => {
+  const { request, review, sqlite, changes } = setup();
+  const original = await review();
+  const edit = {
+    wineEditScope: "shared",
+    wine: { vintageYear: 2020, vintageStatus: "year", notes: "PRIVATE" },
+    expectedWineVintageId: "wine",
+    expectedAffectedBottleCount: 2,
+    expectedLinkedBottleIds: ["two", "one"],
+  } as const;
+  const payload = { ...edit, expected: expectedBottleFacts(original, edit) };
+  assert.equal(
+    (await request({ ...payload, expectedLinkedBottleIds: ["one", "one"] })).status,
+    400,
+  );
+  assert.equal((await request({ ...payload, reviewedCaptureId: "unrelated" })).status, 409);
+  sqlite.exec("UPDATE bottles SET id='other' WHERE id='two'");
+  assert.equal((await request(payload)).status, 409);
+  assert.equal((await review()).vintageYear, null);
+  assert.deepEqual((await changes()).data, []);
+  sqlite.exec("UPDATE bottles SET id='two',status='consumed' WHERE id='other'");
+  const result = await request(payload);
+  assert.equal(result.status, 200, await result.text());
+  assert.equal((await review()).vintageYear, 2020);
+  assert.equal((await request(payload)).status, 409);
+  const shared = await changes("two");
+  assert.equal(shared.totalCount, 1);
+  const [event] = shared.data;
+  assert.deepEqual(event?.["before"], { vintageYear: null, vintageStatus: "unknown" });
+  assert.deepEqual(event?.["after"], { vintageYear: 2020, vintageStatus: "year" });
+  assert.equal(event?.["affected"], 2);
+  assert.equal(JSON.stringify(shared).includes("PRIVATE"), false);
+  assert.equal((await changes("two", { siteId: "other" })).totalCount, 0);
+  assert.equal((await changes("other")).totalCount, 0);
+  const reverse = { ...edit, wine: { vintageStatus: "unknown", vintageYear: null } } as const;
+  assert.equal(
+    (await request({ ...reverse, expected: expectedBottleFacts(await review(), reverse) })).status,
+    200,
+  );
+  assert.equal((await review()).vintageYear, null);
+  const newest = await changes("two", { limit: 1 });
+  assert.equal(newest.totalCount, 2);
+  assert.deepEqual(newest.data[0]?.["after"], event?.["before"]);
+  assert.notEqual(newest.nextPageToken, null);
+  assert.deepEqual(
+    (await changes("two", { limit: 1, pageToken: newest.nextPageToken })).data,
+    shared.data,
+  );
+  sqlite.exec("DELETE FROM site_memberships");
+  assert.equal((await changes()).totalCount, 0);
+});
+
+void it("follows an exact reassignment only on the moved bottle", async () => {
+  const { sqlite, request, review, changes } = setup();
+  sqlite.exec(
+    "INSERT INTO wine_vintages (id,site_id,winery_id,base_name,display_name,designation,vintage_label) VALUES ('target','site','winery','Reserve','Producer Reserve','Reserve','Unknown')",
+  );
+  const original = await review();
+  const targetWine = { ...original, wineVintageId: "target", grapeVarieties: [] };
+  const edit = {
+    wineEditScope: "bottle",
+    expectedWineVintageId: "wine",
+    wineVintageId: "target",
+  } as const;
+  const result = await request({
+    ...edit,
+    expected: expectedBottleFacts(original, edit, targetWine),
+  });
+  assert.equal(result.status, 200, await result.text());
+  assert.equal((await changes("two")).totalCount, 0);
+  const next = await changes("one", { wineVintageId: "target" });
+  assert.equal(next.totalCount, 1);
+  assert.equal(next.data[0]?.["from"], "wine");
+});
+
+void it("keeps a wine country correction off the producer record", async () => {
+  const { sqlite, request, review, changes } = setup();
+  const edit = {
+    wineEditScope: "shared",
+    wine: { country: "France" },
+    expectedWineVintageId: "wine",
+    expectedAffectedBottleCount: 2,
+    expectedLinkedBottleIds: ["two", "one"],
+  } as const;
+  const result = await request({ ...edit, expected: expectedBottleFacts(await review(), edit) });
+  assert.equal(result.status, 200, await result.text());
+  assert.equal((await review()).country, "France");
+  assert.equal(
+    sqlite.prepare("SELECT country FROM wineries WHERE id='winery'").get()?.["country"],
+    null,
+  );
+  assert.deepEqual((await changes()).data[0]?.["after"], {
+    country: "France",
+    vintageYear: null,
+    vintageStatus: "unknown",
+  });
+});
+
+void it("keeps removal undo valid when the bottle leaves stock during review", async () => {
+  const { stock, request, review, changes, sqlite } = setup();
+  const original = await review();
+  const operationId = crypto.randomUUID();
+  const siteId = "site";
+  const removal = await stock({
+    siteId,
+    operationId,
+    filters: {},
+    action: { kind: "remove", reason: "missing" },
+    lines: [{ id: "one", stockRevision: 0 }],
+  });
+  assert.equal(removal.status, 200, await removal.text());
+  const edit = {
+    wineEditScope: "shared",
+    wine: { vintageYear: 2020 },
+    expectedWineVintageId: "wine",
+    expectedAffectedBottleCount: 2,
+    expectedLinkedBottleIds: ["two", "one"],
+  } as const;
+  assert.equal(
+    (await request({ ...edit, expected: expectedBottleFacts(original, edit) })).status,
+    409,
+  );
+  assert.equal((await changes()).totalCount, 0);
+  assert.equal(
+    sqlite.prepare("select stock_revision from bottles where id='one'").get()?.["stock_revision"],
+    1,
+  );
+  const restore = await stock({ siteId, operationId: crypto.randomUUID(), undoOf: operationId });
+  assert.equal(restore.status, 200, await restore.text());
+  assert.equal((await review()).status, "in_stock");
+});
+
+void it("projects legacy years using the same semantics as the catalogue", async () => {
+  const { sqlite, request, review, changes } = setup();
+  sqlite.exec(
+    "UPDATE wine_vintages SET vintage_year=2022,vintage_status='unknown' WHERE id='wine'",
+  );
+  const edit = {
+    wineEditScope: "shared",
+    wine: { vintageYear: 2020 },
+    expectedWineVintageId: "wine",
+    expectedAffectedBottleCount: 2,
+    expectedLinkedBottleIds: ["two", "one"],
+  } as const;
+  const original = await review();
+  assert.equal(
+    (await request({ ...edit, expected: expectedBottleFacts(original, edit) })).status,
+    200,
+  );
+  const [event] = (await changes()).data;
+  assert.deepEqual(event?.["before"], { vintageYear: 2022, vintageStatus: "year" });
 });

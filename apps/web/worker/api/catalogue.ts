@@ -50,29 +50,34 @@ export async function prepareWineVintage({
   UpsertVintageResult & { readonly statements: [CatalogueStatement, ...CatalogueStatement[]] }
 > {
   validateWineInput(wine, updates, overwriteExisting);
+  let originalWinery: string | null | undefined;
   if (existingWineVintageId !== undefined) {
     const existing = await database
-      .select({ id: wineVintages.id })
+      .select({ wineryId: wineVintages.wineryId })
       .from(wineVintages)
       .where(and(eq(wineVintages.siteId, siteId), eq(wineVintages.id, existingWineVintageId)))
       .limit(1);
-    if (existing.length === 0)
-      throw new HTTPException(404, { message: "Wine not found in this site" });
+    if (!existing[0]) throw new HTTPException(404, { message: "Wine not found in this site" });
+    // A vintage correction must not backfill the producer's country or create a winery.
+    if (updates.wineryName === undefined && updates.region === undefined)
+      originalWinery = existing[0].wineryId;
   }
   const statements: CatalogueStatement[] = [];
   const wineryRegion = optionalText(wine.region);
   const wineryName = optionalText(wine.wineryName);
   const wineryId =
-    wineryName === null
-      ? null
-      : await upsertWinery({
-          country: optionalText(wine.country),
-          statements,
-          database,
-          name: wineryName,
-          region: wineryRegion,
-          siteId,
-        });
+    originalWinery === undefined
+      ? wineryName === null
+        ? null
+        : await upsertWinery({
+            country: optionalText(wine.country),
+            statements,
+            database,
+            name: wineryName,
+            region: wineryRegion,
+            siteId,
+          })
+      : originalWinery;
   const vintage = prepareVintageRow({
     statements,
     database,

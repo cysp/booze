@@ -123,6 +123,18 @@ Changing a bottle's wine identity can reuse an existing wine vintage or create a
 
 Manual entry, photo review and reassignment suggest up to five same-site records, including wines with no stock. `POST /api/wines/matches` requires matching wineries or matching brands and at least one matching designation, appellation or grape set. A disagreement on any known comparison field rules out the match, including year versus non-vintage. Unknown fields contribute nothing. Matching trims text and folds ASCII case. More matching fields rank first, followed by known vintage agreement and stored ID. A title alone never identifies a wine. The user can inspect stock and evidence, select a record or continue with a separate one. Selection alone never adds stock or edits the chosen wine.
 
+### Review a disputed fact
+
+In Bottle details, open **Label photos and review**. Compare the catalogue with the saved import review or, where none exists, the original reading. A missing observation never clears a stored fact. Earlier readings remain visible even when corrected or rejected. A label belonging only to a previous assignment cannot propose a change to the current wine.
+
+For vintage, country, classification, style, colour and alcohol, review one proposed change at a time. Check the photo, source, affected bottles and possible matches for the proposed identity. Only correct the shared fact if it applies across the wine. For different bottlings or identities, compare the existing records or use Manage bottle to assign a different wine. Reassignment changes one bottle. Both records keep their original reviews, awards and evidence. More complex corrections, including producer and grape composition, remain in the full editor.
+
+The focused correction sends `expectedLinkedBottleIds` and, for a label comparison, `reviewedCaptureId`. The transaction checks the exact physical membership including consumed and removed bottles, source association, wine identity and affected values. A capture identifies evidence compared by an editor. The service does not certify the truth of a reading. The full editor retains the wine and count checks described above. If a legacy value could not be restored, only the full editor offers deliberate replacement.
+
+**Wine changes** shows recorded changes to these six facts across linked bottles and assignments of this individual bottle. The site-scoped `POST /api/bottles/wine-changes` read projects recorded values without private notes or operation inputs. Review a previous value while the current value still matches its replacement, or inspect a previous wine and assign it again. Each save checks the present scope and creates another change. A restoration never rewinds stock activity.
+
+### Adding a wine
+
 When adding a new wine, type the year directly. A blank means unknown. Select “Non-vintage” only when the label says so. Brand and grapes are under “More wine details”. Bottle identifiers, notes and the optional storage position are grouped together. Use the save button to commit. Pressing Enter in a field leaves the draft open.
 
 Manual and photo additions wait for an active comparison before enabling separate creation. If the comparison fails or takes more than five seconds, retry it, search explicitly or choose a separate record. A pending addition with an uncertain acknowledgement retains its original request.
@@ -150,6 +162,8 @@ Resource representations keep stored IDs, numeric values, and array elements int
 When a move, individual correction, shared correction or reassignment conflicts, keep the open draft and compare it with the latest bottle and evidence. `POST /api/bottles/edit-review` takes the stored bottle ID in `id`. It reads permissions, assignment, linked count and evidence in one batch and only returns the comparison to a current editor or owner. Retry a failed comparison without submitting the edit again.
 
 Keep unrelated changes from both editors. Choose between competing values as complete facts, including the drinking window, vintage and location with its position. Review critic reviews by source and awards by competition, level and year, including additions and removals. Check changed measurements before dropping grapes or copying them into a new wine. Confirm a changed assignment or shared bottle count explicitly. Recheck a previously selected destination before reassigning a bottle. Both wine records survive.
+
+For a focused label or history proposal, compare the latest assignment, count and disputed value alongside the proposal. Review the refreshed bottle list if the fact and assignment still agree. If the source fact or assignment has changed, or the destination needs rechecking, discard and reselect against the latest evidence. A refreshed comparison never submits automatically.
 
 **Update draft** applies decisions locally. A separate save compares the resulting changes against that reviewed record at commit. Another conflict repeats the comparison. Discarding edits is explicit. This recovery lasts for the open form.
 

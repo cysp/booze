@@ -9,11 +9,14 @@ import { loadCapture, photoDate } from "./capture-detail.ts";
 import { useCaptureImage } from "./useCaptureImage.ts";
 import { displayField, facts, objectField, validationIssues } from "./capture-facts.ts";
 import { physicalFields, wineFields } from "./review-fields.ts";
-import { useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
+import { useReadPage, retryPage, type AuthHeadersProvider } from "./useReadPage.ts";
 // oxlint-disable-next-line import/no-unassigned-import -- Shared by bottle details and wine comparison.
 import "./LabelEvidence.css";
 
 type EvidenceProps = {
+  readonly comparison?:
+    | ((capture: CaptureResource, evidence: Evidence) => ReactElement | null)
+    | undefined;
   readonly siteId: string;
   readonly wineVintageId: string;
   readonly bottleId?: string;
@@ -36,6 +39,7 @@ export function LabelEvidence(props: EvidenceProps): ReactElement {
 }
 
 export function EvidenceList({
+  comparison,
   siteId,
   wineVintageId,
   bottleId,
@@ -52,7 +56,7 @@ export function EvidenceList({
   });
   const { page, pageChanged, refresh } = read;
   useEffect(() => {
-    if (pageChanged) void retry(refresh);
+    if (pageChanged) void retryPage(refresh);
   }, [pageChanged, refresh]);
   if (pageChanged) return <p role="status">Captures changed. Refreshing label evidence…</p>;
   if (page === null)
@@ -66,7 +70,7 @@ export function EvidenceList({
           label="Retry label evidence"
           isLoading={read.isRefreshing}
           isDisabled={read.isRefreshing}
-          clickAction={async () => retry(refresh)}
+          clickAction={async () => retryPage(refresh)}
         />
       </div>
     );
@@ -79,6 +83,7 @@ export function EvidenceList({
       ) : null}
       {page.data.map((evidence) => (
         <CaptureChoice
+          comparison={comparison}
           key={evidence.captureId}
           evidence={evidence}
           siteId={siteId}
@@ -94,19 +99,11 @@ export function EvidenceList({
           type="button"
           isLoading={read.isRefreshing}
           isDisabled={read.isRefreshing}
-          clickAction={async () => retry(read.loadMore)}
+          clickAction={async () => retryPage(read.loadMore)}
         />
       )}
     </div>
   );
-}
-
-async function retry(read: () => Promise<unknown>): Promise<void> {
-  try {
-    await read();
-  } catch {
-    /* The page retains its local error and retry action. */
-  }
 }
 
 const scopeLabels = {
@@ -116,6 +113,7 @@ const scopeLabels = {
 };
 
 function CaptureChoice({
+  comparison,
   evidence,
   siteId,
   getAuthHeaders,
@@ -123,6 +121,7 @@ function CaptureChoice({
   bottleId,
 }: {
   readonly bottleId: string | undefined;
+  readonly comparison: EvidenceProps["comparison"];
   readonly evidence: Evidence;
   readonly siteId: string;
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -167,6 +166,7 @@ function CaptureChoice({
           <p role="status">Capture unavailable. It may have been deleted. Reopen to retry.</p>
         ) : (
           <div className="form-stack">
+            {comparison?.(detail, evidence)}
             <p className="field-hint">
               Capture <bdi>{captureId}</bdi> · Imported wine <bdi>{evidence.wineVintageId}</bdi>
             </p>

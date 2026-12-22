@@ -102,6 +102,8 @@ export type BottlePatch = {
   readonly wineEditScope?: "shared" | "bottle" | undefined;
   readonly wineVintageId?: string | undefined;
   readonly expectedWineVintageId?: string | undefined;
+  readonly expectedLinkedBottleIds?: readonly string[] | undefined;
+  readonly reviewedCaptureId?: string | undefined;
   readonly expectedAffectedBottleCount?: number | undefined;
   readonly expectedCriticReviews?: BottleResource["criticReviews"] | undefined;
   readonly expectedAwards?: BottleResource["awards"] | undefined;

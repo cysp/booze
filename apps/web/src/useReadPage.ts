@@ -40,7 +40,10 @@ export type ReadPageController<Page> = {
 const maximumUrlLength = 16 * 1024;
 function privateBottleRead(path: string): boolean {
   return (
-    path === "/api/receipts" || path === "/api/label-evidence" || path === "/api/bottles/history"
+    path === "/api/receipts" ||
+    path === "/api/label-evidence" ||
+    path === "/api/bottles/history" ||
+    path === "/api/bottles/wine-changes"
   );
 }
 
@@ -227,4 +230,12 @@ function mergeRows<Row extends ReadPage["data"][number]>(
   const rows = new Map(previous.map((row) => [rowId(row), row]));
   for (const row of next) rows.set(rowId(row), row);
   return [...rows.values()];
+}
+
+export async function retryPage(read: () => Promise<unknown>): Promise<void> {
+  try {
+    await read();
+  } catch {
+    /* The page retains its local error and retry action. */
+  }
 }

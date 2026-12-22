@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { compareCapture, compareChange } from "./wine-comparison.ts";
+import { WineReview } from "./WineReview.tsx";
 import { LabelEvidence } from "./LabelEvidence.tsx";
 import { WineComparison } from "./WineMatches.tsx";
 import { captureFixture, inventoryItemFixture } from "./test/catalogue-fixtures.ts";
@@ -357,4 +359,153 @@ it("separates the first bottle note recorded on direct import from the original 
   await user.click(screen.getByText(summary));
   expect(await screen.findByText("First label", { selector: "dd" })).toBeVisible();
   expect(screen.getAllByText("Unclear note")).toHaveLength(1);
+});
+
+it("compares a saved review without silently reinstating omitted readings", () => {
+  const current = { vintageYear: 2019, vintageStatus: "year", country: null } as const;
+  const latestRun = {
+    ...run,
+    importCandidate: {
+      wine: { vintageYear: 2021, alcoholPercent: 14, country: "Chile" },
+      validationIssues: [{ path: "wine.alcoholPercent", message: "unclear", rawValue: "14?" }],
+    },
+  };
+  const reviewed = {
+    ...capture,
+    latestRun,
+    reviewCandidate: {
+      wine: {
+        wineryName: "Estate",
+        designation: null,
+        vintageStatus: "non_vintage",
+        country: "France",
+      },
+      bottle: {},
+    },
+  } as const;
+  expect(compareCapture(current, reviewed)).toEqual([
+    {
+      label: "Vintage",
+      before: "2019",
+      after: "NV",
+      patch: { vintageYear: null, vintageStatus: "non_vintage" },
+    },
+    { label: "Country", before: "Not recorded", after: "France", patch: { country: "France" } },
+  ]);
+  expect(compareCapture(current, { ...reviewed, reviewCandidate: null })).toEqual([
+    {
+      label: "Vintage",
+      before: "2019",
+      after: "2021",
+      patch: { vintageYear: 2021, vintageStatus: "year" },
+    },
+    { label: "Country", before: "Not recorded", after: "Chile", patch: { country: "Chile" } },
+  ]);
+});
+it("reverses a single recorded fact only while its saved value still agrees", () => {
+  const change = {
+    from: "wine",
+    to: "wine",
+    id: "change",
+    affected: 1,
+    comparedCaptureId: null,
+    recordedAt: "2026-12-16",
+    before: { vintageStatus: "unknown", vintageYear: null, country: null },
+    after: { vintageStatus: "year", vintageYear: 2020, country: "France" },
+  } as const;
+  expect(compareChange({ ...change.after, country: "Chile" }, change)).toEqual([
+    {
+      label: "Vintage",
+      before: "Unknown",
+      after: "2020",
+      patch: { vintageYear: null, vintageStatus: "unknown" },
+    },
+    { label: "Country", before: "Not recorded", after: "France", patch: undefined },
+  ]);
+});
+
+it("withholds irreversible corrections and incomplete year readings", () => {
+  const proposed = {
+    ...capture,
+    reviewCandidate: null,
+    latestRun: { ...run, importCandidate: { wine: { country: "Chile", vintageYear: 2020 } } },
+  };
+  expect(compareCapture({ vintageYear: 1799, country: " France " }, proposed)).toEqual([
+    { label: "Vintage", before: "1799", after: "2020", patch: undefined },
+    { label: "Country", before: " France ", after: "Chile", patch: undefined },
+  ]);
+  expect(
+    compareCapture(
+      { vintageYear: 1998 },
+      { ...proposed, latestRun: { ...run, importCandidate: { wine: { vintageStatus: "year" } } } },
+    ),
+  ).toEqual([]);
+});
+
+it("ignores a previous assignment loaded after the review closed", async () => {
+  const user = userEvent.setup();
+  const late = Promise.withResolvers<Response>();
+  const propose = vi.fn<() => void>();
+  const item = inventoryItemFixture({ wineVintageId: "current" });
+  const api = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [], totalCount: 0, nextPageToken: null }))
+    .mockResolvedValueOnce(
+      Response.json({
+        data: [
+          {
+            id: "1",
+            from: "previous",
+            to: "current",
+            before: {},
+            after: {},
+            affected: 1,
+            comparedCaptureId: null,
+            recordedAt: "2026-12-01",
+          },
+        ],
+        totalCount: 1,
+        nextPageToken: null,
+      }),
+    )
+    .mockReturnValueOnce(late.promise);
+  vi.stubGlobal("fetch", api);
+  const view = render(<WineReview item={item} getAuthHeaders={getAuthHeaders} propose={propose} />);
+  await user.click(screen.getByText(summary));
+  await screen.findByText(/No linked label photos/u);
+  expect(api).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByText("Wine changes"));
+  await user.click(await screen.findByRole("button", { name: "Review previous wine" }));
+  expect(api).toHaveBeenCalledTimes(3);
+  view.unmount();
+  await act(async () => {
+    late.resolve(
+      Response.json({ data: { ...item, id: "previous", bottleCount: 1, inStockBottleCount: 1 } }),
+    );
+    await late.promise;
+  });
+  expect(propose).not.toHaveBeenCalled();
+});
+
+it("allows viewers to retry a match read without offering reassignment", async () => {
+  const user = userEvent.setup();
+  const api = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [], totalCount: 0, nextPageToken: null }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data: [] }));
+  vi.stubGlobal("fetch", api);
+  render(
+    <WineReview
+      item={inventoryItemFixture()}
+      getAuthHeaders={getAuthHeaders}
+      propose={undefined}
+    />,
+  );
+  await user.click(screen.getByText(summary));
+  await screen.findByText(/No linked label photos/u);
+  await user.click(screen.getByText("Compare similar wines"));
+  await user.click(await screen.findByRole("button", { name: "Retry wine matches" }));
+  expect(await screen.findByText("No similar wines found.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Review reassignment/u })).not.toBeInTheDocument();
 });
