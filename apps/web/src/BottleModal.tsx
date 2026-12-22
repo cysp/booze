@@ -30,7 +30,7 @@ import {
 import { clearIntakeDetails, storeIntakeDetails } from "./capture-recovery.ts";
 import { useDelivery } from "./Delivery.tsx";
 import { AllocationFields } from "./AllocationFields.tsx";
-import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
+import { initialAllocation, manualAllocation } from "./allocation-draft.ts";
 import { missingBottleLocation } from "./bottle-location.ts";
 import { BottleEditReview } from "./BottleEditReview.tsx";
 import type { EditDraft } from "./bottle-review.ts";
@@ -319,6 +319,15 @@ function useBottleDraft({
   };
 }
 
+function isRepeat(action: BottleFormAction, wine: WineOption | undefined) {
+  return (
+    action.kind === "add" &&
+    action.intake === undefined &&
+    wine !== undefined &&
+    action.wine === wine
+  );
+}
+
 function WineChoice({
   action,
   siteId,
@@ -333,7 +342,7 @@ function WineChoice({
   readonly onChange: (wine?: WineOption) => void;
 }): ReactElement {
   if (wine !== undefined) {
-    const repeating = action.kind === "add" && action.intake === undefined && action.wine === wine;
+    const repeating = isRepeat(action, wine);
     return (
       <section className="selected-wine" aria-label="Selected wine details">
         <h3 title={wine.wineVintageId}>{wineOptionLabel(wine)}</h3>
@@ -392,13 +401,12 @@ function useManualAllocation(
   );
   const [allocation, setAllocation] = useState(originalAllocation);
   const legacyOperationId = recovery?.allocation === undefined ? recovery?.operationId : undefined;
-  const group = {
-    ...allocation,
-    quantity: values.quantity,
-    storageLocationId: values.storageLocationId,
-    position: values.position,
-  };
-  const plan = prepareAllocation(group, values.bottleNumber, values.bottleNotes);
+  const { group, plan } = manualAllocation(
+    allocation,
+    values,
+    values.bottleNumber,
+    values.bottleNotes,
+  );
 
   return {
     allocation,
@@ -723,6 +731,7 @@ function BottleForm({
             ) : null}
             {fields.bottle ? (
               <BottleFactFields
+                repeating={isRepeat(draftAction, wine)}
                 control={control}
                 originalForm={originalForm}
                 adding={draftAction.kind === "add"}

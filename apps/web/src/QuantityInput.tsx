@@ -5,11 +5,13 @@ import { MIN_BOTTLE_QUANTITY, MAX_BOTTLE_QUANTITY } from "../shared/quantity.ts"
 
 export function QuantityInput({
   ref,
+  shortcuts = false,
   value,
   onChange,
   onBlur,
   status,
 }: {
+  readonly shortcuts?: boolean;
   readonly ref?: Ref<HTMLInputElement>;
   readonly value: string;
   readonly onChange: (value: string) => void;
@@ -17,7 +19,7 @@ export function QuantityInput({
   readonly status?: { readonly message?: string | undefined; readonly type: "error" } | undefined;
 }): ReactElement {
   // Keep shortcuts open after blur so the next control stays under the pointer.
-  const [showPresets, setShowPresets] = useState(false);
+  const [showPresets, setShowPresets] = useState(shortcuts);
   return (
     <div
       className="quantity-input"
@@ -33,7 +35,9 @@ export function QuantityInput({
         inputMode="numeric"
         autoComplete="off"
         label="Quantity"
-        description={`Between ${MIN_BOTTLE_QUANTITY} and ${MAX_BOTTLE_QUANTITY} bottles.`}
+        {...(shortcuts
+          ? {}
+          : { description: `Between ${MIN_BOTTLE_QUANTITY} and ${MAX_BOTTLE_QUANTITY} bottles.` })}
         value={value}
         {...(status === undefined
           ? {}

@@ -21,7 +21,17 @@ export function BottleFactFields({
   control,
   originalForm,
   adding,
-}: FieldsProps & { readonly adding: boolean }): ReactElement {
+  repeating = false,
+}: FieldsProps & { readonly adding: boolean; readonly repeating?: boolean }): ReactElement {
+  const note = (
+    <BottleTextArea
+      control={control}
+      originalForm={originalForm}
+      label="Bottle notes"
+      name="bottleNotes"
+      placeholder="Condition, purchase source, box details"
+    />
+  );
   const identifiers = (
     <FieldGrid
       control={control}
@@ -50,19 +60,14 @@ export function BottleFactFields({
       </div>
       {adding ? (
         <details>
-          <summary>Bottle identifiers</summary>
+          <summary>{repeating ? "Bottle identifiers and notes" : "Bottle identifiers"}</summary>
           {identifiers}
+          {repeating ? note : null}
         </details>
       ) : (
         identifiers
       )}
-      <BottleTextArea
-        control={control}
-        originalForm={originalForm}
-        label="Bottle notes"
-        name="bottleNotes"
-        placeholder="Condition, purchase source, box details"
-      />
+      {repeating ? null : note}
     </section>
   );
 }

@@ -232,8 +232,9 @@ function CatalogueWorkspace({
     () =>
       area === "captures" &&
       bottleDialog.kind === "closed" &&
+      !bottleController.isSaving &&
       recoverBottleDraft(additionScope, writableSites) !== undefined,
-    [area, bottleDialog, additionScope, writableSites],
+    [area, bottleDialog, additionScope, writableSites, bottleController.isSaving],
   );
   const isBottleDialogOpen = bottleDialog.kind === "add" || bottleDialog.kind === "details";
   const captureBottleDialogTrigger = useReturnFocus(
@@ -246,7 +247,17 @@ function CatalogueWorkspace({
   }
 
   function addBottle(): void {
+    if (received !== undefined) beginOperation().setStatus("");
     openPhotos("photograph");
+    document.querySelector<HTMLElement>("#capture-title")?.focus();
+  }
+
+  function continueAcquisition() {
+    const headerHasAdd =
+      area === "inventory" &&
+      urlState.inventoryStatus === "in_stock" &&
+      urlState.drinkStatusFilter !== "queue";
+    return headerHasAdd || writableSites.length === 0 ? undefined : addBottle;
   }
 
   function firstBottleAction(): (() => void) | undefined {
@@ -327,6 +338,7 @@ function CatalogueWorkspace({
         <CatalogueStatus
           status={status}
           received={received}
+          onContinue={continueAcquisition()}
           loading={bottleDialog.kind === "loading"}
           reviewReceipt={stock.reviewReceipt}
         />
@@ -404,12 +416,27 @@ function CatalogueWorkspace({
                 }
                 editableSiteIds={writableSiteIds}
                 locations={locations}
+                continuing={received !== undefined}
                 onAddBottle={addBottle}
                 onOpenBottle={openBottle}
               />
             ) : area === "captures" ? (
               <CaptureArea
                 unfinished={unfinished}
+                onConfirmWine={async (confirmation) => {
+                  const source = window.location.href;
+                  captureBottleDialogTrigger();
+                  await bottleController.confirmIntake(
+                    confirmation,
+                    (saved) => {
+                      captureController.finishManual(confirmation.intake, saved);
+                      if (window.location.href === source) setArea("inventory");
+                    },
+                    () => {
+                      captureController.finishManual(confirmation.intake);
+                    },
+                  );
+                }}
                 onAddBottle={() => {
                   captureBottleDialogTrigger();
                   if (unfinished) bottleController.openAddBottle();
@@ -431,7 +458,7 @@ function CatalogueWorkspace({
                 focusQueue={photoTask !== "photograph"}
                 getAuthHeaders={getAuthHeaders}
                 form={captureController.captureForm}
-                isSaving={captureController.isSaving}
+                isSaving={captureController.isSaving || bottleController.isSaving}
                 locations={locations}
                 sites={writableSites}
                 writableSiteIds={writableSiteIds}
@@ -511,8 +538,7 @@ function CatalogueWorkspace({
                 onClose={bottleController.cancelAddition}
                 onSubmit={async (submission) =>
                   bottleController.saveBottle(submission, (saved) => {
-                    if (bottleDialog.intake)
-                      captureController.finishManual(bottleDialog.intake, saved);
+                    captureController.finishManual(bottleDialog.intake, saved);
                     if (area === "captures") setArea("inventory");
                   })
                 }
@@ -553,7 +579,7 @@ function CatalogueWorkspace({
         setForm: captureController.setCaptureForm,
         sitesReady: sitesLoaded,
         edited: captureController.edited,
-        reviewing: bottleController.addAction.intake !== undefined,
+        reviewing: bottleController.addAction.intake !== undefined || bottleController.isSaving,
       }}
       siteId={captureController.captureForm.siteId}
       writableSiteIds={writableSiteIds}
@@ -657,11 +683,13 @@ function RackTool({
 function CatalogueStatus({
   status,
   received,
+  onContinue,
   loading,
   reviewReceipt,
 }: {
   readonly status: string;
   readonly received: string | undefined;
+  readonly onContinue: (() => void) | undefined;
   readonly loading: boolean;
   readonly reviewReceipt: (id: string) => void;
 }): ReactElement {
@@ -673,13 +701,18 @@ function CatalogueStatus({
     >
       {loading ? "Loading bottle details..." : status}
       {received === undefined || loading ? null : (
-        <Button
-          variant="ghost"
-          label="Correct quantity"
-          onClick={() => {
-            reviewReceipt(received);
-          }}
-        />
+        <span className="receipt-next">
+          {onContinue ? (
+            <Button variant="secondary" label="Add another" onClick={onContinue} />
+          ) : null}
+          <Button
+            variant="ghost"
+            label="Correct quantity"
+            onClick={() => {
+              reviewReceipt(received);
+            }}
+          />
+        </span>
       )}
     </p>
   );

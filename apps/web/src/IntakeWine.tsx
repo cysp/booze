@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { wineOptionLabel } from "../shared/wine-options.ts";
 import { wineOptionsPageSchema } from "../shared/wine-resources.ts";
 import type { CaptureFormState } from "./inventory-model.ts";
+import { WineComparison } from "./WineMatches.tsx";
 import { useDebouncedQuery } from "./useDebouncedQuery.ts";
 import { useReadPage, type AuthHeadersProvider } from "./useReadPage.ts";
 
@@ -29,17 +30,23 @@ export function IntakeWine({
   if (wine)
     return (
       <div className="selected-wine">
-        <strong>{wineOptionLabel(wine)}</strong>
+        <div className="intake-choice">
+          <strong>{wineOptionLabel(wine)}</strong>
+          <Button
+            type="button"
+            label="Change wine"
+            onClick={() => {
+              setForm({ ...form, wine: undefined });
+            }}
+          />
+        </div>
         <p className="field-hint">
-          Record ID <bdi>{wine.wineVintageId}</bdi>
+          {[wine.appellation, wine.region, ...wine.grapeVarieties].filter(Boolean).join(" · ")}
+          <span className="record-id">
+            Record ID <bdi>{wine.wineVintageId}</bdi>
+          </span>
         </p>
-        <Button
-          type="button"
-          label="Change wine"
-          onClick={() => {
-            setForm({ ...form, wine: undefined });
-          }}
-        />
+        <WineComparison key={wine.wineVintageId} match={wine} getAuthHeaders={getAuthHeaders} />
       </div>
     );
   const matches = active ? read.page : null;
@@ -104,7 +111,7 @@ export function IntakeWine({
         </div>
       ) : matches?.totalCount === 0 ? (
         <p className="field-hint" role="status">
-          No matches here. Enter a note or continue to add details.
+          No matches here. Enter wine details or add a photo.
         </p>
       ) : null}
     </div>

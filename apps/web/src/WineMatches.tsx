@@ -77,6 +77,7 @@ function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, re
 }
 
 export function WineMatches({
+  intake,
   siteId,
   wine,
   getAuthHeaders,
@@ -88,13 +89,20 @@ export function WineMatches({
   readonly wine: WineInput;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly disabled: boolean;
+  readonly intake?:
+    | {
+        readonly id: string;
+        readonly unmatched: ReactElement;
+        readonly onConfirm: (option: WineOption) => Promise<void>;
+      }
+    | undefined;
   readonly excludedId?: string | undefined;
   readonly onSelect: (wine: WineOption) => void;
 }): ReactElement | null {
   const [retry, setRetry] = useState(0);
   const body = matchBody(siteId, wine);
   const data = useMatches(body, getAuthHeaders, retry);
-  if (body === null) return null;
+  if (body === null) return intake?.unmatched ?? null;
   if (data === undefined)
     return (
       <p className="field-hint" role="status">
@@ -104,6 +112,7 @@ export function WineMatches({
   if (data === null)
     return (
       <div className="form-stack">
+        {intake?.unmatched}
         <p role="status">
           Couldn’t check for similar wines. You can still search or create a separate record.
         </p>
@@ -122,12 +131,15 @@ export function WineMatches({
   );
   if (matches.length === 0)
     return (
-      <p className="field-hint" role="status">
-        No similar wines found.
-      </p>
+      intake?.unmatched ?? (
+        <p className="field-hint" role="status">
+          No similar wines found.
+        </p>
+      )
     );
   return (
     <section className="form-stack wine-matches" aria-label="Possible matches">
+      {matches.some((match) => match.wineVintageId === intake?.id) ? null : intake?.unmatched}
       <div>
         <p role="status">
           <strong>Possible matches ({matches.length})</strong>
@@ -151,34 +163,64 @@ export function WineMatches({
                   .map((field) => wineMatchFieldLabels[field].toLowerCase())
                   .join(", ")}
               </p>
-              {wineMatchFields.map((field) => {
-                if (match.matchedFields.includes(field)) return null;
-                const draft = fieldValue(wine, field);
-                const stored = fieldValue(match, field);
-                if (draft === stored) return null;
-                return (
-                  <p key={field}>
-                    {wineMatchFieldLabels[field]} — entered {draft || "unknown"}, stored{" "}
-                    {stored || "unknown"}
-                  </p>
-                );
-              })}
+              <WineDifferences draft={wine} stored={match} matched={match.matchedFields} />
               <WineComparison match={match} getAuthHeaders={getAuthHeaders} />
             </div>
-            <Button
-              label="Use this wine"
-              aria-label={`Use this wine: ${wineOptionLabel(match)}, ${match.wineVintageId}`}
-              isDisabled={disabled}
-              variant="secondary"
-              type="button"
-              onClick={() => {
-                onSelect(wineOptionSchema.parse(match));
-              }}
-            />
+            {intake?.id === match.wineVintageId &&
+            matches.length === 1 &&
+            match.matchedFields.includes("vintage") ? (
+              <Button
+                type="button"
+                variant="primary"
+                label={"Add to " + wineOptionLabel(match)}
+                isDisabled={disabled}
+                onClick={() => {
+                  void intake.onConfirm(wineOptionSchema.parse(match));
+                }}
+              />
+            ) : (
+              <Button
+                label="Use this wine"
+                aria-label={`Use this wine: ${wineOptionLabel(match)}, ${match.wineVintageId}`}
+                isDisabled={disabled}
+                variant="secondary"
+                type="button"
+                onClick={() => {
+                  onSelect(wineOptionSchema.parse(match));
+                }}
+              />
+            )}
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+export function WineDifferences({
+  draft,
+  stored,
+  matched = [],
+}: {
+  readonly draft: WineInput;
+  readonly stored: WineOption;
+  readonly matched?: WineMatch["matchedFields"];
+}): ReactElement {
+  return (
+    <>
+      {wineMatchFields.map((field) => {
+        if (matched.includes(field)) return null;
+        const entered = fieldValue(draft, field);
+        const known = fieldValue(stored, field);
+        if (entered === known) return null;
+        return (
+          <p key={field}>
+            {wineMatchFieldLabels[field]} — entered {entered || "unknown"}, stored{" "}
+            {known || "unknown"}
+          </p>
+        );
+      })}
+    </>
   );
 }
 

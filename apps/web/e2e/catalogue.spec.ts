@@ -581,7 +581,7 @@ test("persists navigation and filters while remaining accessible at reduced moti
   const addBottle = page.getByRole("button", { name: "Add bottles" });
   await addBottle.focus();
   await addBottle.press("Enter");
-  await page.getByRole("button", { name: "Review bottle details" }).press("Enter");
+  await page.getByRole("button", { name: "Enter wine details" }).press("Enter");
   await expect(page.getByRole("dialog", { name: "Add bottle" })).toBeVisible();
   expect(
     await page.evaluate(() =>
@@ -591,7 +591,7 @@ test("persists navigation and filters while remaining accessible at reduced moti
     ),
   ).toBe(true);
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Review bottle details" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Enter wine details" })).toBeFocused();
   await page.getByRole("button", { name: "Inventory", exact: true }).click();
 
   const editBottle = page
@@ -1115,7 +1115,7 @@ test("astryx regression: selector stays closed after trigger light dismiss", asy
 
 test("astryx regression: quantity accepts pasted fullwidth digits", async ({ page }) => {
   await page.getByRole("button", { name: "Add bottles" }).click();
-  await page.getByRole("button", { name: "Review bottle details" }).click();
+  await page.getByRole("button", { name: "Enter wine details" }).click();
   const quantity = page
     .getByRole("dialog", { name: "Add bottle" })
     .locator("input[name='quantity']");

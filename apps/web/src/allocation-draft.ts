@@ -109,6 +109,22 @@ export type PreparedAllocation = {
   readonly problem?: string;
 };
 
+// Both inline entry and the detailed editor must rebuild the same splits on retry.
+export function manualAllocation(
+  allocation: AllocationDraft,
+  form: Pick<ReviewAllocation, "quantity" | "storageLocationId" | "position">,
+  bottleNumber: string,
+  notes: string,
+): { group: ReviewAllocation; plan: PreparedAllocation } {
+  const group = {
+    ...allocation,
+    quantity: form.quantity,
+    storageLocationId: form.storageLocationId,
+    position: form.position,
+  };
+  return { group, plan: prepareAllocation(group, bottleNumber, notes) };
+}
+
 export function prepareAllocation(
   draft: ReviewAllocation,
   bottleNumber: string,

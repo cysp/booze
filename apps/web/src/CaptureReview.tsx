@@ -43,7 +43,7 @@ import {
   stringValues,
   validationIssues,
 } from "./capture-facts.ts";
-import { WineMatches, WineComparison } from "./WineMatches.tsx";
+import { WineMatches, WineComparison, WineDifferences } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 import { GrapeVarietiesInput } from "./GrapeVarietiesInput.tsx";
@@ -383,6 +383,7 @@ export function CaptureReview({
                 capture.siteId,
                 capture.id,
                 capture.latestRun?.id,
+                capture.suggestedWineVintageId,
                 revision,
                 dirty,
               ])}
@@ -622,6 +623,7 @@ function historicalWineCandidates(
 }
 
 function SuggestedWine({
+  reading,
   siteId,
   id,
   getAuthHeaders,
@@ -629,6 +631,7 @@ function SuggestedWine({
   disabled,
 }: {
   readonly siteId: string;
+  readonly reading: CaptureReviewCandidate["wine"];
   readonly id: string;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly onSelect: (wine: WineOption) => void;
@@ -664,13 +667,17 @@ function SuggestedWine({
       </p>
     );
   return (
-    <Button
-      label={"Review selected wine · " + wineOptionLabel(wine)}
-      isDisabled={disabled}
-      onClick={() => {
-        onSelect(wine);
-      }}
-    />
+    <div className="selected-wine">
+      <strong>Chosen at intake</strong>
+      <WineDifferences draft={reading} stored={wine} />
+      <Button
+        label={"Review selected wine · " + wineOptionLabel(wine)}
+        isDisabled={disabled}
+        onClick={() => {
+          onSelect(wine);
+        }}
+      />
+    </div>
   );
 }
 
@@ -707,17 +714,26 @@ function CaptureWineChoice({
       />
       {selected === null ? (
         <>
-          {suggestedId === undefined || suggestedId === null ? null : (
-            <SuggestedWine
-              key={suggestedId}
-              id={suggestedId}
-              siteId={siteId}
-              getAuthHeaders={getAuthHeaders}
-              disabled={disabled}
-              onSelect={setSelected}
-            />
-          )}
           <WineMatches
+            intake={
+              suggestedId === undefined || suggestedId === null
+                ? undefined
+                : {
+                    id: suggestedId,
+                    onConfirm: onImport,
+                    unmatched: (
+                      <SuggestedWine
+                        key={suggestedId}
+                        reading={wine}
+                        id={suggestedId}
+                        siteId={siteId}
+                        getAuthHeaders={getAuthHeaders}
+                        disabled={disabled}
+                        onSelect={setSelected}
+                      />
+                    ),
+                  }
+            }
             siteId={siteId}
             wine={wine}
             getAuthHeaders={getAuthHeaders}
@@ -726,6 +742,7 @@ function CaptureWineChoice({
           />
           <Button
             label="Add bottles as new wine"
+            variant={typeof suggestedId === "string" ? "secondary" : "primary"}
             isDisabled={disabled || !identified || invalidWine}
             onClick={() => {
               void onImport();

@@ -18,7 +18,7 @@ const operationSchema = z.object({ operationId: z.string() });
 async function fillAddition(page: Page, siteName: string, quantity: number): Promise<void> {
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Add bottles" }).click();
-  await page.getByRole("button", { name: "Review bottle details" }).click();
+  await page.getByRole("button", { name: "Enter wine details" }).click();
   const dialog = page.getByRole("dialog", { exact: true, name: "Add bottle" });
   await dialog.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { exact: true, name: `${siteName} / First rack` }).click();
@@ -826,8 +826,10 @@ test("browses a whole case across pages and repeats the selected size and rack",
   await expect(dialog).toContainText("First rack");
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await expect(last).toBeFocused();
+  await page.setViewportSize({ width: 360, height: 780 });
   await card.getByRole("button", { name: "Add more", exact: true }).click();
   await expect(dialog.getByText(wineId ?? "", { exact: true })).toBeVisible();
+  await expect(save).toBeInViewport({ ratio: 1 });
   await save.click();
   await expect(card).toContainText("52 bottles");
   expect(
@@ -886,7 +888,7 @@ test("keeps quantity and rack when the intake has no photos yet", async ({
   await page.reload();
   await expect(count).toHaveValue("6");
   await expect(page.getByRole("combobox", { name: "Bottle location" })).toContainText("First rack");
-  const review = page.getByRole("button", { name: "Review bottle details" });
+  const review = page.getByRole("button", { name: "Enter wine details" });
   await review.click();
   const dialog = page.getByRole("dialog");
   const notes = dialog.getByRole("textbox", { name: "Bottle notes" });
@@ -920,7 +922,7 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
   page,
   request,
   localCatalogue,
-}) => {
+}, testInfo) => {
   test.setTimeout(60_000);
   const { siteId, siteName, firstLocationId } = localCatalogue;
   const seed = await request.post("/api/additions/bottles", {
@@ -943,7 +945,7 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
   const image = { buffer: labelPhoto, mimeType: "image/png", name: "case.png" };
   await intake.getByRole("combobox", { name: "Bottle location" }).click();
   await page.getByRole("option", { name: siteName + " / First rack" }).click();
-  await count.focus();
+  await page.screenshot({ path: testInfo.outputPath("intake.png"), fullPage: true });
   await intake.getByRole("button", { name: "3", exact: true }).click();
   await note.fill("Scuffed front label");
   await camera.setInputFiles(image);
@@ -954,7 +956,9 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
   await chooseWine();
   await expect(note).toHaveValue("Scuffed front label");
   await intake.getByRole("button", { name: /Remove case.png/u }).click();
-  await intake.getByRole("button", { name: "Review bottle details" }).click();
+  await expect(intake.getByRole("button", { name: "Add 3 bottles · 750 ml" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("selected.png"), fullPage: true });
+  await intake.getByRole("button", { name: "Change size or add details" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Compare stock and evidence")).toBeVisible();
   await expect(dialog.locator("input[name=quantity]")).toHaveValue("3");
@@ -962,7 +966,7 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
     "Scuffed front label",
   );
   await dialog.getByRole("button", { name: "Save bottle", exact: true }).click();
-  await add.click();
+  await page.getByRole("button", { name: "Add another", exact: true }).click();
   await expect(count).toHaveValue("1");
   await expect(note).toHaveValue("");
   expect(
@@ -977,7 +981,11 @@ test("keeps a mixed case draft across photo retakes, wine search and both confir
   await expect(review).toBeVisible({ timeout: 15000 });
   await review.click();
   await expect(page.getByText(/Note from intake.*Check back label/u)).toBeVisible();
+  await expect(page.getByText(/Winery — entered Producer, stored Hills/u)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add bottles to selected wine" })).toHaveCount(0);
   await page.getByRole("button", { name: /Review selected wine · Hills Reserve/u }).click();
+  await page.getByRole("button", { name: "Add bottles to selected wine" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("confirmation.png") });
   await expect(page.getByRole("button", { name: "Add bottles to selected wine" })).toBeVisible();
   expect(bottleRows(siteId)).toHaveLength(4);
   expect(
@@ -1095,4 +1103,92 @@ test("corrects a receipt after a lost acknowledgement and reviews exact records"
   await modal.getByText("1 correction", { exact: true }).click();
   await expect(modal).toContainText("12 → 6");
   await page.screenshot({ path: testInfo.outputPath("05-history.png") });
+});
+
+test("confirms a searched wine in place and resumes its one receipt after a lost response", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  const { siteId, siteName, firstLocationId } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  const seed = await request.post("/api/additions/bottles", {
+    headers,
+    data: {
+      siteId,
+      operationId: crypto.randomUUID(),
+      wine: { wineryName: "Hills", designation: "Reserve", appellation: "Barossa" },
+    },
+  });
+  const { wineVintageId, bottleIds } = additionSchema.parse(await seed.json()).data;
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add bottles", exact: true }).click();
+  const intake = page.locator(".capture-form");
+  const note = intake.getByRole("textbox", { name: "Label or bottle note" });
+  await intake.getByRole("combobox", { name: "Bottle location" }).click();
+  await page.getByRole("option", { name: siteName + " / First rack" }).click();
+  await intake.getByRole("button", { name: "3", exact: true }).click();
+  await intake.getByRole("textbox", { name: "Search wines" }).fill("Hills");
+  await intake.getByRole("button", { name: /Hills Reserve/u }).click();
+  const confirm = intake.getByRole("button", { name: "Add 3 bottles · 750 ml" });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await note.fill("First only");
+  await note.press("Enter");
+  const revise = await request.patch("/api/bottles", {
+    headers,
+    data: {
+      id: bottleIds[0],
+      wineEditScope: "shared",
+      expectedWineVintageId: wineVintageId,
+      expectedAffectedBottleCount: 1,
+      wine: { appellation: "Eden Valley" },
+    },
+  });
+  expect(revise.ok(), await revise.text()).toBe(true);
+  const stale = page.waitForResponse("**/api/additions/bottles");
+  await confirm.click();
+  expect((await stale).status()).toBe(422);
+  expect(bottleRows(siteId)).toHaveLength(1);
+  await intake.getByRole("button", { name: "Change wine" }).click();
+  await intake.getByRole("button", { name: /Eden Valley/u }).click();
+  await expect(note).toHaveValue("First only");
+  const sent: string[] = [];
+  await page.route("**/api/additions/bottles", async (route) => {
+    sent.push(operationSchema.parse(route.request().postDataJSON()).operationId);
+    if (sent.length > 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.status(), await response.text()).toBe(201);
+    return route.abort("failed");
+  });
+  await confirm.click();
+  await expect(page.getByRole("button", { name: "Resume bottle draft" })).toBeVisible();
+  const saved = bottleRows(siteId);
+  expect(saved).toHaveLength(4);
+  await page.reload();
+  await page.getByRole("button", { name: "Resume bottle draft" }).click();
+  await page.getByRole("button", { name: "Resume draft", exact: true }).click();
+  await page.getByRole("button", { name: "Save bottle", exact: true }).click();
+  await page.getByRole("button", { name: "Add another", exact: true }).click();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  expect(bottleRows(siteId)).toEqual(saved);
+  expect(
+    nativeRows(
+      "SELECT count(*) AS n FROM bottles b JOIN bottle_locations l ON b.id=l.bottle_id WHERE b.wine_vintage_id=? AND l.storage_location_id=? AND b.notes='First only'",
+      wineVintageId,
+      firstLocationId,
+    ),
+  ).toEqual([{ n: 1 }]);
+  await expect(note).toHaveValue("");
+  await expect(intake.locator("input[name=quantity]")).toHaveValue("1");
+  await expect(intake.getByRole("combobox", { name: "Bottle location" })).toContainText(
+    "First rack",
+  );
+  await intake.getByRole("textbox", { name: "Search wines" }).fill("Hills");
+  await intake.getByRole("button", { name: /Eden Valley/u }).click();
+  await intake.getByRole("button", { name: "Add 1 bottle · 750 ml" }).click();
+  await expect(page.getByRole("button", { name: "Add another" })).toBeVisible();
+  expect(bottleRows(siteId)).toHaveLength(5);
+  await page.screenshot({ path: testInfo.outputPath("continued.png") });
 });

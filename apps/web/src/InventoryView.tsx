@@ -51,6 +51,7 @@ export function InventoryArea({
   stock,
   editableSiteIds,
   locations,
+  continuing,
   onAddBottle,
   onOpenPhotos,
   photoCounts,
@@ -66,6 +67,7 @@ export function InventoryArea({
         queue={queue}
         status={inventoryStatus}
         canAdd={editableSiteIds.size > 0 && !queue && inventoryStatus === "in_stock"}
+        continuing={continuing}
         onAddBottle={onAddBottle}
         onOpenPhotos={onOpenPhotos}
         photoCounts={photoCounts}

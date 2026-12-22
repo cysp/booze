@@ -943,3 +943,42 @@ it("remembers the review's corrected destination for the matching delivery only"
     sessionStorage.removeItem(key);
   }
 });
+
+it.each([true, false])(
+  "offers direct confirmation only for the chosen wine with a single matching vintage (%s)",
+  async (agrees) => {
+    const actions = reviewActions();
+    const user = userEvent.setup();
+    const match = {
+      ...inventoryItemFixture({
+        wineryName: "Rowlee",
+        wineVintageId: "selected",
+        grapeVarieties: run.importCandidate.wine.grapeVarieties,
+      }),
+      matchedFields: agrees
+        ? ["wineryName", "grapeVarieties", "vintage"]
+        : ["wineryName", "grapeVarieties"],
+    };
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ data: [match] }));
+    render(
+      <CaptureReview
+        {...actions}
+        capture={captureFixture({ suggestedWineVintageId: "selected", latestRun: run })}
+      />,
+    );
+    await screen.findByRole("region", { name: "Possible matches" });
+    expect(actions.onImport).not.toHaveBeenCalled();
+    if (agrees)
+      await user.click(screen.getByRole("button", { name: /Add to 2023 Pinnacle Series Shiraz/u }));
+    else {
+      expect(screen.queryByRole("button", { name: /Add to 2023/u })).toBeNull();
+      await user.click(screen.getByRole("button", { name: /Use this wine:/u }));
+      expect(actions.onImport).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Add bottles to selected wine" }));
+    }
+    expect(actions.onImport).toHaveBeenCalledExactlyOnceWith("capture-1", "selected", {
+      expectedWine: expect.objectContaining({ wineVintageId: "selected" }) as unknown,
+      expectedReviewRevision: 0,
+    });
+  },
+);

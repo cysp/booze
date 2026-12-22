@@ -16,9 +16,9 @@ Use a single location picker across inventory and the drink queue. Browse a loca
 - **Add another** continues a purchase. Shared purchase details or an expected quantity can establish the delivery earlier. Never group purchases just because they happened close together. Keep supplier, date and destination visible when reused. Reset quantity and individual facts. Defer placement when locations exist and the destination is unknown. Keep deliberate unspecified storage available.
 - A single addition needs no delivery setup. Confirmed deliveries should be resumable across devices. Leaving must preserve progress. Compare expected and received counts separately from identification and placement. Acknowledge discrepancies explicitly. Offer safe Undo or reviewed quantity correction with the original receipt intact. A counting error is neither consumption nor loss.
 
-## P1 · Reduce the decisions between seeing and receiving a bottle
+## Acquisition design and validation
 
-Use one draft and one primary action per state. The context that opens the draft should supply any decision already made. Make a known repeat the shortest path. Preserve an explicit stock confirmation for every path.
+Keep the [current acquisition rules](product.md) as the baseline. Use one draft and one primary action per state. The context that opens the draft should supply any decision already made. Make a known repeat the shortest path. Preserve an explicit stock confirmation for every path.
 
 | Starting point                  | Primary interaction                                                                                                        | Keep secondary                          |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -29,7 +29,7 @@ Use one draft and one primary action per state. The context that opens the draft
 | Confirmed receipt               | Show the saved quantity, Correct quantity and Add another. Clear individual facts.                                         | Delivery details                        |
 | Uncertain acknowledgement       | Retry the identical request before starting another for that stock.                                                        | Review confirmed receipts               |
 
-An intentional photo may start processing once. Taking another angle never creates a second acquisition. Until P2, keep identification and physical confirmation together at the existing commit boundary. Test a 360 px viewport, interruption after every network step, changed access, stale candidates and a mixed case. Time real phone sessions against the thirty-second known-wine goal. Reject a shorter path if it increases wrong matches or duplicates.
+Keep an explicit send while photos can still be removed or replaced. Before processing at capture time, prove that retakes, extra angles and interrupted uploads retain one acquisition and that abandoned images are handled deliberately. Until P2, keep identification and physical confirmation together at the existing commit boundary. Test a 360 px viewport, interruption after every network step, changed access, stale candidates and a mixed case. Time real phone sessions against the thirty-second known-wine goal. Reject a shorter path if it increases wrong matches or duplicates.
 
 ## P2 · Separate physical receipt from identification
 
