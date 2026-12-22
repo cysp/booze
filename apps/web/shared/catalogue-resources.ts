@@ -93,6 +93,7 @@ export const bottleResourceSchema = z
     siteName: text,
     storageLocationId: nullableText,
     storageLocationName: nullableText,
+    storageLocationPath: nullableText.optional(),
     positionHint: nullableText,
     status: text,
     bottleNumber: nullableText,

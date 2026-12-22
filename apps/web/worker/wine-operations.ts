@@ -1,3 +1,6 @@
+import { authorisedWineQuery } from "./api/catalogue-projections.ts";
+import { drinkingWindowSchema, type WindowExpectation } from "../shared/drinking-window.ts";
+import { unchangedDestination } from "./api/catalogue-preconditions.ts";
 import { wineBottleCount } from "./api/physical-stock.ts";
 import { wineVintages } from "@chikachow/booze-db";
 import { and, eq, sql, type SQL } from "drizzle-orm";
@@ -11,17 +14,6 @@ import {
   operationAuditResultSchema,
   type OperationContext,
 } from "./operation-transaction.ts";
-
-const drinkingWindowSchema = z
-  .strictObject({
-    drinkFromYear: z.number().int().min(1800).max(2200).nullable(),
-    drinkToYear: z.number().int().min(1800).max(2200).nullable(),
-  })
-  .refine(
-    ({ drinkFromYear, drinkToYear }) =>
-      drinkFromYear === null || drinkToYear === null || drinkFromYear <= drinkToYear,
-    { message: "drinkFromYear must be less than or equal to drinkToYear" },
-  );
 
 const wineWindowSnapshotSchema = z.object({
   id: z.string(),
@@ -42,6 +34,7 @@ export async function setDrinkingWindow({
 }: {
   readonly context: OperationContext;
   readonly expected?:
+    | WindowExpectation
     | Pick<WineWindowSnapshot, "drinkFromYear" | "drinkToYear" | "bottleCount">
     | undefined;
   readonly wineVintageId: string;
@@ -58,20 +51,24 @@ export async function setDrinkingWindow({
   const { database, userId } = context;
   // This lookup supplies only the immutable site for permission errors. The
   // operation's values and counts are read inside the committing transaction.
-  const rows = await database
-    .select({ siteId: wineVintages.siteId })
-    .from(wineVintages)
-    .where(eq(wineVintages.id, wineVintageId))
-    .limit(1);
-  const row = rows[0];
-  if (row === undefined) throw new HTTPException(404, { message: "Wine vintage not found" });
-  const { siteId } = row;
+  const [row] = await authorisedWineQuery({
+    database,
+    userId,
+    columns: { siteId: wineVintages.siteId },
+    where: eq(wineVintages.id, wineVintageId),
+  }).limit(1);
+  if (!row) throw new HTTPException(404, { message: "Wine vintage not found" });
+  const { siteId } = row.resource;
   await requireSitePermission({ database, permission: "site.content.write", siteId, userId });
 
   const matches =
     expected === undefined
       ? sql`1`
       : sql`drink_from_year is ${expected.drinkFromYear} and drink_to_year is ${expected.drinkToYear} and ${wineBottleCount(siteId, wineVintageId)}=${expected.bottleCount}`;
+  const identity =
+    !expected || !("wineVintageId" in expected)
+      ? sql`1`
+      : unchangedDestination(context, siteId, wineVintageId, expected);
   const audit = createOperationAudit({
     context,
     siteId,
@@ -80,7 +77,7 @@ export async function setDrinkingWindow({
     targetId: wineVintageId,
     input: { wineVintageId, ...input },
     before: wineWindowSnapshot(wineVintageId),
-    condition: sql`exists (select 1 from wine_vintages where id = ${wineVintageId} and site_id = ${siteId} and ${matches})`,
+    condition: sql`exists (select 1 from wine_vintages where id = ${wineVintageId} and site_id = ${siteId} and ${matches}) and ${identity}`,
   });
   const results = await commitOperation(context, siteId, [
     audit.begin,

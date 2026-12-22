@@ -265,19 +265,25 @@ export function compareLocationPath(left: LocationItem, right: LocationItem): nu
 }
 
 export function storageLocationLabel(
-  item: Pick<InventorySummaryItem, "storageLocationId" | "storageLocationName">,
+  item: Pick<InventoryItem, "storageLocationId" | "storageLocationName" | "storageLocationPath">,
   locations: readonly LocationItem[],
 ): string | null {
-  return (
-    locations.find((location) => location.id === item.storageLocationId)?.label ??
-    item.storageLocationName
-  );
+  const known = locations.find((location) => location.id === item.storageLocationId);
+  // A fresh detail may have a new parent even when the rack ID is unchanged.
+  if (typeof item.storageLocationPath === "string" && item.storageLocationPath !== known?.path)
+    return item.storageLocationPath;
+  return known?.label ?? item.storageLocationName;
 }
 
 export function storagePath(
   item: Pick<
-    InventorySummaryItem,
-    "siteId" | "siteName" | "storageLocationId" | "storageLocationName" | "positionHint"
+    InventoryItem,
+    | "storageLocationPath"
+    | "siteId"
+    | "siteName"
+    | "storageLocationId"
+    | "storageLocationName"
+    | "positionHint"
   >,
   locations: readonly LocationItem[],
   sites: readonly SiteItem[] = [],
@@ -351,7 +357,7 @@ export function drinkLabel(status: InventoryItem["drinkStatus"]): string {
     case "past-window":
       return "Past window";
     case "unknown":
-      return "Unknown";
+      return "No window";
     default: {
       const exhaustive: never = status;
       return exhaustive;

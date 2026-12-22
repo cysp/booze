@@ -57,7 +57,7 @@ export function formatWineLabel(wine: WineDescription): string {
   return `${vintage === "Unknown" ? "" : `${vintage} `}${formatWineDisplayName(wine)}`;
 }
 
-function containsWords(text: string, part: string): boolean {
+export function containsWords(text: string, part: string): boolean {
   return ` ${text.toLocaleLowerCase()} `.includes(` ${part.toLocaleLowerCase()} `);
 }
 

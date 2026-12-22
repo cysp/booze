@@ -223,7 +223,12 @@ export function useCatalogueUrlState(): CatalogueUrlController {
     },
     setDrinkStatusFilter: (value: string): void => {
       update(
-        { drinkStatusFilter: parseDrinkStatus(value) },
+        {
+          drinkStatusFilter: parseDrinkStatus(value),
+          ...(stateRef.current.drinkStatusFilter === "queue" && value === "unknown"
+            ? { grouping: "winery" }
+            : {}),
+        },
         stateRef.current.drinkStatusFilter === "queue" ? "push" : "replace",
       );
     },

@@ -2,6 +2,7 @@
 import { Badge, type BadgeVariant } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { useState, type ReactElement } from "react";
+import { containsWords } from "../shared/wine-identity.ts";
 import { WineHeading } from "./WineHeading.tsx";
 import { bottleStatusLabel, StockActions, type StockController } from "./StockActions.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
@@ -22,6 +23,7 @@ import type { RepeatWine } from "./useCatalogueControllers.ts";
 export type WineContext = InventoryContext & {
   readonly editableSiteIds: ReadonlySet<string>;
   readonly onRepeat: (wine: RepeatWine) => void;
+  readonly onWindow: (wine: WineSummary) => void;
   readonly queue: boolean;
   readonly stock?: StockController | undefined;
 };
@@ -110,15 +112,7 @@ function WineCard({
   const { singleBottleId, stock, bottleCount, drinkStatus } = wine;
   const remaining = bottleCount - stock.reduce((sum, row) => sum + row.bottleCount, 0);
   const writable = context.editableSiteIds.has(wine.siteId);
-  const producer = context.queue ? wine.wineryName : "";
-  const brand = wine.brandName === wine.wineryName ? null : wine.brandName;
-  const facts = [
-    producer,
-    brand,
-    wine.grapeVarieties.join(", "),
-    wineOrigin(wine),
-    wine.alcoholPercent === null ? null : `${wine.alcoholPercent}%`,
-  ].filter(Boolean);
+  const facts = wineFacts(wine, context.queue);
   const inspect =
     singleBottleId === null ? (
       <button
@@ -154,42 +148,24 @@ function WineCard({
           <Badge label={bottleStatusLabel(wine.status)} variant="neutral" />
         ) : (
           <>
-            <Badge
-              label={drinkStatus === "unknown" ? "No window" : drinkLabel(drinkStatus)}
-              variant={badgeVariant(drinkStatus)}
-            />
+            <Badge label={drinkLabel(drinkStatus)} variant={badgeVariant(drinkStatus)} />
             {drinkStatus === "unknown" ? null : <span>{drinkWindow(wine)}</span>}
+            {writable ? (
+              <button
+                className="edit-window"
+                type="button"
+                onClick={() => {
+                  context.onWindow(wine);
+                }}
+              >
+                {drinkStatus === "unknown" ? "Set window" : "Edit window"}
+              </button>
+            ) : null}
           </>
         )}
       </div>
-      <ul className="wine-stock">
-        {stock.map((row) => (
-          <li key={JSON.stringify([row.storageLocationId, row.volumeMl])}>
-            <span className="stock-path">
-              <CellarIcon name="pin" />
-              <span>{storagePath({ ...wine, ...row }, context.locations, context.sites)}</span>
-            </span>
-            <strong>
-              {bottleCount > 1 ? `${row.bottleCount} × ` : ""}
-              {row.volumeMl}ml
-            </strong>
-            {(row.reservedCount ?? 0) > 0 || (row.putAwayCount ?? 0) > 0 ? (
-              <span className="stock-status">
-                {[
-                  (row.reservedCount ?? 0) > 0 ? `${row.reservedCount} reserved` : null,
-                  (row.putAwayCount ?? 0) > 0 ? `${row.putAwayCount} to put away` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            ) : null}
-          </li>
-        ))}
-        {remaining > 0 ? (
-          <li>{countLabel(remaining, "additional bottle")} · See bottle choices</li>
-        ) : null}
-      </ul>
-      {facts.length === 0 ? null : <p className="bottle-row-meta">{facts.join(" · ")}</p>}
+      <StockLocations wine={wine} context={context} remaining={remaining} />
+      {facts.length === 0 ? null : <p className="bottle-row-meta">{facts}</p>}
       <div className="card-actions">
         {writable && wine.status === "in_stock" && context.stock ? (
           <WineActions
@@ -351,4 +327,75 @@ function WineActions({
       }
     />
   );
+}
+
+function StockLocations({
+  wine,
+  context,
+  remaining,
+}: {
+  readonly wine: WineSummary;
+  readonly context: WineContext;
+  readonly remaining: number;
+}): ReactElement {
+  const { stock, bottleCount } = wine;
+  return (
+    <ul className="wine-stock">
+      {stock.map((row) => (
+        <li key={JSON.stringify([row.storageLocationId, row.volumeMl])}>
+          <span className="stock-path">
+            <CellarIcon name="pin" />
+            <span>
+              {storagePath(
+                {
+                  ...wine,
+                  ...row,
+                  positionHint: row.singleBottle?.positionHint ?? wine.positionHint,
+                },
+                context.locations,
+                context.sites,
+              )}
+              {(row.singleBottle?.bottleNumber ?? "") ? (
+                <strong className="bottle-mark">Bottle {row.singleBottle?.bottleNumber}</strong>
+              ) : null}
+            </span>
+          </span>
+          <strong>
+            {bottleCount > 1 ? `${row.bottleCount} × ` : ""}
+            {row.volumeMl}ml
+          </strong>
+          <StockStatus row={row} />
+        </li>
+      ))}
+      {remaining > 0 ? (
+        <li>{countLabel(remaining, "additional bottle")} · See bottle choices</li>
+      ) : null}
+    </ul>
+  );
+}
+
+function wineFacts(wine: WineSummary, queue: boolean): string {
+  const title = bottleTitle(wine);
+  const producer = queue ? wine.wineryName : "";
+  const brand = wine.brandName === wine.wineryName ? null : wine.brandName;
+  const facts = [
+    producer,
+    brand,
+    wine.grapeVarieties.join(", "),
+    wineOrigin(wine),
+    wine.alcoholPercent === null ? null : `${wine.alcoholPercent}%`,
+  ].filter((part) => typeof part === "string" && part !== "" && !containsWords(title, part));
+  return facts.join(" · ");
+}
+
+function StockStatus({ row }: { readonly row: WineSummary["stock"][number] }): ReactElement | null {
+  const { ordinaryCount, reservedCount = 0, putAwayCount = 0, bottleCount } = row;
+  const protectedCount =
+    ordinaryCount === undefined ? 0 : bottleCount - ordinaryCount - reservedCount;
+  const status = [
+    reservedCount > 0 ? reservedCount + " reserved" : null,
+    bottleCount > 1 && protectedCount > 0 ? protectedCount + " individually marked" : null,
+    putAwayCount > 0 ? putAwayCount + " to put away" : null,
+  ].filter(Boolean);
+  return status.length > 0 ? <span className="stock-status">{status.join(" · ")}</span> : null;
 }

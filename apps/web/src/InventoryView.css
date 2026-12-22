@@ -422,3 +422,72 @@
     }
   }
 }
+
+@layer product {
+  .wine-stock li .bottle-mark {
+    display: block;
+    white-space: normal;
+    color: var(--color-accent);
+    overflow-wrap: anywhere;
+  }
+  .edit-window {
+    background: transparent;
+    border: 0;
+    padding: 0 var(--spacing-1);
+    min-height: 44px;
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-accent);
+    margin-inline-start: auto;
+    cursor: pointer;
+  }
+  .edit-window:hover {
+    text-decoration: underline;
+  }
+  .window-review summary {
+    display: list-item;
+    line-height: 44px;
+    cursor: pointer;
+  }
+  .window-review {
+    overflow-wrap: anywhere;
+  }
+  .window-review p,
+  .drink-sources p {
+    margin: 0;
+  }
+  .window-years {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-3);
+  }
+  .drink-source span {
+    display: block;
+    font-size: var(--text-supporting-size);
+    font-weight: var(--font-weight-medium);
+  }
+  .drink-sources[open] {
+    display: grid;
+    gap: var(--spacing-2);
+    flex-basis: 100%;
+  }
+  .drink-sources summary {
+    text-align: center;
+    list-style: none;
+  }
+  .drink-sources summary::-webkit-details-marker {
+    display: none;
+  }
+  .drink-sources button {
+    margin-block-start: var(--spacing-2);
+  }
+  .drink-sources .browse-action {
+    width: 100%;
+    text-align: start;
+  }
+  .drink-source:disabled,
+  .drink-sources button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}

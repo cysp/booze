@@ -71,6 +71,10 @@ export const stockGroupSchema = bottleSummarySchema
   .extend({
     bottleCount: z.number().int().positive(),
     stockKey: z.string().optional(),
+    // An individual marking belongs only to a single matching bottle.
+    singleBottle: z
+      .object({ bottleNumber: z.string().nullable(), positionHint: z.string().nullable() })
+      .nullish(),
     ordinaryCount: z.number().int().nonnegative().optional(),
     reservedCount: z.number().int().nonnegative().optional(),
     putAwayCount: z.number().int().nonnegative().optional(),

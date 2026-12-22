@@ -1189,3 +1189,15 @@
     min-height: 44px;
   }
 }
+
+@layer product {
+  .window-preview,
+  .bottle-overview {
+    background: var(--cellar-tint);
+    border-radius: var(--radius-element);
+    padding: var(--spacing-3);
+  }
+  .bottle-overview p {
+    margin: var(--spacing-1) 0 0;
+  }
+}

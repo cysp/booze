@@ -18,6 +18,7 @@ export const expectedBottleFactsSchema = bottleResourceSchema
     awards: true,
     siteName: true,
     storageLocationName: true,
+    storageLocationPath: true,
     supplier: true,
     acquiredAt: true,
     reservedFor: true,

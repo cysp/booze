@@ -165,7 +165,7 @@ export function BottleDetails({
         aria-label="Bottle details"
         role="group"
       >
-        {physicalStockStatus(item) === "" ? null : <strong>{physicalStockStatus(item)}</strong>}
+        <BottleOverview item={item} locations={locations} sites={sites} />
         {editable ? (
           <>
             <div className="dialog-actions bottle-quick-actions" aria-label="Bottle actions">
@@ -578,5 +578,26 @@ function WineFacts({ item }: Pick<BottleDetailsProps, "item">): ReactElement {
         ]}
       />
     </>
+  );
+}
+
+function BottleOverview({
+  item,
+  locations,
+  sites,
+}: Pick<BottleDetailsProps, "item" | "locations" | "sites">): ReactElement {
+  return (
+    <div className="bottle-overview">
+      <strong>{storagePath(item, locations, sites)}</strong>
+      <p>
+        {[
+          (item.bottleNumber ?? "") ? "Bottle " + item.bottleNumber : null,
+          item.volumeMl + " ml",
+          item.status === "in_stock" ? physicalStockStatus(item) : bottleStatusLabel(item.status),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+    </div>
   );
 }
