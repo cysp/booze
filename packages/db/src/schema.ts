@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   foreignKey,
   index,
   integer,
@@ -615,4 +616,190 @@ export const additionReceipts = sqliteTable(
     createdAt: text("created_at").notNull().default(currentTimestamp),
   },
   (table) => [primaryKey({ columns: [table.userId, table.kind, table.operationId] })],
+);
+
+// Additive replacement storage. A site is the existing personal cellar scope.
+// Only trusted imports supply existing IDs. Ordinary inserts use a server UUID.
+const cellarIdentity = {
+  siteId: text("site_id")
+    .notNull()
+    .references(() => sites.id),
+  id: text("id")
+    .notNull()
+    .$defaultFn(() => crypto.randomUUID()),
+};
+
+export const cellarLocations = sqliteTable(
+  "cellar_locations",
+  {
+    ...cellarIdentity,
+    name: text("name").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.id] })],
+);
+
+export const cellarBeverages = sqliteTable(
+  "cellar_beverages",
+  {
+    ...cellarIdentity,
+    name: text("name").notNull(),
+    detailsJson: text("details_json"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.id] }),
+    check("beverage_details", sql`details_json is null or json_type(details_json) = 'object'`),
+  ],
+);
+
+export const cellarBottles = sqliteTable(
+  "cellar_bottles",
+  {
+    ...cellarIdentity,
+    beverageId: text("beverage_id"),
+    locationId: text("location_id"),
+    position: text("position"),
+    bottleNumber: text("bottle_number"),
+    volumeMl: real("volume_ml"),
+    reservedFor: text("reserved_for"),
+    status: text("status").notNull().default("inStock"),
+    detailsJson: text("details_json"),
+    purchaseJson: text("purchase_json"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.id] }),
+    foreignKey({
+      columns: [t.siteId, t.beverageId],
+      foreignColumns: [cellarBeverages.siteId, cellarBeverages.id],
+    }),
+    foreignKey({
+      columns: [t.siteId, t.locationId],
+      foreignColumns: [cellarLocations.siteId, cellarLocations.id],
+    }),
+    check(
+      "bottle_volume",
+      sql`volume_ml is null or (typeof(volume_ml) = 'real' and volume_ml > 0)`,
+    ),
+    check("bottle_status", sql`status in ('inStock','consumed','removed','void')`),
+    check(
+      "bottle_placement",
+      sql`status = 'inStock' or (location_id is null and position is null and reserved_for is null)`,
+    ),
+  ],
+);
+
+// Sources can outlive a file or a withdrawal. R2 objects and upload jobs
+// have their own lifetimes and are never copied into operation effects.
+export const cellarEvidence = sqliteTable(
+  "cellar_evidence",
+  {
+    ...cellarIdentity,
+    source: text("source").notNull(),
+    recordedAt: text("recorded_at").notNull().default(currentTimestamp),
+    withdrawnAt: text("withdrawn_at"),
+    // One row per original or reading. An ordered upload is published as a unit.
+    captureId: text("capture_id"),
+    requestFingerprint: text("request_fingerprint"),
+    ordinal: integer("ordinal"),
+    sequence: integer("sequence"),
+    detailsJson: text("details_json"),
+    uploadId: text("upload_id"),
+    readyAt: text("ready_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.id] }),
+    uniqueIndex("cellar_evidence_retry").on(t.siteId, t.requestFingerprint, t.ordinal),
+    index("cellar_capture_evidence").on(t.siteId, t.captureId, t.sequence),
+  ],
+);
+
+export const cellarAnnotations = sqliteTable(
+  "cellar_annotations",
+  {
+    ...cellarIdentity,
+    kind: text("kind").notNull(),
+    author: text("author").notNull(),
+    bodyJson: text("body_json").notNull(),
+    evidenceId: text("evidence_id"),
+    recordedAt: text("recorded_at").notNull().default(currentTimestamp),
+    withdrawnAt: text("withdrawn_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.id] }),
+    foreignKey({
+      columns: [t.siteId, t.evidenceId],
+      foreignColumns: [cellarEvidence.siteId, cellarEvidence.id],
+    }),
+    check("annotation_kind", sql`kind in ('assessment','observation','note')`),
+    check("annotation_body", sql`json_type(body_json) = 'object'`),
+  ],
+);
+
+// A shared note can cover several subjects. A cellar-wide note has none.
+export const cellarAnnotationTargets = sqliteTable(
+  "cellar_annotation_targets",
+  {
+    siteId: text("site_id").notNull(),
+    annotationId: text("annotation_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    bottleId: text("bottle_id"),
+    beverageId: text("beverage_id"),
+    locationId: text("location_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.annotationId, t.ordinal] }),
+    foreignKey({
+      columns: [t.siteId, t.annotationId],
+      foreignColumns: [cellarAnnotations.siteId, cellarAnnotations.id],
+    }),
+    foreignKey({
+      columns: [t.siteId, t.bottleId],
+      foreignColumns: [cellarBottles.siteId, cellarBottles.id],
+    }),
+    foreignKey({
+      columns: [t.siteId, t.beverageId],
+      foreignColumns: [cellarBeverages.siteId, cellarBeverages.id],
+    }),
+    foreignKey({
+      columns: [t.siteId, t.locationId],
+      foreignColumns: [cellarLocations.siteId, cellarLocations.id],
+    }),
+    check(
+      "annotation_target",
+      sql`(bottle_id is not null) + (beverage_id is not null) + (location_id is not null) = 1`,
+    ),
+    index("annotation_bottle").on(t.siteId, t.bottleId),
+  ],
+);
+
+// The greatest committed revision (initially zero) is the cellar revision.
+// A no-op settles its key at baseRevision without claiming a revision or appearing in history.
+export const cellarOperations = sqliteTable(
+  "cellar_operations",
+  {
+    ...cellarIdentity,
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    client: text("client").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    inputFingerprint: text("input_fingerprint").notNull(),
+    baseRevision: integer("base_revision").notNull(),
+    revision: integer("revision"),
+    effectsJson: text("effects_json"),
+    recordedAt: text("recorded_at").notNull().default(currentTimestamp),
+    captureId: text("capture_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.id] }),
+    uniqueIndex("cellar_capture_claim").on(t.siteId, t.captureId),
+    uniqueIndex("cellar_write_retry").on(t.siteId, t.userId, t.requestFingerprint),
+    uniqueIndex("cellar_revision").on(t.siteId, t.revision),
+    check(
+      "operation_revision",
+      sql`typeof(base_revision) = 'integer' and base_revision >= 0 and (
+    (revision is null and effects_json is null) or
+    (revision is not null and revision = base_revision + 1 and effects_json is not null
+      and json_type(effects_json) = 'array' and json_array_length(effects_json) > 0))`,
+    ),
+  ],
 );
