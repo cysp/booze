@@ -1,0 +1,268 @@
+@import "@fontsource-variable/figtree";
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fbf8f4, #1a1618);
+  --ink: light-dark(#302326, #faefea);
+  --rule: light-dark(#ded4ce, #514247);
+  --accent: light-dark(#812343, #ffa5bd);
+  --surface: light-dark(#fff, #261f22);
+  --quiet: light-dark(#65575b, #d3bfc6);
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    16px/1.45 "Figtree Variable",
+    sans-serif;
+}
+body {
+  margin: 0;
+}
+.personal {
+  margin: auto;
+  max-width: 960px;
+  padding: clamp(14px, 4vw, 40px);
+  overflow-wrap: anywhere;
+}
+.personal * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.personal header,
+.heading,
+nav,
+.actions,
+.pair,
+.images,
+.subject {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.personal header,
+.heading {
+  justify-content: space-between;
+}
+.personal header strong {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--accent);
+  font:
+    700 26px Georgia,
+    serif;
+}
+.personal header span,
+.personal small,
+.personal summary span {
+  color: var(--quiet);
+  font-size: 0.9rem;
+}
+.personal h1,
+.personal h2 {
+  font:
+    normal clamp(1.9rem, 4vw, 2.55rem)/1.2 Georgia,
+    serif;
+  margin: 0;
+  letter-spacing: -0.03em;
+}
+.personal h2 {
+  font-size: 1.55rem;
+}
+.heading {
+  margin: 26px 0 18px;
+}
+.personal nav {
+  margin-top: 18px;
+  border-bottom: 1px solid var(--rule);
+  gap: clamp(4px, 2vw, 20px);
+}
+.personal button,
+.pick,
+.shutter,
+.personal :is(input, textarea, select) {
+  min-height: 44px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--surface);
+  color: inherit;
+  padding: 9px 13px;
+  font: inherit;
+}
+.personal :is(input, textarea, select) {
+  width: 100%;
+  font-weight: 400;
+  margin-top: 5px;
+}
+.personal :is(button, summary),
+.pick,
+.shutter {
+  cursor: pointer;
+  font-weight: 600;
+}
+.personal nav button {
+  background: none;
+  padding: 8px 1px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  font-size: clamp(0.83rem, 3vw, 1rem);
+}
+.personal button[aria-current] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.personal :is(button, .pick, .shutter):hover {
+  border-color: var(--accent);
+}
+.personal :is(button, input, select, textarea, summary, a):focus-visible,
+.personal .pick:focus-within,
+.personal .shutter:focus-within {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.personal .primary,
+.shutter {
+  background: var(--accent);
+  color: var(--paper);
+  border-color: var(--accent);
+}
+.personal :disabled:not(fieldset) {
+  opacity: 0.65;
+  cursor: default;
+}
+.personal fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.personal .group,
+.panel,
+.detail,
+.review,
+.reading,
+.personal .body {
+  display: grid;
+  gap: 16px;
+}
+.personal .group,
+.personal .review {
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+}
+.personal legend {
+  font-weight: 700;
+  padding-right: 10px;
+}
+.personal label {
+  display: block;
+  font-weight: 600;
+}
+.personal .choice {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+}
+.personal .choice input {
+  width: 20px;
+  min-height: 20px;
+  accent-color: var(--accent);
+}
+.personal .panel {
+  background: var(--surface);
+  padding: clamp(16px, 3vw, 28px);
+  border-radius: 16px;
+  border: 1px solid var(--rule);
+  align-content: start;
+}
+.personal .layout {
+  display: grid;
+  gap: 20px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+}
+.personal .actions {
+  align-items: end;
+}
+.personal .pair > *,
+.personal .actions > label {
+  flex: 1;
+}
+.personal .actions > .pick,
+.personal .actions > .shutter {
+  position: relative;
+  text-align: center;
+  overflow: hidden;
+  flex-basis: 118px;
+}
+.personal input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  margin: 0;
+}
+.personal .reading,
+.personal .subject,
+.personal .images {
+  margin-block: 12px;
+}
+.personal .subject {
+  justify-content: space-between;
+  padding: 12px;
+  background: var(--paper);
+  border-radius: 8px;
+}
+.personal img {
+  width: 100px;
+  height: 122px;
+  object-fit: contain;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.personal p {
+  margin: 0;
+}
+.personal details {
+  border-top: 1px solid var(--rule);
+  padding-block: 8px;
+}
+.personal summary {
+  padding-block: 10px;
+}
+.personal summary span {
+  display: block;
+}
+.personal .status:not(:empty),
+.personal [role="alert"] {
+  margin-bottom: 14px;
+  color: var(--accent);
+  font-weight: 600;
+}
+@media (max-width: 670px) {
+  .personal .layout {
+    grid-template-columns: 1fr;
+  }
+  .personal nav {
+    justify-content: space-between;
+  }
+  .personal .heading {
+    gap: 6px;
+  }
+  .personal .heading h1 {
+    font-size: 1.75rem;
+  }
+}
+
+@media (min-width: 671px) {
+  .personal .layout > aside {
+    position: sticky;
+    top: 20px;
+    max-height: calc(100vh - 40px);
+    overflow: auto;
+  }
+}
+.personal .actions:has(.shutter) {
+  align-items: stretch;
+}

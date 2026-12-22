@@ -94,6 +94,9 @@ export function multipartBucket(
       return handle(key, uploadId);
     },
     resumeMultipartUpload: handle,
+    async list() {
+      return { objects: [...objects.keys()].map((key) => object(key)), truncated: false };
+    },
     async head(key: string) {
       return object(key);
     },

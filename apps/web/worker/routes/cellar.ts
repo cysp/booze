@@ -1,0 +1,105 @@
+import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-media-api.ts";
+import { browserRequest } from "../../shared/cellar-change.ts";
+
+import { ChangeError, previewChange, writeChange } from "../cellar-writer.ts";
+import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
+import { createD1Client } from "@chikachow/booze-db";
+import { requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
+import { problemResponseForError } from "../api/http.ts";
+import { browserWorkspace, browserHistory, cellarReader, ProgramLimit } from "../cellar-reader.ts";
+import { cellarServer, type RunProgram } from "../mcp/cellar-read.ts";
+import { createMcpRoutes } from "../mcp/http.ts";
+
+type Env = MediaBindings & {
+  DB: D1Database;
+  CLERK_SECRET_KEY?: string;
+  CLERK_OAUTH_ISSUER?: string;
+  CELLAR_OWNER_SUBJECT?: string;
+  CELLAR_SITE_ID?: string;
+};
+
+async function open(env: Env, subject: string) {
+  const db = createD1Client(env.DB.withSession("first-primary"));
+  return { db, scope: await requirePersonalCellar(db, subject, env) };
+}
+
+export function cellarRoutes(run: RunProgram): ReturnType<typeof createMcpRoutes<Env>> {
+  const routes = createMcpRoutes<Env>(async (env, subject) => {
+    const writer = { ...(await open(env, subject)), run };
+    const server = cellarServer(writer);
+    if (env.IMAGE_BUCKET)
+      registerPhotoView(server, {
+        ...writer,
+        bucket: env.IMAGE_BUCKET,
+        images: env.IMAGES,
+      });
+    return server;
+  });
+  routes
+    .on(["GET", "POST"], ["/api/cellar", "/api/cellar/media"], async (context) => {
+      const request = context.req.raw;
+      const subject = await verifiedClerkUserId({
+        request,
+        headers: request.headers,
+        secretKey: context.env.CLERK_SECRET_KEY,
+      });
+      const { db, scope } = await open(context.env, subject);
+      context.header("cache-control", "private, no-store");
+      if (context.req.path === "/api/cellar/media") {
+        if (!context.env.IMAGE_BUCKET) throw new ChangeError("unavailable");
+        return mediaRequest(
+          {
+            db,
+            scope,
+            bucket: context.env.IMAGE_BUCKET,
+            workflow: context.env.CELLAR_READING_WORKFLOW,
+            images: context.env.IMAGES,
+          },
+          request,
+        );
+      }
+      if (request.method === "POST") {
+        requireMutationJson(request);
+        const input = browserRequest.safeParse(await readRequestJson(request));
+        if (!input.success) throw new ChangeError("invalid");
+        const writer = { db, scope, run };
+        if ("preview" in input.data)
+          return context.json(await previewChange(writer, input.data.preview));
+        return context.json(await writeChange(writer, input.data));
+      }
+      const read = cellarReader(db, scope, undefined, "browser");
+      if (context.req.query("workspace") === "1") {
+        return context.json(await browserWorkspace(read, scope));
+      }
+      const bottleId = context.req.query("bottleId");
+      if (bottleId !== undefined) return context.json(await browserHistory(read, bottleId));
+      return context.json(await cellarReader(db, scope)(["bottles", "locations", "beverages"]));
+    })
+    .all("/api/*", () =>
+      Response.json(
+        {
+          error: "retired",
+          message: "Reload the cellar before retrying. Check previous changes first.",
+        },
+        { status: 410, headers: { "cache-control": "no-store" } },
+      ),
+    )
+    .onError((cause) => {
+      if (cause instanceof ChangeError) {
+        const status =
+          cause.message === "limit"
+            ? 413
+            : ["stale", "retryConflict", "reviewChanged", "captureClaimed"].includes(cause.message)
+              ? 409
+              : 400;
+        return Response.json(
+          { error: cause.message, index: cause.index, winner: cause.winner },
+          { status },
+        );
+      }
+      if (cause instanceof ProgramLimit)
+        return Response.json({ error: "limit", limit: cause.message }, { status: 413 });
+      return problemResponseForError(cause);
+    });
+  return routes;
+}

@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "booze",
   "main": "./worker/index.ts",
-  "compatibility_date": "2026-05-30",
+  "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
@@ -15,9 +15,10 @@
     },
   },
   "triggers": {
-    "crons": ["*/5 * * * *"],
+    "crons": [],
   },
   "assets": {
+    "run_worker_first": ["/api/*", "/healthz", "/mcp", "/.well-known/*"],
     "not_found_handling": "single-page-application",
   },
   "vars": {
@@ -39,11 +40,18 @@
   "images": {
     "binding": "IMAGES",
   },
+  "secrets": {
+    "required": ["CLERK_SECRET_KEY", "CELLAR_OWNER_SUBJECT", "CELLAR_SITE_ID", "CF_AIG_TOKEN"],
+  },
+  "worker_loaders": [{ "binding": "CELLAR_LOADER" }],
+  "ratelimits": [
+    { "name": "PROGRAMS", "namespace_id": "20261223", "simple": { "limit": 20, "period": 60 } },
+  ],
   "workflows": [
     {
-      "name": "booze-bottle-captures",
-      "binding": "BOTTLE_CAPTURE_WORKFLOW",
-      "class_name": "BottleCaptureWorkflow",
+      "name": "booze-cellar-readings",
+      "binding": "CELLAR_READING_WORKFLOW",
+      "class_name": "CellarReadingWorkflow",
     },
   ],
   "d1_databases": [

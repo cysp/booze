@@ -98,3 +98,32 @@ export async function readEntityPatch(
   const { id, ...patch } = z.looseObject({ id: entityIdSchema }).parse(body);
   return { id, patch };
 }
+
+export async function readCaptureFormData(request: Request): Promise<FormData> {
+  // Four 8 MiB originals plus bounded room for multipart headers and form fields.
+  const maxRequestBytes = 33 * 1024 * 1024;
+  if (Number(request.headers.get("content-length")) > maxRequestBytes) {
+    throw new HTTPException(413, { message: "Capture upload exceeds 33MB" });
+  }
+  let size = 0;
+  const body = request.body?.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > maxRequestBytes) {
+          throw new HTTPException(413, { message: "Capture upload exceeds 33MB" });
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  try {
+    return await new Response(body, { headers: request.headers }).formData();
+  } catch (error) {
+    if (size > maxRequestBytes) {
+      throw new HTTPException(413, { message: "Capture upload exceeds 33MB" });
+    }
+    if (error instanceof HTTPException) throw error;
+    throw new HTTPException(400, { message: "Invalid capture upload form" });
+  }
+}

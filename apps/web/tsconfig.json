@@ -6,8 +6,10 @@
     "types": ["@cloudflare/workers-types", "node", "react", "react-dom"]
   },
   "include": [
-    "scripts/rehearse-recovery.ts",
+    "scripts",
     "src",
+    "shared",
+    "test",
     "vite.config.ts",
     "vitest.config.ts",
     "worker",
