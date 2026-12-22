@@ -4,16 +4,15 @@ This is the target experience for subsequent releases. [Product requirements](pr
 
 ## Find and use bottles
 
-Inventory opens on wine and quantity. Show vintages together with their own counts, storage and drinking windows. Keep every vintage directly actionable and order the drink queue by vintage urgency. Offer individual bottles where markings, history or an exception matter. Keep the [physical selection rules](stock.md#choose-the-bottles) within one vintage or explicitly equivalent unidentified group. Never silently choose between vintages.
+Inventory opens on wine and quantity. Show vintages together with their own counts, storage and drinking windows. Keep every vintage directly actionable and order the drink queue by vintage urgency. Offer individual bottles where markings, history or an exception matter. Keep the [physical selection rules](stock.md#choose-the-bottles) within one vintage. Never silently choose between vintages.
 
 Use a single location picker across inventory and the drink queue. Browse a location with its descendants and show the actual source of every quantity. Check or move direct rack contents separately from moving a container with everything inside it. Location management stays in Cellar tools.
 
 ## Receive a mixed case
 
 - Open **Add bottles** directly. One draft accepts search, free text and photographs in any order. Preserve quantity, destination and evidence across input changes. Keep **Add more** for a known wine, with an editable confirmation and no copied individual markings. Offer shortcuts for 1, 3, 6 and 12.
-- Confirm physical stock even if identification is pending. Receiving six alike asserts equivalence. Receiving six assorted makes no such claim. Record each bottle once with a stable identity independent of wine assignment. An expected delivery total records intent and creates no stock.
-- Allow unknown stock in totals, storage, rack checks, reservations, consumption and removal. Keep it out of catalogue wine counts and drinking recommendations. Identification can cover the original equivalent group across moves and consumption, with explicit scope and subset correction. Keep receipts, photos and history with the physical bottles. Never combine independent unidentified groups by label similarity.
-- **Add another** continues a purchase. Shared purchase details or an expected quantity can establish the delivery earlier. Never group purchases just because they happened close together. Keep supplier, date and destination visible when reused. Reset quantity and individual facts. Defer placement when locations exist and the destination is unknown. Keep deliberate unspecified storage available.
+- Identify the wine while adding it. If the identity remains unclear, offer a secondary action to save it as unidentified in manual entry or label review. Keep this choice off the initial screen. One save still represents one wine.
+- **Add another** continues a purchase. An expected delivery total records intent and creates no stock. Shared purchase details or an expected quantity can establish the delivery earlier. Never group purchases just because they happened close together. Keep supplier, date and destination visible when reused. Reset quantity and individual facts. Defer placement when locations exist and the destination is unknown. Keep deliberate unspecified storage available.
 - A single addition needs no delivery setup. Confirmed deliveries should be resumable across devices. Leaving must preserve progress. Compare expected and received counts separately from identification and placement. Acknowledge discrepancies explicitly. Offer safe Undo or reviewed quantity correction with the original receipt intact. A counting error is neither consumption nor loss.
 
 ## Acquisition design and validation
@@ -29,9 +28,11 @@ Keep the [current acquisition rules](product.md) as the baseline. Use one draft 
 | Confirmed receipt               | Show the saved quantity, Correct quantity and Add another. Clear individual facts.                                         | Delivery details                        |
 | Uncertain acknowledgement       | Retry the identical request before starting another for that stock.                                                        | Review confirmed receipts               |
 
-Keep an explicit send while photos can still be removed or replaced. Before processing at capture time, prove that retakes, extra angles and interrupted uploads retain one acquisition and that abandoned images are handled deliberately. Until P2, keep identification and physical confirmation together at the existing commit boundary. Test a 360 px viewport, interruption after every network step, changed access, stale candidates and a mixed case. Time real phone sessions against the thirty-second known-wine goal. Reject a shorter path if it increases wrong matches or duplicates.
+Keep an explicit send while photos can still be removed or replaced. Before processing at capture time, prove that retakes, extra angles and interrupted uploads retain one acquisition and that abandoned images are handled deliberately. Keep identification and stock confirmation together in one save. Test a 360 px viewport, interruption after every network step, changed access, stale candidates and a mixed case. Time real phone sessions against the thirty-second known-wine goal. Reject a shorter path if it increases wrong matches or duplicates.
 
-## P2 · Separate physical receipt from identification
+## Receive before identifying (deferred)
+
+If [independent bulk receipt](backlog.md#what-waits-and-what-would-move-it-forward) becomes a priority, let someone record assorted bottles by quantity and location alone. Explain that an unmarked record tracks a count and cannot prove which bottle moved. Keep individual markings and photos with the exact bottle. Allow unidentified stock in rack checks, reservations, consumption and removal. Exclude it from wine counts and drinking recommendations.
 
 Maintain one site-scoped receipt with ordered physical members, independent of identification and delivery. A receipt answers which records were created together. An equivalence group answers which may substitute for one another. Preserve the [correction rules](stock.md#correct-a-receipt) across identification. A later assignment cannot change what was received.
 
@@ -40,7 +41,7 @@ Maintain one site-scoped receipt with ordered physical members, independent of i
 - Preview identification across the explicitly equivalent set, including moved, consumed, removed and reserved members. Show counts by status and offer a subset. Exclude voids. A correction that reinstates a member must recheck identification scope before assigning any intervening decision. Recheck membership, revisions, permissions and evidence at commit.
 - Keep unknown stock visible by location and in physical totals. Do not fabricate a vintage or drinking window. A quantity action still respects group boundaries and protected markings. Recognising the same wine permits ordinary selection across receipts while preserving separate provenance.
 
-Before migrating, rehearse optional wine assignment, authorised reads without an inner wine join, original IDs, historical actions and old-client retries against a synthetic copy. Keep legacy unidentified wine records until explicitly resolved. Require a browser and MCP contract for unknown stock before exposing the first unassigned record.
+Test six alike and six assorted. Identify after a move and consumption, correct a subset, race another editor and replay across browser and MCP. Before migrating, rehearse optional wine assignment, authorised reads without an inner wine join, original IDs, historical actions and old-client retries against a synthetic copy. Keep legacy unidentified wine records until explicitly resolved. Require a browser and MCP contract for unknown stock before exposing the first unassigned record.
 
 ## Photograph and review
 
