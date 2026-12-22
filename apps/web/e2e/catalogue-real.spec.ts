@@ -1319,3 +1319,152 @@ test("compares consecutive wines through saved stock", async ({
     },
   ]);
 });
+
+test("checks a disputed vintage against retained evidence", async ({
+  page,
+  request,
+  localCatalogue,
+}, testInfo) => {
+  test.setTimeout(60000);
+  const { siteId, siteName } = localCatalogue;
+  const headers = { "x-dev-user": "local-browser" };
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const shot = async (name: string) =>
+    page.screenshot({ path: testInfo.outputPath(name + ".png") });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  await button("Add bottles").click();
+  await page.getByRole("combobox", { name: "Bottle location" }).click();
+  await page.getByRole("option", { name: siteName + " / First rack" }).click();
+  await page.locator("input[name='quantity']").fill("2");
+  await page
+    .locator("#capture-bottle-photos")
+    .setInputFiles({ buffer: labelPhoto, mimeType: "image/png", name: "label.png" });
+  await button("Send photos for review").click();
+  await button("Review latest photos").click();
+  await page.getByRole("textbox", { name: /Wine name \/ designation/u }).fill("Estate Reserve");
+  await button("Save corrections").click();
+  const [imported] = await Promise.all([
+    page.waitForResponse("**/api/bottle-captures/import"),
+    button("Add bottles as new wine").click(),
+  ]);
+  const { wineVintageId, bottleIds } = additionSchema.parse(await imported.json()).data;
+  const [id, second] = bottleIds;
+  const patch = async (data: Record<string, unknown>) =>
+    request.patch("/api/bottles", { headers, data });
+  expect((await patch({ id: second, status: "consumed" })).status()).toBe(200);
+  expect(
+    (
+      await patch({
+        id,
+        wineEditScope: "shared",
+        expectedWineVintageId: wineVintageId,
+        expectedAffectedBottleCount: 2,
+        wine: { vintageYear: 2019 },
+      })
+    ).status(),
+  ).toBe(200);
+  await page.goto("/");
+  await button("View details").click();
+  const dialog = page.getByRole("dialog", { name: "Bottle details" });
+  await expect(dialog).toBeVisible();
+  await shot("01-bottle");
+  if (id === undefined || second === undefined) throw new Error("Expected two bottles");
+  const history = dialog.getByText("Wine changes", { exact: true });
+  const evidence = () =>
+    nativeRows(
+      "SELECT c.id,c.review_candidate_json,r.import_candidate_json,r.import_result_json FROM bottle_captures c JOIN bottle_capture_runs r ON c.id=r.capture_id WHERE c.site_id=?",
+      siteId,
+    );
+  const original = evidence();
+  expect(original).toHaveLength(1);
+  const rows = () =>
+    nativeRows(
+      "SELECT b.id,b.status,b.wine_vintage_id,w.vintage_year FROM bottles b JOIN wine_vintages w ON w.id=b.wine_vintage_id WHERE b.site_id=? ORDER BY b.id",
+      siteId,
+    );
+  const before = rows();
+  await dialog.getByText("Label photos and review").click();
+  await expect(button("Review vintage")).toBeVisible();
+  await button("Review vintage").scrollIntoViewIfNeeded();
+  await shot("02-reading");
+  await button("Review vintage").click();
+  const decision = page.getByRole("dialog", { name: "Review wine change" });
+  await expect(decision).toContainText(second);
+  await expect(decision).toContainText("Consumed");
+  await expect(button("Correct 2 bottles")).toBeEnabled();
+  await shot("03-scope");
+  await button("Correct 2 bottles").click();
+  await expect(dialog).toBeVisible();
+  expect(rows()).toEqual(before.map((row) => ({ ...row, vintage_year: 2020 })));
+  await history.click();
+  await expect(history.locator("..")).toContainText(String(original[0]?.["id"]));
+  await button("Review restoring 2019").scrollIntoViewIfNeeded();
+  await shot("04-history");
+  await button("Review restoring 2019").click();
+  await button("Correct 2 bottles").click();
+  await expect(dialog).toBeVisible();
+  expect(rows()).toEqual(before);
+  const producer = nativeRows(
+    "SELECT n.name FROM wineries n JOIN wine_vintages w ON w.winery_id=n.id WHERE w.id=?",
+    wineVintageId,
+  )[0]?.["name"];
+  const duplicate = await request.post("/api/additions/bottles", {
+    headers,
+    data: {
+      operationId: crypto.randomUUID(),
+      siteId,
+      wine: { wineryName: producer, designation: "Estate Reserve", vintageYear: 2020 },
+    },
+  });
+  expect(duplicate.status(), await duplicate.text()).toBe(201);
+  const target = additionSchema.parse(await duplicate.json()).data.wineVintageId;
+  const twoWines = rows();
+  await button("Review vintage").click();
+  const matches = decision.getByRole("region", { name: "Possible matches" });
+  await expect(matches).toContainText(target);
+  await matches.scrollIntoViewIfNeeded();
+  await shot("05-match");
+  await matches.getByRole("button", { name: /Review reassignment/u }).click();
+  await expect(decision).toContainText(id);
+  await expect(decision).toContainText(target);
+  expect(rows()).toEqual(twoWines);
+  await shot("06-one");
+  await button("Reassign only this bottle").click();
+  await expect(dialog).toBeVisible();
+  expect(rows()).toEqual(
+    twoWines.map((row) =>
+      row["id"] === id ? { ...row, wine_vintage_id: target, vintage_year: 2020 } : row,
+    ),
+  );
+  await expect(dialog.getByText(/originally added to a different wine/u)).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Label reading" })).toBeVisible();
+  await expect(button("Review vintage")).toHaveCount(0);
+  await history.click();
+  await button("Review previous wine").click();
+  await button("Reassign only this bottle").click();
+  await expect(dialog).toBeVisible();
+  expect(rows()).toEqual(twoWines);
+  expect(evidence()).toEqual(original);
+
+  // A competing correction must leave the proposal visible and require a new choice.
+  await button("Review vintage").click();
+  await expect(button("Correct 2 bottles")).toBeEnabled();
+  expect(
+    (
+      await patch({
+        id,
+        wineEditScope: "shared",
+        expectedWineVintageId: wineVintageId,
+        expectedAffectedBottleCount: 2,
+        wine: { vintageYear: 2018 },
+      })
+    ).status(),
+  ).toBe(200);
+  await button("Correct 2 bottles").click();
+  await expect(decision.getByRole("alert")).toContainText("Vintage now 2018 · Proposed 2020");
+  await expect(button("Correct 2 bottles")).toBeDisabled();
+  await button("Discard and open latest details").click();
+  await expect(dialog).toContainText("2018 Estate Reserve");
+  expect(evidence()).toEqual(original);
+});

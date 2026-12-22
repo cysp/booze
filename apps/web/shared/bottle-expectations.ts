@@ -37,6 +37,7 @@ type Edit = {
   readonly positionHint?: string | undefined;
   readonly bottle?: BottleInput | undefined;
   readonly wine?: WinePatchInput | undefined;
+  readonly expectedLinkedBottleIds?: readonly string[] | undefined;
   readonly wineEditScope?: "shared" | "bottle" | undefined;
 };
 
@@ -65,7 +66,11 @@ export function expectedBottleFields(action: Edit | "delete"): ReadonlySet<Fact>
     if (deleting || patch.bottle?.[key] !== undefined)
       fields.add(key === "notes" ? "bottleNotes" : key);
   }
-  addWineFields(fields, patch, deleting || patch.wineEditScope === "bottle");
+  addWineFields(
+    fields,
+    patch,
+    deleting || patch.expectedLinkedBottleIds !== undefined || patch.wineEditScope === "bottle",
+  );
   return fields;
 }
 
@@ -95,6 +100,9 @@ export function expectedBottleFacts(
     siteId: item.siteId,
     wineVintageId: item.wineVintageId,
   };
+  // A removal during review must retain its undo and remain read-only.
+  // Add this on the client so earlier HTTP edits retain their existing contract.
+  if (action !== "delete" && action.wineEditScope !== undefined) expected.status = item.status;
   for (const key of expectedBottleFields(action)) Object.assign(expected, { [key]: item[key] });
   if (
     item.stockRevision !== undefined &&

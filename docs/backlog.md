@@ -1,6 +1,6 @@
 # Booze delivery backlog
 
-**Next priority — P3, maintain trustworthy catalogue facts.** Start with a wine whose label contradicts a saved fact. Show the evidence, which bottles share that fact and the effect of correcting it. Compare a correction with reassigning a bottle or resolving a possible duplicate. Keep the original evidence and verify reversal before broadening scope. Defer enrichment.
+**Next priority — P4, find, choose, locate and use a bottle.** Try a ten-second search from a phone through to the correct rack. Compare a known wine, choosing what to open from the drink queue and finding a marked exception. Test missing drinking windows and stale placements before adding more filters.
 
 Keep validating [acquisition and reconciliation](stock.md). Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 

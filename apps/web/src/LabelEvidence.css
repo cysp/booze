@@ -54,3 +54,48 @@
     white-space: pre-wrap;
   }
 }
+
+@layer product {
+  .wine-review {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .wine-review > summary .field-hint {
+    display: block;
+    font-weight: normal;
+    margin-inline-start: var(--spacing-4);
+  }
+  .wine-review :is(h3, p, ul) {
+    margin: 0;
+  }
+  .wine-difference,
+  .linked-bottles {
+    padding: var(--spacing-3);
+    border-radius: var(--radius-element);
+    background: var(--cellar-tint);
+  }
+  .wine-difference {
+    display: grid;
+    gap: var(--spacing-2);
+  }
+  .fact-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--spacing-3);
+    color: var(--color-text-secondary);
+  }
+  .fact-pair strong {
+    display: block;
+    font-size: 1.2em;
+    color: var(--color-text);
+  }
+  .linked-bottles {
+    list-style: none;
+    display: grid;
+    gap: var(--spacing-2);
+  }
+  .linked-bottles li + li {
+    border-block-start: 1px solid var(--color-border);
+    padding-block-start: var(--spacing-2);
+  }
+}

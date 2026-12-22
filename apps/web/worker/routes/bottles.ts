@@ -1,8 +1,10 @@
+// oxlint-disable import/max-dependencies -- The bottle routes share authentication across bounded reads and mutations.
 import { createD1Client } from "@chikachow/booze-db";
 import { Hono, type Context } from "hono";
 import { requireAuthenticatedUser } from "../api/auth.ts";
 import { created, locationHeader, noContent } from "../api/http.ts";
 import { getBottle, getCatalogueSummary, queryInventory } from "../api/inventory.ts";
+import { queryWineChanges, wineChangesQuerySchema } from "../api/wine-changes.ts";
 import { queryWineInventory } from "../api/wine-inventory.ts";
 import { inventoryQuerySchema, wineInventoryQuerySchema } from "../api/read-query-inputs.ts";
 import {
@@ -28,6 +30,17 @@ export const bottleRoutes = new Hono<{ Bindings: Bindings }>()
   .on("GET", "/bottles/:bottleId", async (c) => readBottle(c, false))
   .on("POST", "/bottles/detail", async (c) => readBottle(c, false))
   .post("/bottles/edit-review", async (c) => readBottle(c, true))
+  .post("/bottles/wine-changes", async (context) => {
+    const database = createD1Client(context.env.DB);
+    const { userId } = await requireAuthenticatedUser({
+      database,
+      request: context.req.raw,
+      headers: context.req.raw.headers,
+      secretKey: context.env.CLERK_SECRET_KEY,
+    });
+    const input = wineChangesQuerySchema.parse(await readRequestJson(context.req.raw));
+    return context.json(await queryWineChanges(database, userId, input));
+  })
   .get("/catalogue-summary", async (context) => {
     const database = createD1Client(context.env.DB);
     const { userId } = await requireAuthenticatedUser({

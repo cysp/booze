@@ -12,7 +12,8 @@ import {
   physicalStockStatus,
   type StockController,
 } from "./StockActions.tsx";
-import { LabelEvidence } from "./LabelEvidence.tsx";
+import { WineReview, type Proposal } from "./WineReview.tsx";
+import { WineDecision } from "./WineDecision.tsx";
 import { BottleModal } from "./BottleModal.tsx";
 import { DestructiveActionDialog } from "./DestructiveActionDialog.tsx";
 import type {
@@ -62,25 +63,30 @@ export function BottleDetails({
   onSubmit,
 }: BottleDetailsProps): ReactElement {
   const [action, setAction] = useState<DetailAction | null>(null);
-  const returnAction = useRef<DetailAction | null>(null);
+  const [proposal, setProposal] = useState<Proposal>();
+  const returnAction = useRef<DetailAction | "review" | null>(null);
   function returnToDetails(): void {
+    setProposal(undefined);
     setAction(null);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const trigger = document.querySelector<HTMLElement>(
-          `[data-bottle-action='${returnAction.current ?? ""}']`,
-        );
-        const disclosure = trigger?.closest("details");
-        if (disclosure) disclosure.open = true;
-        (trigger ?? document.querySelector<HTMLElement>(".bottle-details"))?.focus();
-      });
-    });
+    focusAction(returnAction.current);
   }
   function chooseAction(next: DetailAction): void {
     returnAction.current = next;
     setAction(next);
   }
 
+  const editable = canEdit && ["in_stock", "consumed"].includes(item.status);
+  if (proposal && editable)
+    return (
+      <WineDecision
+        item={item}
+        initial={proposal}
+        getAuthHeaders={getAuthHeaders}
+        isSaving={isSaving}
+        onClose={returnToDetails}
+        onSubmit={onSubmit}
+      />
+    );
   if (action === "delete")
     return (
       <DestructiveActionDialog
@@ -160,7 +166,7 @@ export function BottleDetails({
         role="group"
       >
         {physicalStockStatus(item) === "" ? null : <strong>{physicalStockStatus(item)}</strong>}
-        {canEdit && ["in_stock", "consumed"].includes(item.status) ? (
+        {editable ? (
           <>
             <div className="dialog-actions bottle-quick-actions" aria-label="Bottle actions">
               {item.status === "in_stock" ? (
@@ -180,7 +186,7 @@ export function BottleDetails({
                     chooseAction("restore");
                   }}
                 />
-              ) : item.status === "in_stock" ? (
+              ) : (
                 <Button
                   isDisabled={stockBlocked(stock)}
                   data-bottle-action="consume"
@@ -189,7 +195,7 @@ export function BottleDetails({
                     chooseAction("consume");
                   }}
                 />
-              ) : null}
+              )}
               <Button
                 label="Add more"
                 aria-label="Add more of this wine"
@@ -258,11 +264,18 @@ export function BottleDetails({
           getAuthHeaders={getAuthHeaders}
           locations={locations}
         />
-        <LabelEvidence
-          siteId={item.siteId}
-          wineVintageId={item.wineVintageId}
-          bottleId={item.id}
+        <WineReview
+          key={"review-" + item.id}
+          item={item}
           getAuthHeaders={getAuthHeaders}
+          propose={
+            editable
+              ? (next) => {
+                  returnAction.current = "review";
+                  setProposal(next);
+                }
+              : undefined
+          }
         />
         <FactSection
           title="Physical bottle"
@@ -283,44 +296,7 @@ export function BottleDetails({
             ["Added", item.createdAt],
           ]}
         />
-        <FactSection
-          title="Wine facts"
-          facts={[
-            ["Linked bottles", item.wineBottleCount],
-            ["Winery", item.wineryName],
-            ["Label / brand", item.brandName],
-            ["Designation", item.designation],
-            ["Vintage", item.vintageLabel],
-            [
-              "Grape varieties",
-              (
-                item.grapeConstituents?.map(({ name, percentage, blendText }) =>
-                  [name, percentage === null ? null : `${percentage}%`, blendText]
-                    .filter(Boolean)
-                    .join(" "),
-                ) ?? item.grapeVarieties
-              ).join(", "),
-            ],
-            ["Country", item.country],
-            ["Region", item.region],
-            ["Appellation", item.appellation],
-            ["Classification", item.classification],
-            ["Style", item.wineType],
-            ["Colour", item.wineColor],
-            ["Producer address", item.addressQualification],
-            ["Alcohol (%)", item.alcoholPercent],
-          ]}
-        />
-        <FactSection
-          title="Wine reference and source evidence"
-          facts={[
-            ["Description", item.description],
-            ["Drinking advice", item.drinkingAdvice],
-            ["Label text", item.labelText],
-            ["Wine notes", item.wineNotes],
-            ["Source URL", sourceValue(item.sourceUrl)],
-          ]}
-        />
+        <WineFacts item={item} />
         <details className="form-section">
           <summary>Record details</summary>
           <FactSection
@@ -547,4 +523,60 @@ function BottleStatusAction({
 
 function stockBlocked(stock: StockController | undefined): boolean {
   return stock?.blocked === true;
+}
+
+function focusAction(action: DetailAction | "review" | null): void {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      const trigger = document.querySelector<HTMLElement>(`[data-bottle-action='${action ?? ""}']`);
+      const disclosure = trigger?.closest("details");
+      if (disclosure) disclosure.open = true;
+      (trigger ?? document.querySelector<HTMLElement>(".bottle-details"))?.focus();
+    });
+  });
+}
+
+function WineFacts({ item }: Pick<BottleDetailsProps, "item">): ReactElement {
+  return (
+    <>
+      <FactSection
+        title="Wine facts"
+        facts={[
+          ["Linked bottles", item.wineBottleCount],
+          ["Winery", item.wineryName],
+          ["Label / brand", item.brandName],
+          ["Designation", item.designation],
+          ["Vintage", item.vintageLabel],
+          [
+            "Grape varieties",
+            (
+              item.grapeConstituents?.map(({ name, percentage, blendText }) =>
+                [name, percentage === null ? null : `${percentage}%`, blendText]
+                  .filter(Boolean)
+                  .join(" "),
+              ) ?? item.grapeVarieties
+            ).join(", "),
+          ],
+          ["Country", item.country],
+          ["Region", item.region],
+          ["Appellation", item.appellation],
+          ["Classification", item.classification],
+          ["Style", item.wineType],
+          ["Colour", item.wineColor],
+          ["Producer address", item.addressQualification],
+          ["Alcohol (%)", item.alcoholPercent],
+        ]}
+      />
+      <FactSection
+        title="Wine reference and source evidence"
+        facts={[
+          ["Description", item.description],
+          ["Drinking advice", item.drinkingAdvice],
+          ["Label text", item.labelText],
+          ["Wine notes", item.wineNotes],
+          ["Source URL", sourceValue(item.sourceUrl)],
+        ]}
+      />
+    </>
+  );
 }

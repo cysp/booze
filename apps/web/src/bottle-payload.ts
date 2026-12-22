@@ -47,7 +47,10 @@ type Edit =
     }
   | { readonly kind: "edit-bottle"; readonly bottle: BottleInput }
   | (WineEvidence &
-      Pick<BottlePatch, "expectedCriticReviews" | "expectedAwards"> & {
+      Pick<
+        BottlePatch,
+        "expectedCriticReviews" | "expectedAwards" | "expectedLinkedBottleIds" | "reviewedCaptureId"
+      > & {
         readonly kind: "correct-wine";
         readonly wine?: WinePatchInput | undefined;
       })
@@ -130,6 +133,8 @@ export function bottleEditPayload(submission: BottleEditSubmit): BottlePatch {
       return {
         wineEditScope: "shared",
         expectedWineVintageId: item.wineVintageId,
+        expectedLinkedBottleIds: submission.expectedLinkedBottleIds,
+        reviewedCaptureId: submission.reviewedCaptureId,
         expectedAffectedBottleCount: item.wineBottleCount,
         expectedCriticReviews: submission.expectedCriticReviews,
         expectedAwards: submission.expectedAwards,

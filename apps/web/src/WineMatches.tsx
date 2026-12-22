@@ -131,6 +131,7 @@ export function useWineMatches(
 }
 
 export function WineMatches({
+  reviewing = false,
   lookup,
   intake,
   wine,
@@ -138,6 +139,7 @@ export function WineMatches({
   disabled,
   onSelect,
 }: {
+  readonly reviewing?: boolean;
   readonly lookup: MatchLookup;
   readonly wine: WineInput;
   readonly getAuthHeaders: AuthHeadersProvider;
@@ -149,9 +151,10 @@ export function WineMatches({
         readonly onConfirm: (option: WineOption) => Promise<void>;
       }
     | undefined;
-  readonly onSelect: (wine: WineOption) => void;
+  readonly onSelect: ((wine: WineOption) => void) | undefined;
 }): ReactElement | null {
   const { matches, state, retry } = lookup;
+  const selectionLabel = reviewing ? "Review reassignment" : "Use this wine";
   if (state === "inactive") return intake?.unmatched ?? null;
   if (state === "checking")
     return (
@@ -164,7 +167,8 @@ export function WineMatches({
       <div className="form-stack">
         {intake?.unmatched}
         <p role="status">
-          Couldn’t check for similar wines. You can still search or create a separate record.
+          Couldn’t check for similar wines.
+          {reviewing ? null : " You can still search or create a separate record."}
         </p>
         <Button
           label="Retry wine matches"
@@ -190,7 +194,11 @@ export function WineMatches({
           <strong>Possible matches ({matches.length})</strong>
         </p>
         <p className="field-hint">
-          Choose a wine to keep its shared details, or continue with a separate record.
+          {onSelect === undefined
+            ? "These wines have similar identifying details."
+            : reviewing
+              ? "Compare the records before reassigning this bottle. Both wines keep their own facts and evidence."
+              : "Choose a wine to keep its shared details, or continue with a separate record."}
         </p>
       </div>
       <ul>
@@ -223,10 +231,10 @@ export function WineMatches({
                   void intake.onConfirm(wineOptionSchema.parse(match));
                 }}
               />
-            ) : (
+            ) : onSelect === undefined ? null : (
               <Button
-                label="Use this wine"
-                aria-label={`Use this wine: ${wineOptionLabel(match)}, ${match.wineVintageId}`}
+                label={selectionLabel}
+                aria-label={`${selectionLabel}: ${wineOptionLabel(match)}, ${match.wineVintageId}`}
                 isDisabled={disabled}
                 variant="secondary"
                 type="button"
