@@ -30,6 +30,7 @@ const hooks = registerHooks({
   },
 });
 const { BottleCaptureWorkflow } = await import("./bottle-capture-workflow.ts");
+const { default: worker } = await import("./index.ts");
 hooks.deregister();
 
 await describe("capture Workflow draft creation", async () => {
@@ -282,7 +283,7 @@ await describe("capture Workflow draft creation", async () => {
   });
 });
 
-function setup(status: string) {
+function setup(status: string, closed = () => false) {
   const sqlite = migratedDatabase();
   sqlite.exec(`INSERT INTO users (id, clerk_user_id) VALUES ('user', 'user');
     INSERT INTO sites (id, name) VALUES ('site', 'Cellar');
@@ -302,6 +303,10 @@ function setup(status: string) {
     CF_AIG_TOKEN: "fixture",
     AI_GATEWAY_URL: "https://ocr.invalid/chat/completions",
     IMAGE_BUCKET: {
+      async head(key: string) {
+        assert.equal(key, "maintenance/closed");
+        return closed() ? { key } : null;
+      },
       async get(key: string) {
         if (key.endsWith(".json")) {
           const bytes = artifacts.get(key);
@@ -322,7 +327,7 @@ function setup(status: string) {
   // oxlint-enable typescript/no-unsafe-type-assertion
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The test Workflow base class only uses its environment argument.
   const workflow = new BottleCaptureWorkflow({} as ExecutionContext, bindings);
-  return { sqlite, workflow, artifacts };
+  return { sqlite, workflow, artifacts, bindings };
 }
 
 function event(instanceId: string) {
@@ -384,3 +389,63 @@ function fixtureSteps(cache = new Map<string, unknown>(), modelFixture = true): 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The orchestration uses only the modeled do method.
   return step as unknown as WorkflowStep;
 }
+
+await it("maintenance blocks both hosts before authentication, stops scheduled writes and keeps health live", async () => {
+  let state = "closed";
+  const { bindings, sqlite } = setup("queued", () => {
+    if (state === "unavailable") throw new Error("PRIVATE");
+    return state === "closed";
+  });
+  for (state of ["closed", "unavailable"]) {
+    for (const host of ["booze.chikachow.org", "booze.example.workers.dev"]) {
+      const base = "https://" + host;
+      for (const path of ["/healthz", "/api/healthz"])
+        assert.equal((await worker.fetch(new Request(base + path), bindings)).status, 200);
+      for (const path of ["/api/sites", "/api/bottle-captures", "/mcp"]) {
+        const result = await worker.fetch(
+          new Request(base + path, { method: "POST", headers: { "x-dev-user": "bypass" } }),
+          bindings,
+        );
+        assert.equal(result.status, 503);
+        assert.equal(result.headers.get("cache-control"), "no-store");
+        assert.doesNotMatch(await result.text(), /PRIVATE/u);
+      }
+    }
+    await worker.scheduled({ scheduledTime: 0 }, bindings, {
+      waitUntil() {
+        assert.fail("background work during maintenance");
+      },
+    });
+  }
+  assert.equal(sqlite.prepare("select count(*) n from users").get()?.["n"], 1);
+  state = "open";
+  const request = new Request("http://localhost/api/sites", {
+    headers: { "x-dev-user": "restored" },
+  });
+  assert.equal((await worker.fetch(request, bindings)).status, 200);
+  assert.equal(sqlite.prepare("select count(*) n from users").get()?.["n"], 2);
+});
+
+await it("closing after a checkpoint blocks the next step and failure handler until an explicit retry", async () => {
+  let checks = 0;
+  let closed = true;
+  const { sqlite, workflow, artifacts } = setup("queued", () => {
+    checks += 1;
+    return checks > 1 && closed;
+  });
+  const cache = new Map<string, unknown>();
+  await assert.rejects(workflow.run(event("workflow"), fixtureSteps(cache)), /maintenance/iu);
+  assert.deepEqual([...cache.keys()], ["mark capture extracting"]);
+  assert.equal(
+    sqlite.prepare("select status from bottle_captures").get()?.["status"],
+    "extracting",
+  );
+  assert.equal(sqlite.prepare("select count(*) n from bottle_capture_runs").get()?.["n"], 1);
+  assert.equal(artifacts.size, 0);
+  closed = false;
+  assert.deepEqual(await workflow.run(event("workflow"), fixtureSteps(cache)), {
+    captureId: "capture",
+    status: "needs_review",
+  });
+  assert.equal(artifacts.size, 1);
+});
