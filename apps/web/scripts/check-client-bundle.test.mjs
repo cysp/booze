@@ -1,12 +1,40 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 
 import { measureClientBundle } from "./check-client-bundle.mjs";
+import { buildCellar } from "./build-cellar.ts";
+
+void it("builds the candidate at the origin root with only a publishable Clerk key", async (context) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "booze-cellar-browser-"));
+  context.after(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+  for (const invalid of ["", "sk_test_private"]) {
+    await assert.rejects(buildCellar(directory, invalid), /publishable key/u);
+  }
+  const key = "pk_test_YnVuZGxlLWJ1ZGdldC1jaS5jbGVyay5hY2NvdW50cy5kZXYk";
+  await buildCellar(directory, key);
+  measureClientBundle(directory);
+  const assets = path.join(directory, "assets");
+  assert.ok(
+    readdirSync(assets).some(
+      (file) => file.endsWith(".js") && readFileSync(path.join(assets, file), "utf8").includes(key),
+    ),
+  );
+});
 
 void it("reports large assets in the job summary without blocking the build", (context) => {
   const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-build-"));

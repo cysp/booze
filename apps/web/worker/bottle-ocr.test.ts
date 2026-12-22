@@ -30,6 +30,7 @@ const textFields = [
 function extraction() {
   return {
     model_role: "extractor",
+    subjects: [],
     bottle_same_across_images: true,
     raw_text_by_image: [
       { image_index: 1, text: "Front label", notes: [] as unknown[] },
@@ -57,7 +58,7 @@ function extraction() {
 }
 
 await describe("OCR extractor response validation", async () => {
-  await it("makes one configured request and retains raw provider response and matching schema constraints", async (t) => {
+  await it("makes one request with matching schema constraints and discards provider diagnostics", async (t) => {
     const payload = extraction();
     const rawResponse = {
       provider: "fixture-provider",
@@ -84,7 +85,7 @@ await describe("OCR extractor response validation", async () => {
           }),
         })
         .parse(JSON.parse(init.body));
-      assert.equal(request.model, "google/gemini-3-flash-preview");
+      assert.equal(request.model, "google/gemini-3.8-flash");
       assert.equal(request.max_tokens, 6_000);
       assert.equal(request.temperature, 0);
       const schema = request.response_format.json_schema.schema;
@@ -120,7 +121,7 @@ await describe("OCR extractor response validation", async () => {
     });
     assert.equal(requests, 1);
     assert.deepEqual(result.configuration, defaultBottleExtractorConfig);
-    assert.equal(result.rawResponse, JSON.stringify(rawResponse));
+    assert.equal("rawResponse" in result, false);
   });
 
   await it("preserves nine notes on the second image instead of failing the capture", async (t) => {
@@ -189,4 +190,46 @@ await describe("OCR extractor response validation", async () => {
       t.mock.restoreAll();
     }
   });
+});
+await it("requests grouped subjects and validates their image regions", async (t) => {
+  const payload = {
+    ...extraction(),
+    subjects: [
+      {
+        name: "Tea",
+        uncertainties: ["Year obscured"],
+        regions: [{ image_index: 1, x: 10, y: 15, width: 40, height: 75 }],
+      },
+    ],
+  };
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+    assert.ok(typeof init?.body === "string");
+    const { response_format: format } = z
+      .object({
+        model: z.literal("google/gemini-3.8-flash"),
+        response_format: z.object({
+          json_schema: z.object({ schema: z.record(z.string(), z.unknown()) }),
+        }),
+      })
+      .parse(JSON.parse(init.body));
+    const wire = z.fromJSONSchema(format.json_schema.schema);
+    assert.equal(wire.safeParse(payload).success, true);
+    assert.equal(wire.safeParse({ ...extraction(), subjects: undefined }).success, false);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(payload) } }] });
+  });
+  const input = {
+    gatewayToken: "fixture",
+    gatewayUrl: "https://ocr.invalid/chat/completions",
+    imageContent: [],
+  };
+  const result = await extractBottleLabelEvidence(input);
+  assert.equal(result.model, "google/gemini-3.8-flash");
+  assert.equal(result.extractorId, "google-gemini-3.8-flash/cellar-v1");
+  assert.deepEqual(result.result.subjects, payload.subjects);
+  assert.equal(result.configuration.promptVersion, "cellar-labels-v1");
+  const [subject] = payload.subjects;
+  const box = subject?.regions[0];
+  assert.ok(box);
+  box.width = 95;
+  await assert.rejects(extractBottleLabelEvidence(input), /schema-invalid/u);
 });

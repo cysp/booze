@@ -1,8 +1,10 @@
+export const maintenanceKey = "maintenance/closed";
+
 // One out-of-band marker shared across deployments. No cached decision,
 // HTTP toggle or bypass header. Already admitted work still has to drain.
 export async function maintenance(bucket: R2Bucket): Promise<boolean> {
   try {
-    return (await bucket.head("maintenance/closed")) !== null;
+    return (await bucket.head(maintenanceKey)) !== null;
   } catch {
     return true;
   }

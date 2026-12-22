@@ -190,6 +190,44 @@ function verifyUpgrade(
     );
     assert.deepEqual(query("candidate", "fresh", "PRAGMA foreign_key_check"), [[]]);
     assert.match(apply("candidate", "fresh"), /No migrations to apply/u);
+
+    if ("20261222082236_personal_cellar/migration.sql" in candidate) {
+      const fixture = readFileSync(new URL("../test/cellar.sql", import.meta.url), "utf8");
+      for (const state of ["fresh", "existing"]) {
+        query("candidate", state, fixture);
+        assert.deepEqual(
+          query(
+            "candidate",
+            state,
+            `
+          SELECT id,location_id,volume_ml FROM cellar_bottles WHERE site_id='personal' ORDER BY id;
+          SELECT id FROM cellar_locations WHERE site_id='personal' AND NOT EXISTS
+            (SELECT 1 FROM cellar_bottles b WHERE b.site_id=cellar_locations.site_id AND b.location_id=cellar_locations.id);
+          SELECT id FROM cellar_annotations WHERE withdrawn_at IS NOT NULL;
+          SELECT count(*) AS settlements,count(revision) AS changes FROM cellar_operations WHERE site_id='personal';
+          SELECT id,location_id FROM cellar_bottles WHERE site_id='other' ORDER BY id;
+          PRAGMA foreign_key_check;`,
+          ),
+          [
+            [
+              { id: "five", location_id: null, volume_ml: null },
+              { id: "four", location_id: null, volume_ml: null },
+              { id: "one", location_id: "garage", volume_ml: 750 },
+              { id: "three", location_id: null, volume_ml: null },
+              { id: "two", location_id: " garage/棚 ", volume_ml: null },
+            ],
+            [{ id: "empty" }],
+            [{ id: "old" }],
+            [{ settlements: 2, changes: 1 }],
+            [
+              { id: "foreign", location_id: null },
+              { id: "one", location_id: "garage" },
+            ],
+            [],
+          ],
+        );
+      }
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

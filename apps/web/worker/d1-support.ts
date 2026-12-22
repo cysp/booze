@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import type { TestContext } from "node:test";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 export function migratedDatabase(): DatabaseSync {
@@ -16,6 +17,15 @@ export function migratedDatabase(): DatabaseSync {
     }
   }
   return database;
+}
+
+export function seededCellar(t: TestContext): DatabaseSync {
+  const db = migratedDatabase();
+  t.after(() => {
+    db.close();
+  });
+  db.exec(readFileSync(new URL("../test/cellar.sql", import.meta.url), "utf8"));
+  return db;
 }
 
 class SqliteD1Statement {

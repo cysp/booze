@@ -11,8 +11,6 @@ minimumReleaseAge: 1440
 pmOnFail: ignore
 
 allowBuilds:
-  "@astryxdesign/cli": false
-  "@astryxdesign/core": false
   esbuild: false
   workerd: false
 

@@ -1,0 +1,366 @@
+import { browserWrite, programWrite } from "../shared/cellar-change.ts";
+import { writeChange, previewChange } from "./cellar-writer.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stagePhotos, loadPhoto, expireUploads } from "./cellar-media.ts";
+import { cellarRoutes } from "./routes/cellar.ts";
+import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import type { ReadingWorkflow } from "./cellar-reading.ts";
+import { files, fixture, pngs } from "./cellar-media-support.ts";
+await test("a lost completion hides both photos until retry and keeps ordered identity across filename changes", async (t) => {
+  let lose = true;
+  const { ctx, raw, storage, read } = fixture(t, {
+    afterComplete() {
+      if (lose) {
+        lose = false;
+        throw new Error("lost");
+      }
+    },
+  });
+  const id = crypto.randomUUID();
+  await assert.rejects(stagePhotos(ctx, id, files), /lost/u);
+  assert.deepEqual((await read(["evidence"])).data.evidence, []);
+  const saved = await stagePhotos(
+    ctx,
+    id,
+    files.map((f) => new File([f], "renamed.png", { type: f.type })),
+  );
+  assert.deepEqual(await stagePhotos(ctx, id, files), saved);
+  assert.equal(storage.counts.completed, 2);
+  await assert.rejects(stagePhotos(ctx, id, files.toReversed()), { message: "retryConflict" });
+  const { data } = await read(["evidence"]);
+  assert.deepEqual(
+    data.evidence?.map((r) => r.id),
+    saved.evidenceIds,
+  );
+  assert.doesNotMatch(JSON.stringify(data), /PRIVATE|digest|sites\/|uploadId|requestFingerprint/u);
+  for (const [i, key] of saved.evidenceIds.entries()) {
+    assert.deepEqual((await loadPhoto(ctx, key)).bytes, await files[i]?.arrayBuffer());
+  }
+  assert.equal(raw.prepare("SELECT count(*) n FROM cellar_operations").get()?.["n"], 3);
+});
+await test("the newest photo brings its submission first without reordering views or guessing ties", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  const captures = [
+    await stagePhotos(ctx, crypto.randomUUID(), files),
+    await stagePhotos(ctx, crypto.randomUUID(), files),
+  ].toSorted((a, b) => (a.captureId < b.captureId ? -1 : 1));
+  const [first, second] = captures;
+  assert.ok(first && second);
+  const extra = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), second.captureId);
+  const time = raw.prepare("UPDATE cellar_evidence SET recorded_at=? WHERE capture_id=?");
+  time.run("2026-12-22 10:30:00", first.captureId);
+  time.run("2026-12-21 08:00:00", second.captureId);
+  assert.ok(extra.evidenceIds[0] !== undefined);
+  raw
+    .prepare("UPDATE cellar_evidence SET recorded_at=? WHERE id=?")
+    .run("2026-12-22T12:30:00.123+02:00", extra.evidenceIds[0]);
+  const ids = [...second.evidenceIds, ...extra.evidenceIds, ...first.evidenceIds];
+  const photos = (await read(["evidence"])).data.evidence;
+  assert.deepEqual(
+    photos?.map((p) => p.id),
+    ids,
+  );
+  assert.deepEqual(
+    photos?.map((p) => p.recordedAt),
+    [
+      "2026-12-21T08:00:00.000Z",
+      "2026-12-21T08:00:00.000Z",
+      "2026-12-22T10:30:00.123Z",
+      "2026-12-22T10:30:00.000Z",
+      "2026-12-22T10:30:00.000Z",
+    ],
+  );
+  time.run("2026-12-22 10:30:00.123", first.captureId);
+  const tied = (await read(["evidence"])).data.evidence;
+  assert.deepEqual(
+    tied?.map((p) => p.id),
+    [...first.evidenceIds, ...second.evidenceIds, ...extra.evidenceIds],
+  );
+});
+await test("missing, altered and revoked originals cannot be served", async (t) => {
+  const { ctx, raw, storage } = fixture(t);
+  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const [a, b] = evidenceIds;
+  assert.ok(a !== undefined && b !== undefined);
+  const key = "sites/personal/cellar/" + a;
+  const bytes = storage.objects.get(key);
+  assert.ok(bytes);
+  new Uint8Array(bytes).fill(0);
+  await assert.rejects(loadPhoto(ctx, a), { message: "unavailable" });
+  storage.objects.delete(key);
+  await assert.rejects(loadPhoto(ctx, a), { message: "unavailable" });
+  raw.exec("DELETE FROM site_memberships WHERE site_id='personal'");
+  await assert.rejects(loadPhoto(ctx, b), { message: "unavailable" });
+});
+await test("expiry fences in-flight completion and cannot remove a published original", async (t) => {
+  let expire = false;
+  const { ctx, storage, read } = fixture(t, {
+    async beforeComplete() {
+      if (expire) await expireUploads(ctx, "2099-01-01");
+    },
+  });
+  const saved = await stagePhotos(ctx, crypto.randomUUID(), files);
+  expire = true;
+  await assert.rejects(stagePhotos(ctx, crypto.randomUUID(), files));
+  await expireUploads(ctx, "2099-01-01");
+  assert.equal(storage.objects.size, 2);
+  assert.deepEqual(
+    (await read(["evidence"])).data.evidence?.map((r) => r.id),
+    saved.evidenceIds,
+  );
+});
+await test("browser upload requires explicit multipart bytes and owner authority", async (t) => {
+  const { env, storage } = fixture(t);
+  const app = cellarRoutes(async () => []);
+  const post = async (file: File | string, user = "Alice") => {
+    const body = new FormData();
+    body.append("files", file);
+    return app.request(
+      "http://localhost/api/cellar/media",
+      {
+        method: "POST",
+        headers: {
+          "x-dev-user": user,
+          "x-cellar-purpose": "retain",
+          "x-cellar-request-id": crypto.randomUUID(),
+        },
+        body,
+      },
+      env,
+    );
+  };
+  const first = files[0];
+  assert.ok(first);
+  assert.equal((await post(first, "Bob")).status, 403);
+  assert.equal((await post("https://example.invalid/x")).status, 400);
+  assert.equal(
+    (await post(new File(["not an image"], "x.png", { type: "image/png" }))).status,
+    415,
+  );
+  assert.equal(storage.counts.created, 0);
+  assert.equal((await post(first)).status, 200);
+});
+
+await test("browser and Codex claim a submission once across keys, quantity differences and further angles", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const stock = { kind: "create", type: "bottle", fields: {} };
+  const location = { kind: "create", type: "location", fields: { name: "New" } };
+  const writer = { ...ctx, run: async () => [stock, stock, location] };
+  const base = { expectedRevision: "r1", captureId };
+  const browser = browserWrite.parse({ ...base, actions: [stock], requestId: crypto.randomUUID() });
+  const codex = programWrite.parse({
+    ...base,
+    datasets: [],
+    code: "reviewed",
+    requestId: crypto.randomUUID(),
+  });
+  const [first, second] = await Promise.allSettled([
+    writeChange(writer, browser),
+    writeChange(writer, codex),
+  ]);
+  const won = first.status === "fulfilled" ? first : second;
+  const lost = first.status === "fulfilled" ? second : first;
+  assert.equal(won.status, "fulfilled");
+  assert.equal(lost.status, "rejected");
+  const winner = won.value;
+  const bottleIds = winner.created.filter((e) => e.type === "bottle").map((e) => e.id);
+  const conflict = {
+    message: "captureClaimed",
+    winner: { operationId: winner.operationId, bottleIds },
+  };
+  assert.ok(lost.reason instanceof Error);
+  assert.equal(lost.reason.message, conflict.message);
+  assert.deepEqual(
+    (await read(["evidence"])).data.evidence?.map((e) => e.bottleIds),
+    [bottleIds, bottleIds],
+  );
+  assert.deepEqual(
+    raw
+      .prepare(
+        "select id from cellar_bottles where site_id='personal' and length(id)=36 order by id",
+      )
+      .all()
+      .map((r) => r["id"]),
+    bottleIds.toSorted(),
+  );
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_locations where name='New'").get()?.["n"],
+    bottleIds.length === 2 ? 1 : 0,
+  );
+  await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), captureId);
+  assert.deepEqual(
+    await writeChange(writer, first.status === "fulfilled" ? browser : codex),
+    winner,
+  );
+  await assert.rejects(
+    writeChange(writer, { ...browser, requestId: crypto.randomUUID(), expectedRevision: "r2" }),
+    conflict,
+  );
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_operations where capture_id=?").get(captureId)?.[
+      "n"
+    ],
+    1,
+  );
+});
+
+await test("review binds the exact capture and a failed final action cannot consume it", async (t) => {
+  const { ctx, raw } = fixture(t);
+  const a = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const b = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const writer = { ...ctx, run: async () => [] };
+  const request = browserWrite.parse({
+    captureId: a.captureId,
+    expectedRevision: "r1",
+    requestId: crypto.randomUUID(),
+    actions: [{ kind: "create", type: "bottle", fields: {} }],
+  });
+  const { result } = await previewChange(writer, request);
+  const reviewed = { ...request, expectedEffects: result.effectsKey };
+  await assert.rejects(writeChange(writer, { ...reviewed, captureId: b.captureId }), {
+    message: "reviewChanged",
+  });
+  await assert.rejects(writeChange(writer, { ...reviewed, captureId: crypto.randomUUID() }), {
+    message: "unavailable",
+  });
+  raw.exec(
+    "CREATE TRIGGER fail_photo BEFORE INSERT ON cellar_bottles BEGIN SELECT RAISE(ABORT,'failed');END",
+  );
+  await assert.rejects(writeChange(writer, reviewed));
+  raw.exec("DROP TRIGGER fail_photo");
+  assert.equal((await writeChange(writer, reviewed)).changed, 1);
+});
+
+await test("revoking membership during multipart completion prevents publication and leaves recoverable ownership", async (t) => {
+  const { ctx, raw, storage } = fixture(t, {
+    afterComplete() {
+      raw.exec("DELETE FROM site_memberships WHERE site_id='personal'");
+    },
+  });
+  const id = crypto.randomUUID();
+  await assert.rejects(stagePhotos(ctx, id, files.slice(0, 1)), { message: "unavailable" });
+  assert.equal(
+    raw
+      .prepare(
+        "SELECT count(*) n FROM cellar_evidence WHERE upload_id IS NOT NULL AND ready_at IS NULL",
+      )
+      .get()?.["n"],
+    1,
+  );
+  raw.exec(
+    "INSERT INTO site_memberships(site_id,user_id,role) VALUES('personal','person','owner')",
+  );
+  const result = await stagePhotos(ctx, id, files.slice(0, 1));
+  assert.equal(result.evidenceIds.length, 1);
+  assert.equal(storage.counts.completed, 1);
+});
+
+await test("the HTTP Find path requires an explicit intent and cannot silently create stock", async (t) => {
+  const { ctx, env, raw } = fixture(t);
+  const app = cellarRoutes(async () => []);
+  const request = async (purpose: string) => {
+    const body = new FormData();
+    for (const file of files) body.append("files", file);
+    return app.request(
+      "http://localhost/api/cellar/media",
+      {
+        method: "POST",
+        headers: {
+          "x-dev-user": "Alice",
+          "x-cellar-request-id": crypto.randomUUID(),
+          "x-cellar-purpose": purpose,
+        },
+        body,
+      },
+      env,
+    );
+  };
+  assert.equal((await request("")).status, 400);
+  assert.equal((await request("find")).status, 200);
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
+    2,
+  );
+  await expireUploads(ctx, "2099-01-01");
+  assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+});
+
+await test("MCP exposes only retained photos with typed metadata and cannot start recognition", async (t) => {
+  const { ctx, env, read } = fixture(t);
+  const workflow: ReadingWorkflow = {
+    async createBatch() {
+      return assert.fail("MCP must never start recognition");
+    },
+  };
+  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const lookup = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
+  const app = cellarRoutes(async () => assert.fail("media does not run guest code"));
+  async function rpc(method: string, params: object) {
+    const reply = await app.request(
+      "http://localhost/mcp",
+      {
+        method: "POST",
+        headers: {
+          "x-dev-user": "Alice",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      },
+      { ...env, CELLAR_READING_WORKFLOW: workflow },
+    );
+    return z.object({ result: z.unknown() }).parse(await reply.json()).result;
+  }
+  const { tools } = ListToolsResultSchema.parse(await rpc("tools/list", {}));
+  assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
+    "cellar.read",
+    "cellar.view_photo",
+    "cellar.write",
+  ]);
+  const tool = tools.find((entry) => entry.name === "cellar.view_photo");
+  assert.equal(tool?.annotations?.readOnlyHint, true);
+  const output = tool?.outputSchema;
+  assert.ok(output);
+  assert.equal(output["additionalProperties"], false);
+  const keys = ["contentType", "evidenceId", "size", "sizeBytes"];
+  assert.deepEqual(output.required?.toSorted(), keys);
+  assert.deepEqual(Object.keys(output.properties ?? {}).toSorted(), keys);
+  assert.partialDeepStrictEqual(output.properties, {
+    evidenceId: { format: "uuid" },
+    size: { enum: ["original", "preview"] },
+    contentType: { type: "string" },
+    sizeBytes: { type: "integer" },
+  });
+  const call = async (name: string, args: object) =>
+    CallToolResultSchema.parse(await rpc("tools/call", { name, arguments: args }));
+  const stale = await call("cellar.attach", {
+    evidenceIds,
+    requestId: crypto.randomUUID(),
+    recogniseLabels: true,
+  });
+  assert.equal(stale.isError, true);
+  assert.deepEqual((await read(["readings"])).data.readings, []);
+  for (const size of ["original", "preview"]) {
+    const args = { evidenceId: evidenceIds[0], size };
+    const result = await call("cellar.view_photo", args);
+    const metadata = { ...args, contentType: "image/png", sizeBytes: files[0]?.size };
+    assert.deepEqual(result.structuredContent, metadata);
+    assert.deepEqual(result.content, [
+      { type: "image", mimeType: "image/png", data: pngs[0] },
+      { type: "text", text: JSON.stringify(metadata) },
+    ]);
+  }
+  const missing = await call("cellar.view_photo", {
+    evidenceId: crypto.randomUUID(),
+    size: "preview",
+  });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.structuredContent, undefined);
+  assert.deepEqual(
+    await call("cellar.view_photo", { evidenceId: lookup.evidenceIds[0], size: "preview" }),
+    missing,
+  );
+});

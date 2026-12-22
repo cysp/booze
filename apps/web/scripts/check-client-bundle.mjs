@@ -29,11 +29,11 @@ export function measureClientBundle(clientDirectory) {
     ].map((match) => match[1]),
   ]);
   if (initialSources.size === 0) {
-    throw new Error("Could not identify initial JavaScript assets from dist/client/index.html.");
+    throw new Error("Could not identify initial JavaScript assets from index.html.");
   }
   const initialFiles = javaScriptFiles.filter(({ file }) => initialSources.has(file));
   if (initialFiles.length !== initialSources.size) {
-    throw new Error("An initial JavaScript asset referenced by dist/client/index.html is missing.");
+    throw new Error("An initial JavaScript asset referenced by index.html is missing.");
   }
   const initial = {
     bytes: initialFiles.reduce((total, file) => total + file.bytes, 0),
@@ -51,10 +51,10 @@ export function measureClientBundle(clientDirectory) {
   );
   const initialCssFiles = assetMeasurements.filter(({ file }) => initialCssSources.has(file));
   if (initialCssSources.size === 0) {
-    throw new Error("Could not identify initial CSS assets from dist/client/index.html.");
+    throw new Error("Could not identify initial CSS assets from index.html.");
   }
   if (initialCssFiles.length !== initialCssSources.size) {
-    throw new Error("An initial CSS asset referenced by dist/client/index.html is missing.");
+    throw new Error("An initial CSS asset referenced by index.html is missing.");
   }
   const initialCss = {
     bytes: initialCssFiles.reduce((total, file) => total + file.bytes, 0),
@@ -73,14 +73,16 @@ export function measureClientBundle(clientDirectory) {
 }
 
 if (import.meta.main) {
-  const clientDirectory = path.resolve(import.meta.dirname, "../dist/client");
+  const clientDirectory = path.resolve(import.meta.dirname, "..", process.argv[2] ?? "dist/client");
   const { initial, initialCss, largest, totalFontBytes, totalJavaScriptGzipBytes } =
     measureClientBundle(clientDirectory);
   const summary = env["GITHUB_STEP_SUMMARY"] ?? "";
   const hasKey =
     Boolean(env["VITE_CLERK_PUBLISHABLE_KEY"]) || Boolean(env["CLERK_PUBLISHABLE_KEY"]);
   const mode = hasKey ? "with browser key" : "without browser key";
-  const report = `### Client bundle${summary === "" ? "" : ` (${mode})`}
+  const label =
+    process.argv[2] === undefined ? "Client bundle" : `Client bundle in ${process.argv[2]}`;
+  const report = `### ${label}${summary === "" ? "" : ` (${mode})`}
 
 | Assets | Bytes | Gzip bytes |
 | --- | ---: | ---: |

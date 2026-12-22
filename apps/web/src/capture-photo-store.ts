@@ -62,6 +62,8 @@ export async function savePhotos(id: string, files: readonly File[]): Promise<vo
   await transact((store) => store.put({ expires, files }, id));
 }
 
+export class PhotoSelectionUnavailable extends Error {}
+
 export async function loadPhotos(id: string): Promise<readonly File[]> {
   const entry: unknown = await transact((store) => store.get(id));
   if (
@@ -76,5 +78,5 @@ export async function loadPhotos(id: string): Promise<readonly File[]> {
     entry.files.every((file): file is File => file instanceof File)
   )
     return entry.files;
-  throw new Error("Photo selection is unavailable.");
+  throw new PhotoSelectionUnavailable("Photo selection is unavailable.");
 }

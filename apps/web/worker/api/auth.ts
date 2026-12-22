@@ -1,41 +1,12 @@
-import { siteMemberships, sites, users, type BoozeDatabase } from "@chikachow/booze-db";
+import { siteMemberships, users, type BoozeDatabase } from "@chikachow/booze-db";
 import { verifyToken } from "@clerk/backend";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
-
-import { generatedId, userIdForClerkUser } from "./ids.ts";
-import type { AuthenticatedUser } from "./types.ts";
-
-export const siteRoleSchema = z.enum(["owner", "editor", "viewer"]);
-export type SiteRole = z.infer<typeof siteRoleSchema>;
-
-export const sitePermissionSchema = z.enum(["site.read", "site.content.write", "site.manage"]);
-export type SitePermission = z.infer<typeof sitePermissionSchema>;
-
-const permissionsByRole = {
-  owner: new Set<SitePermission>(["site.read", "site.content.write", "site.manage"]),
-  editor: new Set<SitePermission>(["site.read", "site.content.write"]),
-  viewer: new Set<SitePermission>(["site.read"]),
-} satisfies Record<SiteRole, ReadonlySet<SitePermission>>;
-
-export function roleHasSitePermission(role: SiteRole, permission: SitePermission): boolean {
-  return permissionsByRole[role].has(permission);
-}
-
 type Authentication = {
   readonly request: Request;
   readonly headers: Headers;
   readonly secretKey: string | undefined;
 };
-
-export async function requireAuthenticatedUser({
-  database,
-  ...credentials
-}: Authentication & { readonly database: BoozeDatabase }): Promise<AuthenticatedUser> {
-  const clerkUserId = await verifiedClerkUserId(credentials);
-  return ensureAuthenticatedClerkUser({ database, clerkUserId });
-}
 
 // Read-only stocktaking must never provision an account as a side effect.
 export async function verifiedClerkUserId({
@@ -143,87 +114,60 @@ function cookieValue(cookieHeader: string | null, name: string): string | null {
   return null;
 }
 
-export async function ensureAuthenticatedClerkUser({
-  database,
-  clerkUserId,
-}: {
-  readonly database: BoozeDatabase;
-  readonly clerkUserId: string;
-}): Promise<AuthenticatedUser> {
-  const userId = userIdForClerkUser(clerkUserId);
-
-  await database
-    .insert(users)
-    .values({ id: userId, clerkUserId })
-    .onConflictDoNothing({ target: users.clerkUserId });
-
-  return { clerkUserId, userId };
-}
-
-export async function upsertSite({
-  database,
-  site,
-  userId,
-}: {
-  readonly database: BoozeDatabase;
-  readonly site: string;
+export type PersonalCellar = {
   readonly userId: string;
-}): Promise<{ readonly siteId: string }> {
-  const matchingSites = database
-    .select({ siteId: sites.id })
-    .from(sites)
-    .innerJoin(siteMemberships, eq(sites.id, siteMemberships.siteId))
-    .where(and(eq(sites.name, site), eq(siteMemberships.userId, userId)))
-    .limit(2);
-  const siteId = generatedId("site");
-  // Both name checks and the result lookup run in the same transaction. Only
-  // the request that inserts a site adds an owner; existing roles stay intact.
-  const [, , existing] = await database.batch([
-    database.insert(sites).select(sql`
-      select ${siteId}, ${site}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-      where not exists (${matchingSites.getSQL()})
-    `),
-    database.insert(siteMemberships).select(sql`
-      select ${siteId}, ${userId}, 'owner', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-      where not exists (${matchingSites.getSQL()})
-    `),
-    matchingSites,
-  ]);
-  if (existing.length > 1) {
-    throw new HTTPException(409, {
-      message: "More than one site has this name; choose a site by ID",
-    });
-  }
-  if (existing[0] === undefined) throw new Error("Site creation did not return a site");
-  return { siteId: existing[0].siteId };
-}
-
-export async function requireSitePermission({
-  database,
-  permission,
-  siteId,
-  userId,
-}: {
-  readonly database: BoozeDatabase;
-  readonly permission: SitePermission;
   readonly siteId: string;
-  readonly userId: string;
-}): Promise<{ readonly role: SiteRole }> {
-  const membership = await database
-    .select({ role: siteMemberships.role })
-    .from(siteMemberships)
-    .where(and(eq(siteMemberships.siteId, siteId), eq(siteMemberships.userId, userId)))
-    .limit(1);
+  readonly subject: string;
+};
 
-  const row = membership[0];
-  if (row === undefined) {
-    throw new HTTPException(404, { message: "Site not found" });
+// This scalar query returns NULL if the site becomes shared, changes owner
+// or the verified subject no longer identifies its sole member.
+function personalOwner(siteId: string, subject: string) {
+  return sql`(select m.user_id from site_memberships m join users u on u.id=m.user_id
+    where m.site_id=${siteId} and m.role='owner' and u.clerk_user_id=${subject}
+      and (select count(*) from site_memberships where site_id=${siteId})=1)`;
+}
+
+function currentCellarOwner(scope: PersonalCellar): SQL {
+  return sql`${personalOwner(scope.siteId, scope.subject)} = ${scope.userId}`;
+}
+
+// Always pair the row's scope with current authority, including for replay and media.
+export function inPersonalCellar(scope: PersonalCellar, siteId: SQLWrapper): SQL {
+  return sql`(${siteId} = ${scope.siteId} and ${currentCellarOwner(scope)})`;
+}
+
+// A denied insert fails NOT NULL before
+// conflict handling. A valid membership is left untouched.
+export function cellarPermissionGuard(
+  database: BoozeDatabase,
+  scope: PersonalCellar,
+): Parameters<BoozeDatabase["batch"]>[0][number] & { toSQL(): { sql: string; params: unknown[] } } {
+  return database
+    .insert(siteMemberships)
+    .values({
+      siteId: scope.siteId,
+      userId: scope.userId,
+      role: sql`case when ${currentCellarOwner(scope)} then 'owner' end`,
+    })
+    .onConflictDoNothing({ target: [siteMemberships.siteId, siteMemberships.userId] });
+}
+
+export async function requirePersonalCellar(
+  database: BoozeDatabase,
+  subject: string,
+  config: { CELLAR_OWNER_SUBJECT?: string; CELLAR_SITE_ID?: string },
+): Promise<PersonalCellar> {
+  const { CELLAR_OWNER_SUBJECT: owner, CELLAR_SITE_ID: siteId } = config;
+  if (owner === undefined || owner === "" || siteId === undefined || siteId === "") {
+    throw new HTTPException(503);
   }
-
-  const parsedRole = siteRoleSchema.safeParse(row.role);
-  if (!parsedRole.success || !roleHasSitePermission(parsedRole.data, permission)) {
-    throw new HTTPException(403, { message: "Site permission required" });
-  }
-
-  return { role: parsedRole.data };
+  if (subject !== owner) throw new HTTPException(403);
+  const member = await database
+    .select({ userId: users.id })
+    .from(users)
+    .where(eq(users.id, personalOwner(siteId, subject)))
+    .get();
+  if (!member) throw new HTTPException(403);
+  return { userId: member.userId, siteId, subject };
 }

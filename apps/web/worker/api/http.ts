@@ -1,18 +1,6 @@
 import { HTTPException } from "hono/http-exception";
 import { $ZodError } from "zod/v4/core";
 
-export function created(data: unknown, headers?: HeadersInit): Response {
-  return Response.json({ data }, { ...(headers === undefined ? {} : { headers }), status: 201 });
-}
-
-export function noContent(): Response {
-  return new Response(null, { status: 204 });
-}
-
-export function locationHeader(path: string): HeadersInit {
-  return { location: path };
-}
-
 export function problemResponse({
   detail,
   status,
