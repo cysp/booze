@@ -1,6 +1,12 @@
 # Booze delivery backlog
 
-**Next priority — P5, finish larger acquisitions.** Try a delivery in several sittings with repeats, lookalikes and one interrupted save. Check what remains to be put away and whether the next wine can be added without reconstructing earlier work. Keep individual saves independent. Test a consolidated review only if it removes repeated work.
+> Historical reference for the pre-switch application. Use the [personal cellar design](cellar-mcp-design.md) and [implementation checklist](cellar-implementation-plan.md) for the replacement.
+
+**Codex-first cellar.** Use the [implementation checklist](cellar-implementation-plan.md) for the next task, dependencies, design constraints and verification evidence. Update progress there. The [agreed design](cellar-mcp-design.md#design-at-a-glance) supersedes earlier product choices for this work.
+
+## Current browser priorities
+
+**P5, finish larger acquisitions.** Try a delivery in several sittings with repeats, lookalikes and one interrupted save. Check what remains to be put away and whether the next wine can be added without reconstructing earlier work. Keep individual saves independent. Test a consolidated review only if it removes repeated work.
 
 Time a known wine and a marked exception through to the correct rack on a real phone. The ten-second target remains unverified until that trial.
 
@@ -41,7 +47,9 @@ Keep validating [acquisition and reconciliation](stock.md). Trust in physical st
 
 ## How to judge progress
 
-For every release, run independent standards and product reviews, reproduce material failures, verify the correction, run local and hosted checks, compare the merged tree and verify the deployed revision. Keep release evidence with its PR. Test writes in isolated environments.
+For the personal cellar, follow the [release criteria](cellar-implementation-plan.md#09-rehearse-a-release-candidate). For other releases, run independent standards and product reviews and local and hosted checks.
+
+For all releases, reproduce material failures, verify the correction, compare the merged tree and verify the deployed revision. Keep release evidence with its PR. Test writes in isolated environments.
 
 For acquisition trials, compare the same sequence of new wines, lookalikes and a wrong vintage through manual entry and photo review. Use search and Add more as controls. Check saved identities, sizes, quantities and locations independently. Count all interactions through correct stock, including waits, retries and corrections. Track wrong matches and duplicate records separately. Simulated readings cannot establish extraction accuracy.
 

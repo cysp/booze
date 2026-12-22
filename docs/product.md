@@ -1,5 +1,7 @@
 # Booze Product Requirements
 
+> Historical reference for the pre-switch application. Use the [personal cellar design](cellar-mcp-design.md) and [implementation checklist](cellar-implementation-plan.md) for the replacement.
+
 ## Product Summary
 
 Booze is a private, browser-based wine cellar catalogue for non-technical users. It tracks storage sites, storage locations, wineries, collapsed wine-vintage records, grape constituents, physical bottles, drinking windows, source details, label text, and notes. The app is mobile-first because bottles are usually entered, moved, or checked while standing near a rack, fridge, or box.
