@@ -1263,7 +1263,7 @@ test("can photograph the next wine while the previous one is processing", async 
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPhotos(page);
-  const choose = page.getByRole("button", { name: "Choose bottle photos" });
+  const choose = page.getByRole("button", { name: "Choose photos" });
   await expect(choose).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("phone-acquisition.png"), fullPage: true });
   await expect(choose).toBeInViewport();
