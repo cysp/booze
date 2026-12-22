@@ -2,6 +2,13 @@ export type { BoozeDatabase } from "./client.ts";
 export { createD1Client } from "./client.ts";
 export {
   additionReceipts,
+  cellarAnnotations,
+  cellarAnnotationTargets,
+  cellarBeverages,
+  cellarBottles,
+  cellarEvidence,
+  cellarLocations,
+  cellarOperations,
   bottleCaptureImages,
   bottleCaptureRuns,
   bottleCaptures,
