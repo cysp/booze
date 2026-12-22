@@ -1002,6 +1002,8 @@ test("keeps a representative large catalogue scrollable and focusable", async ({
   const firstRevealedCard = cards.nth(50);
   await expect(firstRevealedCard).toBeFocused();
   await page.keyboard.press("Tab");
+  await expect(firstRevealedCard.getByRole("button", { name: "Edit window" })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(firstRevealedCard.getByRole("button", { name: "View details" })).toBeFocused();
   await page.getByRole("button", { name: "Load more", exact: true }).click();
   await expect(cards).toHaveCount(150);
