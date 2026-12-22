@@ -1,5 +1,7 @@
 # Cellar redesign
 
+> Historical reference for the pre-switch application. Use the [personal cellar design](cellar-mcp-design.md) and [implementation checklist](cellar-implementation-plan.md) for the replacement.
+
 This is the target experience for subsequent releases. [Product requirements](product.md) describe what ships. Use the [delivery backlog](backlog.md) for sequencing and release evidence.
 
 ## Find and use bottles

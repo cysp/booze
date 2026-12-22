@@ -1,5 +1,7 @@
 # Implementation status
 
+> Historical reference for the pre-switch application. Use the [personal cellar design](cellar-mcp-design.md) and [implementation checklist](cellar-implementation-plan.md) for the replacement.
+
 Booze is a private mobile-first wine-cellar catalogue with a React/Vite browser application and one Cloudflare Worker. `packages/db` contains the Drizzle schema and append-only D1 migrations. See [product intent](product.md) for maintained domain contracts and the [historical project audit](audit.md) for earlier findings.
 
 ## Available workflows
