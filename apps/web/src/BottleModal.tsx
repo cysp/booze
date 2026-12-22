@@ -2,18 +2,12 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactElement,
-  type SubmitEvent,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { useForm } from "react-hook-form";
 import { formatWineLabel, hasWineIdentity } from "../shared/wine-identity.ts";
 import { wineOptionLabel, type WineOption } from "../shared/wine-options.ts";
 import {
+  BrandAndGrapes,
   BottleFactFields,
   BottleStorageFields,
   WineIdentityFields,
@@ -35,7 +29,7 @@ import { missingBottleLocation } from "./bottle-location.ts";
 import { BottleEditReview } from "./BottleEditReview.tsx";
 import type { EditDraft } from "./bottle-review.ts";
 import { BlendImpact, BottleChanges } from "./BottleChanges.tsx";
-import { WineMatches, WineComparison } from "./WineMatches.tsx";
+import { useWineMatches, WineMatches, WineComparison } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import {
   awardInputsForItem,
@@ -148,6 +142,15 @@ function fieldsForAction(
   const originalForm = ["correct-wine", "edit-bottle"].includes(kind) ? defaults : undefined;
 
   return {
+    newWine: kind === "add" && wineEditable,
+    showNotes: [
+      defaults.position,
+      defaults.bottleNotes,
+      defaults.bottleNumber,
+      defaults.lotCode,
+      defaults.barcode,
+    ].some(Boolean),
+
     wineEditable,
     wineFacts,
     unidentified,
@@ -159,7 +162,7 @@ function fieldsForAction(
       missingBottleLocation(form.siteId, form.storageLocationId, locations),
     bottle: ["add", "edit-bottle"].includes(kind),
     picker,
-    matches: !retryUnchanged && picker,
+    matchWine: !retryUnchanged && picker && wineEditable ? wineFacts : undefined,
     excludedId: kind === "reassign" ? action.item.wineVintageId : undefined,
   };
 }
@@ -225,9 +228,16 @@ function initialDraft(action: BottleFormAction, recovery?: BottleDraft) {
   const sharedItem = action.kind === "correct-wine" ? action.item : undefined;
   const originalReviews = criticReviewInputsForItem(sharedItem);
   const originalAwards = awardInputsForItem(sharedItem);
+  const form = recovery?.form ?? actionDefaults(action);
+  // The former year selector allowed incomplete drafts. Never rewrite a pending operation.
+  const incompleteYear =
+    action.kind === "add" &&
+    recovery?.operationId === undefined &&
+    form.vintageStatus === "year" &&
+    form.vintageYear.trim() === "";
   return {
     draftAction: action,
-    defaults: recovery?.form ?? actionDefaults(action),
+    defaults: incompleteYear ? { ...form, vintageStatus: "unknown" as const } : form,
     originalReviews,
     originalAwards,
     criticReviews: recovery?.criticReviews ?? originalReviews,
@@ -367,7 +377,7 @@ function WineChoice({
       </section>
     );
   }
-  return (
+  const picker = (
     <WineRecordPicker
       siteId={siteId}
       selected=""
@@ -379,6 +389,22 @@ function WineChoice({
         onChange(option);
       }}
     />
+  );
+  return action.kind === "add" ? <WineSearch>{picker}</WineSearch> : picker;
+}
+
+function WineSearch({ children }: { readonly children: ReactElement }): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="form-section"
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary>Search wines</summary>
+      {open ? children : null}
+    </details>
   );
 }
 
@@ -492,10 +518,22 @@ function BottleForm({
   const fieldsDisabled = [controlsDisabled, retryUnchanged, locked].some(Boolean);
   const legacyRetry = retryUnchanged && retryOperationId === legacyOperationId;
 
-  const saveDisabled = [controlsDisabled, locked, fields.missingLocation, invalidSplit].some(
-    Boolean,
-  );
+  const lookup = useWineMatches(values.siteId, fields.matchWine, getAuthHeaders, {
+    excludedId: fields.excludedId,
+  });
+  const saveDisabled = [
+    fields.newWine && lookup.state === "checking",
+    controlsDisabled,
+    locked,
+    fields.missingLocation,
+    invalidSplit,
+  ].some(Boolean);
   const { wineEditable, wineFacts, unidentified, originalForm } = fields;
+  const adding = draftAction.kind === "add";
+  const newWine = fields.newWine;
+  function saveVariant() {
+    return newWine && !retryUnchanged && lookup.state !== "clear" ? "secondary" : "primary";
+  }
   function revealErrors(): void {
     if (advancedRef.current !== null) advancedRef.current.open = true;
     requestAnimationFrame(() => {
@@ -573,13 +611,13 @@ function BottleForm({
     onClose(values.siteId);
   }
 
-  async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
+  async function save(): Promise<void> {
     if (pendingRef.current || saveDisabled) return;
     pendingRef.current = true;
     setIsPending(true);
     setFailure(undefined);
     try {
-      await submit(event);
+      await submit();
     } catch {
       setFailure({
         ok: false,
@@ -590,6 +628,82 @@ function BottleForm({
       pendingRef.current = false;
       setIsPending(false);
     }
+  }
+
+  const wineChoice = fields.picker ? (
+    <WineChoice
+      action={draftAction}
+      siteId={values.siteId}
+      wine={wine}
+      getAuthHeaders={getAuthHeaders}
+      onChange={setWine}
+    />
+  ) : null;
+
+  function renderWineFields() {
+    return (
+      <>
+        <WineIdentityFields
+          adding={adding}
+          control={control}
+          originalForm={originalForm}
+          setValue={setValue}
+          watch={watch}
+        />
+        {adding && unidentified ? null : (
+          <p className="field-hint">Catalogue title: {formatWineLabel(wineFacts)}</p>
+        )}
+        {draftAction.kind === "add" ? null : (
+          <BlendImpact
+            original={draftAction.item}
+            grapes={values.grapeVarieties}
+            reassign={draftAction.kind === "reassign"}
+          />
+        )}
+        {unidentified ? (
+          <p className="field-hint">
+            Enter a winery or brand and a name, grape or appellation. You can also identify this
+            wine later.
+          </p>
+        ) : null}
+        {fields.matchWine ? (
+          <WineMatches
+            lookup={lookup}
+            wine={wineFacts}
+            getAuthHeaders={getAuthHeaders}
+            disabled={controlsDisabled}
+            onSelect={setWine}
+          />
+        ) : null}
+        <div className={adding ? "wine-tools" : "form-stack"}>
+          <details ref={advancedRef} className="form-section">
+            <summary>{adding ? "More wine details" : "Wine reference and evidence"}</summary>
+            {adding ? <BrandAndGrapes control={control} watch={watch} setValue={setValue} /> : null}
+            <p className="field-hint">
+              Add origin, style, drinking advice, label text, sources, reviews and awards.
+            </p>
+            <WineReferenceFields control={control} originalForm={originalForm} />
+            <CriticReviewFields
+              errors={reviewErrors}
+              reviews={criticReviews}
+              onChange={(next) => {
+                setCriticReviews(next);
+                setReviewErrors([]);
+              }}
+            />
+            <AwardFields
+              errors={awardErrors}
+              awards={awards}
+              onChange={(next) => {
+                setAwards(next);
+                setAwardErrors([]);
+              }}
+            />
+          </details>
+          {newWine ? wineChoice : null}
+        </div>
+      </>
+    );
   }
 
   function changeOpen(open: boolean): void {
@@ -615,7 +729,7 @@ function BottleForm({
           className="form-stack"
           onSubmit={(event) => {
             event.preventDefault();
-            void save(event);
+            if (!adding) void save();
           }}
         >
           {retryUnchanged ? (
@@ -638,8 +752,14 @@ function BottleForm({
               }}
             />
           ) : null}
-          <fieldset className="form-stack bottle-form-fields" disabled={fieldsDisabled}>
+          <fieldset
+            className="form-stack bottle-form-fields"
+            data-adding={adding || undefined}
+            disabled={fieldsDisabled}
+          >
             <ActionExplanation action={draftAction} reviewing={locked} />
+            {newWine ? null : wineChoice}
+            {wineEditable ? renderWineFields() : null}
             {fields.storage ? (
               <BottleStorageFields
                 control={control}
@@ -647,7 +767,8 @@ function BottleForm({
                 watch={watch}
                 locations={locations}
                 sites={sites}
-                adding={draftAction.kind === "add"}
+                adding={adding}
+
                 onSiteChange={() => {
                   setAllocation((current) => ({
                     ...current,
@@ -662,79 +783,13 @@ function BottleForm({
                 }}
               />
             ) : null}
-            {fields.picker ? (
-              <WineChoice
-                action={draftAction}
-                siteId={values.siteId}
-                wine={wine}
-                getAuthHeaders={getAuthHeaders}
-                onChange={setWine}
-              />
-            ) : null}
-            {wineEditable ? (
-              <>
-                <WineIdentityFields
-                  control={control}
-                  originalForm={originalForm}
-                  setValue={setValue}
-                  watch={watch}
-                />
-                <p>Catalogue title: {formatWineLabel(wineFacts)}</p>
-                {draftAction.kind === "add" ? null : (
-                  <BlendImpact
-                    original={draftAction.item}
-                    grapes={values.grapeVarieties}
-                    reassign={draftAction.kind === "reassign"}
-                  />
-                )}
-                {unidentified ? (
-                  <p>
-                    Wine details are incomplete. Choose “Save as unidentified wine” to save now and
-                    complete them later.
-                  </p>
-                ) : null}
-                {fields.matches ? (
-                  <WineMatches
-                    siteId={values.siteId}
-                    wine={wineFacts}
-                    getAuthHeaders={getAuthHeaders}
-                    excludedId={fields.excludedId}
-                    disabled={controlsDisabled}
-                    onSelect={setWine}
-                  />
-                ) : null}
-                <details ref={advancedRef} className="form-section">
-                  <summary>Wine reference and evidence</summary>
-                  <p className="field-hint">
-                    Edit origin, style, drinking advice, label text, source notes, critic reviews
-                    and awards deliberately.
-                  </p>
-                  <WineReferenceFields control={control} originalForm={originalForm} />
-                  <CriticReviewFields
-                    errors={reviewErrors}
-                    reviews={criticReviews}
-                    onChange={(next) => {
-                      setCriticReviews(next);
-                      setReviewErrors([]);
-                    }}
-                  />
-                  <AwardFields
-                    errors={awardErrors}
-                    awards={awards}
-                    onChange={(next) => {
-                      setAwards(next);
-                      setAwardErrors([]);
-                    }}
-                  />
-                </details>
-              </>
-            ) : null}
             {fields.bottle ? (
               <BottleFactFields
-                repeating={isRepeat(draftAction, wine)}
+                includePosition={adding && values.storageLocationId !== ""}
+                showNotes={fields.showNotes}
                 control={control}
                 originalForm={originalForm}
-                adding={draftAction.kind === "add"}
+                adding={adding}
               />
             ) : null}
             {draftAction.kind === "add" && !legacyRetry ? (
@@ -763,8 +818,15 @@ function BottleForm({
                 isDisabled={saveDisabled}
                 isLoading={isBusy}
                 label={saveLabel(draftAction.kind, unidentified)}
-                type="submit"
-                variant="primary"
+                {...(adding
+                  ? {
+                      type: "button" as const,
+                      onClick: () => {
+                        void save();
+                      },
+                    }
+                  : { type: "submit" as const })}
+                variant={saveVariant()}
               />
             </div>
           </div>

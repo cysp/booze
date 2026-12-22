@@ -35,9 +35,17 @@ function matchBody(siteId: string, wine: WineInput): string | null {
   return parsed.success ? JSON.stringify(parsed.data) : null;
 }
 
-function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, retry: number) {
+function useMatches(
+  body: string | null,
+  getAuthHeaders: AuthHeadersProvider,
+  retry: number,
+  delay: number,
+) {
   // Each committed query owns its result, even across an A → B → A edit.
-  const request = useMemo(() => ({ body, getAuthHeaders, retry }), [body, getAuthHeaders, retry]);
+  const request = useMemo(
+    () => ({ body, getAuthHeaders, retry, delay }),
+    [body, getAuthHeaders, retry, delay],
+  );
   const [result, setResult] = useState<{
     readonly request: typeof request;
     readonly data: readonly WineMatch[] | null;
@@ -45,7 +53,13 @@ function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, re
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     async function read(): Promise<void> {
+      // A stalled advisory read must leave the same escape route as a failed one.
+      deadline = setTimeout(() => {
+        controller.abort();
+        setResult({ request, data: null });
+      }, 5000);
       try {
         const headers = await request.getAuthHeaders();
         if (signal.aborted) return;
@@ -60,6 +74,8 @@ function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, re
         if (!signal.aborted) setResult({ request, data });
       } catch {
         if (!signal.aborted) setResult({ request, data: null });
+      } finally {
+        clearTimeout(deadline);
       }
     }
     const timer =
@@ -67,25 +83,62 @@ function useMatches(body: string | null, getAuthHeaders: AuthHeadersProvider, re
         ? undefined
         : setTimeout(() => {
             void read();
-          }, 250);
+          }, request.delay);
     return () => {
       clearTimeout(timer);
+      clearTimeout(deadline);
       controller.abort();
     };
   }, [request]);
   return result?.request === request ? result.data : undefined;
 }
 
+type MatchLookup = {
+  readonly matches: readonly WineMatch[];
+  readonly state: "inactive" | "checking" | "failed" | "clear" | "found";
+  readonly retry: () => void;
+};
+export function useWineMatches(
+  siteId: string,
+  wine: WineInput | undefined,
+  getAuthHeaders: AuthHeadersProvider,
+  {
+    excludedId,
+    editing = true,
+  }: { readonly excludedId?: string | undefined; readonly editing?: boolean } = {},
+): MatchLookup {
+  const [retry, setRetry] = useState(0);
+  const body = wine === undefined ? null : matchBody(siteId, wine);
+  const data = useMatches(body, getAuthHeaders, retry, editing ? 250 : 0);
+  const matches =
+    data?.filter((match) => match.siteId === siteId && match.wineVintageId !== excludedId) ?? [];
+  return {
+    matches,
+    state:
+      body === null
+        ? "inactive"
+        : data === undefined
+          ? "checking"
+          : data === null
+            ? "failed"
+            : matches.length > 0
+              ? "found"
+              : "clear",
+    retry: () => {
+      setRetry((value) => value + 1);
+    },
+  };
+}
+
 export function WineMatches({
+  lookup,
   intake,
-  siteId,
   wine,
   getAuthHeaders,
   disabled,
-  excludedId,
   onSelect,
 }: {
-  readonly siteId: string;
+  readonly lookup: MatchLookup;
   readonly wine: WineInput;
   readonly getAuthHeaders: AuthHeadersProvider;
   readonly disabled: boolean;
@@ -96,20 +149,17 @@ export function WineMatches({
         readonly onConfirm: (option: WineOption) => Promise<void>;
       }
     | undefined;
-  readonly excludedId?: string | undefined;
   readonly onSelect: (wine: WineOption) => void;
 }): ReactElement | null {
-  const [retry, setRetry] = useState(0);
-  const body = matchBody(siteId, wine);
-  const data = useMatches(body, getAuthHeaders, retry);
-  if (body === null) return intake?.unmatched ?? null;
-  if (data === undefined)
+  const { matches, state, retry } = lookup;
+  if (state === "inactive") return intake?.unmatched ?? null;
+  if (state === "checking")
     return (
       <p className="field-hint" role="status">
         Checking for similar wines…
       </p>
     );
-  if (data === null)
+  if (state === "failed")
     return (
       <div className="form-stack">
         {intake?.unmatched}
@@ -120,15 +170,10 @@ export function WineMatches({
           label="Retry wine matches"
           variant="secondary"
           isDisabled={disabled}
-          onClick={() => {
-            setRetry((value) => value + 1);
-          }}
+          onClick={retry}
         />
       </div>
     );
-  const matches = data.filter(
-    (match) => match.siteId === siteId && match.wineVintageId !== excludedId,
-  );
   if (matches.length === 0)
     return (
       intake?.unmatched ?? (

@@ -92,6 +92,7 @@ export type CaptureSubmitResult =
     }
   | {
       readonly kind: "submitted";
+      readonly captureId?: string | undefined;
       readonly message: string;
     }
   | {
@@ -104,11 +105,44 @@ export type CaptureSubmitResult =
       readonly message: string;
     };
 
-export function CaptureArea({
+export function CaptureArea(props: CaptureAreaProps): ReactElement {
+  const photos = useCapturePhotos(props.form.siteId);
+  if (photos.restoring) return <p role="status">Checking for unfinished captures…</p>;
+  const {
+    linkedCapture,
+    locations,
+    sites,
+    onShowAll,
+    getAuthHeaders,
+    writableSiteIds,
+    onOpenBottle,
+    onImport,
+    onSaveReview,
+  } = props;
+  const destination: CaptureDestination = (capture) => storagePath(capture, locations, sites);
+  if (linkedCapture)
+    return (
+      <LinkedCaptureReview
+        key={linkedCapture.id}
+        link={linkedCapture}
+        locations={locations}
+        destination={destination}
+        onShowAll={onShowAll}
+        getAuthHeaders={getAuthHeaders}
+        writableSiteIds={writableSiteIds}
+        onOpenBottle={onOpenBottle}
+        onImport={onImport}
+        onSaveReview={onSaveReview}
+      />
+    );
+  return <CaptureWorkspace {...props} photos={photos} destination={destination} />;
+}
+
+function CaptureWorkspace({
+  photos,
   unfinished = false,
   focusQueue = false,
-  linkedCapture,
-  onShowAll,
+  destination,
   onConfirmWine,
   onAddBottle,
   captures,
@@ -136,27 +170,59 @@ export function CaptureArea({
   onSaveReview,
   onRetry,
   onSubmit,
-}: CaptureAreaProps): ReactElement {
-  const photos = useCapturePhotos(form.siteId);
+}: CaptureAreaProps & {
+  readonly destination: CaptureDestination;
+  readonly photos: ReturnType<typeof useCapturePhotos>;
+}): ReactElement {
+  const { resumeReviews, forgetReview } = useCaptureReviews();
+  const [opened, setOpened] = useState<ReadonlyMap<string, CaptureSummary>>(resumeReviews);
+  const submittedId = photos.result?.kind === "submitted" ? photos.result.captureId : undefined;
+  const latest = captures.find(
+    (item) =>
+      item.id === submittedId && item.siteId === form.siteId && item.status === "needs_review",
+  );
+
+  function showDetails(capture: CaptureSummary, open: boolean) {
+    if (!open) forgetReview(capture.id);
+    if (capture.id === submittedId) photos.clearResult();
+    setOpened((current) => {
+      const next = new Map(current);
+      if (open) next.set(capture.id, capture);
+      else next.delete(capture.id);
+      return next;
+    });
+    if (open) captureCard(capture.id)?.focus({ preventScroll: true });
+  }
   const delivery = useDelivery();
-  const destination = (capture: CaptureSummary | CaptureResource) =>
-    storagePath(capture, locations, sites);
-  if (photos.restoring) return <p role="status">Checking for unfinished captures…</p>;
-  if (linkedCapture)
+
+  function reviewShortcut() {
+    if (latest)
+      return (
+        <Button
+          label="Review latest photos"
+          variant="secondary"
+          onClick={() => {
+            showDetails(latest, true);
+          }}
+        />
+      );
+    if (!counts.actionable && !counts.processing) return null;
     return (
-      <LinkedCaptureReview
-        key={linkedCapture.id}
-        link={linkedCapture}
-        locations={locations}
-        destination={destination}
-        onShowAll={onShowAll}
-        getAuthHeaders={getAuthHeaders}
-        writableSiteIds={writableSiteIds}
-        onOpenBottle={onOpenBottle}
-        onImport={onImport}
-        onSaveReview={onSaveReview}
+      <Button
+        variant="secondary"
+        label={
+          counts.actionable > 0
+            ? `Review photos (${counts.actionable})`
+            : `Processing (${counts.processing})`
+        }
+        onClick={() => {
+          if (view === "all") onViewChange?.("action");
+          document.querySelector<HTMLElement>("#capture-queue")?.focus();
+        }}
       />
     );
+  }
+
   return (
     <section className="workspace intake-workspace" aria-labelledby="capture-title">
       <div className="workspace-header">
@@ -166,20 +232,7 @@ export function CaptureArea({
           </h2>
         </div>
         <div className="card-actions">
-          {counts.actionable + counts.processing > 0 ? (
-            <Button
-              variant="secondary"
-              label={
-                counts.actionable > 0
-                  ? `Review photos (${counts.actionable})`
-                  : `Processing (${counts.processing})`
-              }
-              onClick={() => {
-                if (view === "all") onViewChange?.("action");
-                document.querySelector<HTMLElement>("#capture-queue")?.focus();
-              }}
-            />
-          ) : null}
+          {reviewShortcut()}
           {writableSiteIds.size > 0 &&
           delivery.deliveryId === undefined &&
           !photos.retryUnchanged ? (
@@ -215,6 +268,8 @@ export function CaptureArea({
       )}
 
       <CaptureDashboard
+        opened={opened}
+        showDetails={showDetails}
         focusQueue={focusQueue}
         captures={captures}
         counts={counts}
@@ -459,11 +514,7 @@ function CaptureForm({
         </p>
       ) : null}
       <IntakeDelivery form={form} setForm={setForm} locked={locked} />
-      {withPhotos ? (
-        <p className="field-hint">
-          Review these photos before confirming stock. Sending adds no bottles.
-        </p>
-      ) : null}
+      {withPhotos ? <p className="field-hint">Sending photos adds no bottles.</p> : null}
       {confirmation ? (
         <ConfirmSelection
           form={form}
@@ -879,8 +930,7 @@ function PhotoPicker({
       )}
       {files.length > 0 || photos.recoveryMessage !== null ? (
         <p className="field-hint">
-          {photos.recoveryMessage ??
-            "Unfinished photos can be recovered in this tab for up to 24 hours."}
+          {photos.recoveryMessage ?? "Recoverable in this tab for up to 24 hours."}
         </p>
       ) : null}
     </>
@@ -938,6 +988,8 @@ function hideEmptyQueue(
 }
 
 function CaptureDashboard({
+  opened,
+  showDetails,
   focusQueue,
   captures,
   counts,
@@ -958,6 +1010,8 @@ function CaptureDashboard({
   onSaveReview,
   onRetry,
 }: {
+  readonly opened: ReadonlyMap<string, CaptureSummary>;
+  readonly showDetails: (capture: CaptureSummary, open: boolean) => void;
   readonly focusQueue: boolean;
   readonly captures: readonly CaptureSummary[];
   readonly counts: CaptureCounts;
@@ -980,8 +1034,6 @@ function CaptureDashboard({
 }): ReactElement {
   const [localView, setLocalView] = useState(view);
   const actualView = onViewChange === undefined ? localView : view;
-  const { resumeReviews, forgetReview } = useCaptureReviews();
-  const [opened, setOpened] = useState<ReadonlyMap<string, CaptureSummary>>(resumeReviews);
   const [keepQueue, setKeepQueue] = useState(false);
   const [deletingCapture, setDeletingCapture] = useState<CaptureSummary | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1072,13 +1124,7 @@ function CaptureDashboard({
                 setDeletingCapture(target);
               }}
               onOpenedChange={(isOpen) => {
-                if (!isOpen) forgetReview(capture.id);
-                setOpened((current) => {
-                  const next = new Map(current);
-                  if (isOpen) next.set(capture.id, capture);
-                  else next.delete(capture.id);
-                  return next;
-                });
+                showDetails(capture, isOpen);
               }}
               onRetry={onRetry}
             />
@@ -1109,14 +1155,7 @@ function CaptureDashboard({
           onAction={async () => {
             const deletedId = deletingCapture.id;
             const deleted = await onDelete(deletedId);
-            if (deleted) {
-              forgetReview(deletedId);
-              setOpened((current) => {
-                const next = new Map(current);
-                next.delete(deletedId);
-                return next;
-              });
-            }
+            if (deleted) showDetails(deletingCapture, false);
             return deleted;
           }}
           onOpenChange={(isOpen) => {
@@ -1173,6 +1212,14 @@ function CaptureCard({
   const issue = currentCapture.errorMessage ?? detail?.latestRun?.errorMessage ?? "";
   const { status } = currentCapture;
   const canReview = status === "needs_review" || status === "failed";
+  // A retained review or a background refresh must never take focus from the next wine.
+  const cardRef = useRef<HTMLElement>(null);
+  const loaded = detail !== null;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (opened && card && document.activeElement === card)
+      card.scrollIntoView?.({ block: "start" });
+  }, [opened, loaded]);
   const queuedStartUnconfirmed =
     status === "queued" && (currentCapture.errorMessage ?? "").trim() !== "";
   const deletable =
@@ -1211,6 +1258,7 @@ function CaptureCard({
   return (
     <article
       className={`capture-card capture-${status}`}
+      ref={cardRef}
       data-capture-id={capture.id}
       tabIndex={-1}
     >
@@ -1221,46 +1269,56 @@ function CaptureCard({
         </div>
         <Badge label={captureStatus(status).label} variant={captureStatus(status).badge} />
       </div>
-      <div className="capture-thumbnails">
-        {detail === null ? (
-          capture.previewImage === null ? null : (
-            <Thumbnail
-              alt="Bottle photo preview"
-              label={`${capture.imageCount} photos`}
-              src={capture.previewImage.imageUrl}
-            />
-          )
-        ) : (
-          detail.images.map((image) => (
-            <CaptureThumbnail
-              image={image}
-              key={image.imageAssetId}
-              captureId={capture.id}
-              getAuthHeaders={getAuthHeaders}
-            />
-          ))
-        )}
-      </div>
-      <dl>
-        <div>
-          <dt>{status === "imported" ? "Originally imported" : "Quantity"}</dt>
-          <dd>{capture.quantity}</dd>
+      <div className="capture-media">
+        <div className="capture-thumbnails">
+          {detail === null ? (
+            capture.previewImage === null ? null : (
+              <Thumbnail
+                alt="Bottle photo preview"
+                label={`${capture.imageCount} photos`}
+                src={capture.previewImage.imageUrl}
+              />
+            )
+          ) : (
+            detail.images.map((image) => (
+              <CaptureThumbnail
+                image={image}
+                key={image.imageAssetId}
+                captureId={capture.id}
+                getAuthHeaders={getAuthHeaders}
+              />
+            ))
+          )}
         </div>
-        {detail === null || canReview ? null : (
+        <dl>
           <div>
-            <dt>Candidate</dt>
-            <dd>{candidateLabel(detail.reviewCandidate ?? detail.latestRun?.importCandidate)}</dd>
+            <dt>{status === "imported" ? "Originally imported" : "Quantity"}</dt>
+            <dd>{capture.quantity}</dd>
           </div>
-        )}
-        {issue === "" ? null : (
-          <div>
-            <dt>Issue</dt>
-            <dd>
-              <CaptureIssue message={issue} />
-            </dd>
-          </div>
-        )}
-      </dl>
+          {detail === null || canReview ? null : (
+            <div>
+              <dt>Candidate</dt>
+              <dd>{candidateLabel(detail.reviewCandidate ?? detail.latestRun?.importCandidate)}</dd>
+            </div>
+          )}
+          {issue === "" ? null : (
+            <div>
+              <dt>Issue</dt>
+              <dd>
+                <CaptureIssue message={issue} />
+              </dd>
+            </div>
+          )}
+        </dl>
+        <Button
+          variant={opened ? "ghost" : "secondary"}
+          label={opened ? "Close details" : canReview ? "Review capture" : "View capture details"}
+          isDisabled={opened && (hasUnsavedReview || isReviewBusy || retryState === "pending")}
+          onClick={() => {
+            onOpenedChange(!opened);
+          }}
+        />
+      </div>
       <ImportedCaptureReviewNotice status={status} hasUnsavedReview={hasUnsavedReview} />
       {queuedStartUnconfirmed ? (
         <p>
@@ -1268,14 +1326,6 @@ function CaptureCard({
           same capture.
         </p>
       ) : null}
-      <Button
-        variant={opened ? "ghost" : "secondary"}
-        label={opened ? "Close details" : canReview ? "Review capture" : "View capture details"}
-        isDisabled={opened && (hasUnsavedReview || isReviewBusy || retryState === "pending")}
-        onClick={() => {
-          onOpenedChange(!opened);
-        }}
-      />
       {detailLoad?.status === "loading" && detail === null ? (
         <p role="status">Loading capture details…</p>
       ) : null}

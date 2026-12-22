@@ -1,4 +1,5 @@
 // oxlint-disable import/max-dependencies -- Capture behavior tests exercise summaries, canonical detail, actions, files, and accessibility.
+import { enabledButton } from "./test/enabledButton.ts";
 import { captureSummarySchema } from "../shared/capture-read-resources.ts";
 import type { WineMatch } from "../shared/wine-matches.ts";
 import type { WineOption } from "../shared/wine-options.ts";
@@ -188,11 +189,12 @@ it("shows actionable import errors on the affected capture", async () => {
   const onImport = vi.fn<CaptureImportAction>(async () => ({ ok: false, message }));
   renderCapture({ captures: [captureFixture({ latestRun: incompleteRun })], onImport });
   await openReview(user);
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 0,
   });
   expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByRole("group", { name: "Confirm stock" })).toHaveFocus();
 });
 
 it("passes an existing wine selection through the import action", async () => {
@@ -323,6 +325,27 @@ afterEach(() => {
 });
 
 describe("CaptureArea photo picker", () => {
+  it("opens the submitted capture even when another review is listed first", async () => {
+    const user = userEvent.setup();
+    renderCapture({
+      captures: [captureFixture({ id: "other" }), captureFixture({ id: "latest" })],
+      onSubmit: async () => ({
+        kind: "submitted",
+        captureId: "latest",
+        message: "Ready for review",
+      }),
+    });
+    await user.upload(screen.getByLabelText(/Bottle photos/u), photo("front.jpg"));
+    await user.click(screen.getByRole("button", { name: "Send photos for review" }));
+    await user.click(await screen.findByRole("button", { name: "Review latest photos" }));
+    expect(document.activeElement).toHaveAttribute("data-capture-id", "latest");
+    expect(
+      (await screen.findByRole("textbox", { name: "Producer / winery" })).closest(
+        "[data-capture-id]",
+      ),
+    ).toHaveAttribute("data-capture-id", "latest");
+    expect(screen.queryByText("Ready for review")).not.toBeInTheDocument();
+  });
   it("opens retained original photos for checking label evidence", async () => {
     const user = userEvent.setup();
     renderCapture({
@@ -562,7 +585,7 @@ it("saves manual corrections separately and requires an explicit revision-aware 
   expect(onImport).not.toHaveBeenCalled();
   await user.click(screen.getByText("Original extracted facts"));
   expect(screen.getByText("RIKARD Wines")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 1,
   });
@@ -896,7 +919,7 @@ it("opens the exact off-page capture and confirms only its current revision", as
   ).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Bottle size (ml)" })).toHaveValue("1500");
   expect(onImport).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(onImport).toHaveBeenCalledExactlyOnceWith(target.id, undefined, {
     expectedReviewRevision: 4,
   });
@@ -1039,7 +1062,7 @@ it.each(["link", "dashboard"])(
     const { rerender } = renderCapture(destination === "link" ? dashboard : linked);
     if (destination === "link") await openReview(user);
     const confirm = { name: "Add bottles as new wine" };
-    await user.click(await screen.findByRole("button", confirm));
+    await user.click(await enabledButton(confirm.name));
     expect(onImport).toHaveBeenCalledOnce();
     rerender(captureElement(destination === "link" ? linked : { captures: [], onImport }));
     await screen.findByRole("textbox", { name: "Bottle notes" });
@@ -1089,7 +1112,7 @@ it("holds the save lock across remounts and uses the acknowledged revision even 
   await user.type(notes, " change");
   await user.click(screen.getByRole("button", { name: "Discard unsaved corrections" }));
   expect(notes).toHaveValue("local");
-  await user.click(screen.getByRole("button", { name: "Add bottles as new wine" }));
+  await user.click(await enabledButton("Add bottles as new wine"));
   expect(onImport).toHaveBeenCalledExactlyOnceWith("capture-1", undefined, {
     expectedReviewRevision: 1,
   });

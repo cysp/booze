@@ -31,7 +31,8 @@ import { useDelivery } from "./Delivery.tsx";
 import { initialAllocation, prepareAllocation } from "./allocation-draft.ts";
 import { AllocationFields } from "./AllocationFields.tsx";
 import { useReviewDraft } from "./CaptureDrafts.tsx";
-import { hasWineIdentity } from "../shared/wine-identity.ts";
+import { candidateIssueReason } from "../shared/catalogue-inputs.ts";
+import { formatWineLabel, hasWineIdentity } from "../shared/wine-identity.ts";
 import { loadWine } from "./wine-detail.ts";
 import { wineOptionLabel, wineOptionSchema, type WineOption } from "../shared/wine-options.ts";
 import {
@@ -43,7 +44,7 @@ import {
   stringValues,
   validationIssues,
 } from "./capture-facts.ts";
-import { WineMatches, WineComparison, WineDifferences } from "./WineMatches.tsx";
+import { useWineMatches, WineMatches, WineComparison, WineDifferences } from "./WineMatches.tsx";
 import { WineRecordPicker } from "./WineRecordPicker.tsx";
 import type { AuthHeadersProvider } from "./useReadPage.ts";
 import { GrapeVarietiesInput } from "./GrapeVarietiesInput.tsx";
@@ -142,6 +143,10 @@ export function CaptureReview({
   const review = useReviewDraft(summary, { draft: saved, revision: capture.reviewRevision });
   const { draft, revision, dirty, pending } = review;
   const pendingRef = useRef(false);
+  const correctionActions = useRef<HTMLDivElement>(null);
+  const editor = useRef<HTMLElement>(null);
+  const stockActions = useRef<HTMLDivElement>(null);
+  const confirmation = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState<{ readonly text: string; readonly error: boolean } | null>(
     null,
   );
@@ -188,6 +193,10 @@ export function CaptureReview({
   async function save(): Promise<void> {
     if (blocked || !needsSave || pendingRef.current) return;
     if (problems.length > 0) {
+      correctionActions.current
+        ?.closest(".review-editor")
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
       setMessage({ error: true, text: "Check the highlighted fields before saving." });
       return;
     }
@@ -199,6 +208,10 @@ export function CaptureReview({
         request.failed();
         setMessage({ error: true, text: result.message });
         return;
+      }
+      if (correctionActions.current?.contains(document.activeElement) === true) {
+        confirmation.current?.focus({ preventScroll: true });
+        confirmation.current?.scrollIntoView?.({ block: "start" });
       }
       request.saved({
         draft: reviewDraft(result.reviewCandidate, original),
@@ -222,6 +235,7 @@ export function CaptureReview({
   async function importWine(wine?: WineOption, allowUnidentified = false): Promise<void> {
     if (!canAdd || pendingRef.current || (wine === undefined && invalidWine)) return;
     pendingRef.current = true;
+    stockActions.current?.focus({ preventScroll: true });
     const request = review.begin();
     setMessage(null);
     try {
@@ -292,7 +306,7 @@ export function CaptureReview({
     return (
       <div>
         {canWrite && plan.total > 0 ? (
-          <p>
+          <p className="field-hint">
             Check the photos, then confirm adding {plan.total}{" "}
             {plan.total === 1 ? "bottle" : "bottles"} to inventory.
           </p>
@@ -327,24 +341,24 @@ export function CaptureReview({
       </div>
     );
   }
-  function renderConfirmation(): ReactElement {
+  function renderMessage(at: "corrections" | "saved" | "import") {
+    if (message === null) return null;
+    const location =
+      needsSave || canLoadNewerCorrections ? "corrections" : message.error ? "import" : "saved";
+    if (at !== location) return null;
     return (
-      <>
-        {renderAllocation()}
-
-        {draft.bottle["volumeMl"]?.trim() === "" && !volumeRequired ? (
-          <p>No size recorded. These bottles will use 750 mL by default.</p>
-        ) : null}
-        {invalidBottle ? (
-          <p>Correct the bottle details before adding to any wine.</p>
-        ) : invalidWine ? (
-          <p>
-            Check the highlighted wine details
-            {canAdd ? " or choose an existing wine to keep its shared details" : ""}.
-          </p>
-        ) : needsSavedCandidate ? (
-          <p>Save these details before adding this capture to inventory.</p>
-        ) : null}
+      <Banner
+        aria-live="polite"
+        status={message.error ? "error" : "success"}
+        title={message.text}
+      />
+    );
+  }
+  function renderCorrections(): ReactElement {
+    if (!needsSave && !canLoadNewerCorrections) return <></>;
+    return (
+      <div ref={correctionActions} className="review-corrections">
+        {renderMessage("corrections")}
         {dirty || (canLoadNewerCorrections && review.allocation !== undefined) ? (
           <div>
             <p role="status">Unsaved corrections.</p>
@@ -361,23 +375,65 @@ export function CaptureReview({
               isDisabled={pending}
               variant="ghost"
               onClick={() => {
+                editor.current?.focus();
                 review.discard();
                 setMessage(null);
               }}
             />
           </div>
         ) : null}
+        {canWrite && needsSave ? (
+          <Button
+            label="Save corrections"
+            isDisabled={blocked}
+            isLoading={pending && needsSave}
+            variant="primary"
+            onClick={() => {
+              void save();
+            }}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  function renderConfirmation(): ReactElement {
+    return (
+      <>
+        {renderMessage("saved")}
+        <div ref={confirmation} tabIndex={-1} className="review-destination">
+          {identified && !invalidWine ? (
+            <strong>
+              Reviewed wine · {formatWineLabel(candidate.wine)}
+              {typeof candidate.bottle.volumeMl === "number" && !invalidBottle
+                ? " · " + String(candidate.bottle.volumeMl) + " mL"
+                : ""}
+            </strong>
+          ) : null}
+          {renderAllocation()}
+        </div>
+
+        {draft.bottle["volumeMl"]?.trim() === "" && !volumeRequired ? (
+          <p>No size recorded. These bottles will use 750 mL by default.</p>
+        ) : null}
+        {invalidBottle ? (
+          <p>Correct the bottle details before adding to any wine.</p>
+        ) : invalidWine ? (
+          <p>
+            Check the highlighted wine details
+            {canAdd ? " or choose an existing wine to keep its shared details" : ""}.
+          </p>
+        ) : needsSavedCandidate ? (
+          <p>Save these details before adding this capture to inventory.</p>
+        ) : null}
         {canWrite ? (
-          <div className="review-actions">
-            <Button
-              label="Save corrections"
-              isDisabled={blocked || !needsSave}
-              isLoading={pending && needsSave}
-              variant={needsSave ? "primary" : "ghost"}
-              onClick={() => {
-                void save();
-              }}
-            />
+          <div
+            ref={stockActions}
+            className="review-actions"
+            tabIndex={-1}
+            role="group"
+            aria-label="Confirm stock"
+          >
             <CaptureWineChoice
               key={JSON.stringify([
                 capture.siteId,
@@ -387,6 +443,7 @@ export function CaptureReview({
                 revision,
                 dirty,
               ])}
+              editing={dirty}
               suggestedId={capture.suggestedWineVintageId}
               disabled={!canAdd}
               identified={identified}
@@ -396,15 +453,9 @@ export function CaptureReview({
               siteId={capture.siteId}
               onImport={importWine}
             />
+            {renderMessage("import")}
           </div>
         ) : null}
-        {message === null ? null : (
-          <Banner
-            aria-live="polite"
-            status={message.error ? "error" : "success"}
-            title={message.text}
-          />
-        )}
       </>
     );
   }
@@ -413,87 +464,94 @@ export function CaptureReview({
 
   return (
     <details className="capture-disclosure" open>
-      <summary>Review wine and bottle details</summary>
+      <summary ref={editor}>Review wine and bottle details</summary>
       <div className="capture-review">
-        <CaptureEvidence
-          capture={capture}
-          saved={
-            revision > capture.reviewRevision ? (dirty ? null : candidate) : capture.reviewCandidate
-          }
-        />
-        <div className="field-row">
-          {field("wine", producer)}
-          {field("wine", designation)}
-          {extraWineNames
-            .filter(([key]) => !draft.copiedNames.includes(key) && key in draft.wine)
-            .map((item) => field("wine", item))}
-        </div>
-        <div className="field-row review-measurements">
-          <Selector
-            label="Vintage status"
-            htmlName={`${capture.id}.vintageStatus`}
-            isDisabled={blocked}
-            value={draft.wine["vintageStatus"] ?? "unknown"}
-            options={[
-              { label: "Unknown", value: "unknown" },
-              { label: "Year shown", value: "year" },
-              { label: "Non-vintage (explicit)", value: "non_vintage" },
-            ]}
-            onChange={(value: string) => {
-              update("wine", "vintageStatus", value);
-            }}
-          />
-          {field("wine", vintage)}
-          {field("bottle", size)}
-          {field("wine", alcohol)}
-        </div>
-        {identified ? null : (
-          <p className="field-hint">
-            To identify this wine, enter a producer or brand and a wine name, grape variety or
-            appellation.
-          </p>
-        )}
-        <div>
-          <ReviewSection
-            title="Brand, grapes and origin"
-            invalid={
-              grapeProblem !== undefined ||
-              originFields.some(([key]) => problemFor("wine", key) !== undefined)
+        <div className="review-editor">
+          <CaptureEvidence
+            capture={capture}
+            saved={
+              revision > capture.reviewRevision
+                ? dirty
+                  ? null
+                  : candidate
+                : capture.reviewCandidate
             }
-            preview={[
-              ...draft.grapeVarieties,
-              ...facts(draft.wine, originFields).map(({ value }) => value),
-            ].join(" · ")}
-          >
-            <div className="field-row">{originFields.map((item) => field("wine", item))}</div>
-            {grapeProblem === undefined ? null : <p role="alert">{grapeProblem}</p>}
-            <GrapeVarietiesInput
-              disabled={blocked}
-              name={`${capture.id}.wine.grapeVarieties`}
-              value={draft.grapeVarieties}
-              onChange={(grapeVarieties) => {
-                changeDraft({ ...draft, grapeVarieties });
+          />
+          <div className="field-row">
+            {field("wine", producer)}
+            {field("wine", designation)}
+            {extraWineNames
+              .filter(([key]) => !draft.copiedNames.includes(key) && key in draft.wine)
+              .map((item) => field("wine", item))}
+          </div>
+          <div className="field-row review-measurements">
+            <Selector
+              label="Vintage status"
+              htmlName={`${capture.id}.vintageStatus`}
+              isDisabled={blocked}
+              value={draft.wine["vintageStatus"] ?? "unknown"}
+              options={[
+                { label: "Unknown", value: "unknown" },
+                { label: "Year shown", value: "year" },
+                { label: "Non-vintage (explicit)", value: "non_vintage" },
+              ]}
+              onChange={(value: string) => {
+                update("wine", "vintageStatus", value);
               }}
             />
-          </ReviewSection>
-          <ReviewSection
-            title="Wine notes, drinking window and sources"
-            invalid={noteFields.some(([key]) => problemFor("wine", key) !== undefined)}
-            preview={facts(draft.wine, noteFields)
-              .map(({ label }) => label)
-              .join(" · ")}
-          >
-            <div className="field-row">{noteFields.map((item) => field("wine", item))}</div>
-          </ReviewSection>
-          <ReviewSection
-            title="Bottle identifiers and notes"
-            invalid={physicalFields.some(([key]) => problemFor("bottle", key) !== undefined)}
-            preview={facts(draft.bottle, physicalFields)
-              .map(({ label, value }) => `${label} · ${value}`)
-              .join(" / ")}
-          >
-            <div className="field-row">{physicalFields.map((item) => field("bottle", item))}</div>
-          </ReviewSection>
+            {field("wine", vintage)}
+            {field("bottle", size)}
+            {field("wine", alcohol)}
+          </div>
+          {identified ? null : (
+            <p className="field-hint">
+              To identify this wine, enter a producer or brand and a wine name, grape variety or
+              appellation.
+            </p>
+          )}
+          <div>
+            <ReviewSection
+              title="Brand, grapes and origin"
+              invalid={
+                grapeProblem !== undefined ||
+                originFields.some(([key]) => problemFor("wine", key) !== undefined)
+              }
+              preview={[
+                ...draft.grapeVarieties,
+                ...facts(draft.wine, originFields).map(({ value }) => value),
+              ].join(" · ")}
+            >
+              <div className="field-row">{originFields.map((item) => field("wine", item))}</div>
+              {grapeProblem === undefined ? null : <p role="alert">{grapeProblem}</p>}
+              <GrapeVarietiesInput
+                disabled={blocked}
+                name={`${capture.id}.wine.grapeVarieties`}
+                value={draft.grapeVarieties}
+                onChange={(grapeVarieties) => {
+                  changeDraft({ ...draft, grapeVarieties });
+                }}
+              />
+            </ReviewSection>
+            <ReviewSection
+              title="Wine notes, drinking window and sources"
+              invalid={noteFields.some(([key]) => problemFor("wine", key) !== undefined)}
+              preview={facts(draft.wine, noteFields)
+                .map(({ label }) => label)
+                .join(" · ")}
+            >
+              <div className="field-row">{noteFields.map((item) => field("wine", item))}</div>
+            </ReviewSection>
+            <ReviewSection
+              title="Bottle identifiers and notes"
+              invalid={physicalFields.some(([key]) => problemFor("bottle", key) !== undefined)}
+              preview={facts(draft.bottle, physicalFields)
+                .map(({ label, value }) => `${label} · ${value}`)
+                .join(" / ")}
+            >
+              <div className="field-row">{physicalFields.map((item) => field("bottle", item))}</div>
+            </ReviewSection>
+          </div>
+          {renderCorrections()}
         </div>
         {renderConfirmation()}
       </div>
@@ -682,6 +740,7 @@ function SuggestedWine({
 }
 
 function CaptureWineChoice({
+  editing,
   suggestedId,
   disabled,
   identified,
@@ -692,6 +751,7 @@ function CaptureWineChoice({
   onImport,
 }: {
   readonly disabled: boolean;
+  readonly editing: boolean;
   readonly identified: boolean;
   readonly suggestedId: string | null | undefined;
   readonly invalidWine: boolean;
@@ -701,6 +761,9 @@ function CaptureWineChoice({
   readonly onImport: (wine?: WineOption, allowUnidentified?: boolean) => Promise<void>;
 }): ReactElement {
   const [selected, setSelected] = useState<WineOption | "search" | null>(null);
+  const lookup = useWineMatches(siteId, selected === null ? wine : undefined, getAuthHeaders, {
+    editing,
+  });
   return (
     <>
       <Button
@@ -715,6 +778,7 @@ function CaptureWineChoice({
       {selected === null ? (
         <>
           <WineMatches
+            lookup={lookup}
             intake={
               suggestedId === undefined || suggestedId === null
                 ? undefined
@@ -734,7 +798,6 @@ function CaptureWineChoice({
                     ),
                   }
             }
-            siteId={siteId}
             wine={wine}
             getAuthHeaders={getAuthHeaders}
             disabled={disabled}
@@ -742,8 +805,12 @@ function CaptureWineChoice({
           />
           <Button
             label="Add bottles as new wine"
-            variant={typeof suggestedId === "string" ? "secondary" : "primary"}
-            isDisabled={disabled || !identified || invalidWine}
+            variant={
+              lookup.state !== "clear" || disabled || typeof suggestedId === "string"
+                ? "secondary"
+                : "primary"
+            }
+            isDisabled={lookup.state === "checking" || disabled || !identified || invalidWine}
             onClick={() => {
               void onImport();
             }}
@@ -751,6 +818,7 @@ function CaptureWineChoice({
           {identified ? null : (
             <Button
               label="Add bottles as unidentified wine"
+              variant="secondary"
               isDisabled={disabled || invalidWine}
               onClick={() => {
                 void onImport(undefined, true);
@@ -814,7 +882,11 @@ function CaptureEvidence({
   readonly saved: CaptureResource["reviewCandidate"];
 }): ReactElement {
   const original = capture.latestRun?.importCandidate;
-  const reasons = stringValues(objectField(capture.latestRun?.importResult, "reviewReasons"));
+  // OriginalCaptureFacts already renders each structured issue with its raw value.
+  const issues = new Set(validationIssues(original).map((issue) => candidateIssueReason(issue)));
+  const reasons = stringValues(
+    objectField(capture.latestRun?.importResult, "reviewReasons"),
+  ).filter((reason) => !issues.has(reason));
   return (
     <>
       {(capture.intakeNote ?? "") === "" ? null : (
@@ -825,16 +897,7 @@ function CaptureEvidence({
       {reasons.length === 0 ? null : (
         <ul className="review-warning" aria-label="Reasons this capture needs review">
           {reasons.map((reason, index) => (
-            <li key={`${index}-${reason}`}>
-              {reason.length > 180 ? (
-                <details>
-                  <summary>{reason.slice(0, 140)}…</summary>
-                  <p>{reason}</p>
-                </details>
-              ) : (
-                reason
-              )}
-            </li>
+            <li key={index}>{reason}</li>
           ))}
         </ul>
       )}
@@ -1006,9 +1069,11 @@ function draftProblems(
       : parsed.error.issues.map((issue) => ({
           path: issue.path,
           message:
-            issue.code === "invalid_type" && issue.expected === "number"
-              ? `Enter a valid number for ${fieldLabel(issue.path)}.`
-              : `${fieldLabel(issue.path)}: ${issue.message}`,
+            issue.code === "too_big" && issue.origin === "string"
+              ? "Use at most " + String(issue.maximum) + " characters."
+              : issue.code === "invalid_type" && issue.expected === "number"
+                ? `Enter a valid number for ${fieldLabel(issue.path)}.`
+                : `${fieldLabel(issue.path)}: ${issue.message}`,
         }))),
   ];
 }

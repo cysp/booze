@@ -1,3 +1,4 @@
+import { enabledButton } from "./test/enabledButton.ts";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -495,6 +496,50 @@ describe("explicit wine operations", () => {
       targetWine: target,
     });
   });
+  it("treats an unfinished year selection in a legacy addition as unknown", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderAction({
+      kind: "add",
+      form: {
+        ...initialFormState,
+        siteId: item.siteId,
+        wineryName: "Estate",
+        designation: "Red",
+        vintageStatus: "year",
+        vintageYear: "",
+      },
+    });
+    await user.click(await enabledButton("Save bottle"));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      kind: "add",
+      form: { vintageStatus: "unknown", vintageYear: "" },
+    });
+  });
+  it("rejects an invalid typed vintage and requires an explicit non-vintage choice", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderAction({
+      kind: "add",
+      form: {
+        ...initialFormState,
+        siteId: item.siteId,
+        wineryName: "Estate",
+        designation: "Reserve",
+      },
+    });
+    const year = screen.getByRole("textbox", { name: "Vintage year" });
+    const save = screen.getByRole("button", { name: "Save bottle" });
+    await user.type(year, "202");
+    await user.click(save);
+    expect(await screen.findByText(/must be a whole year/u)).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("checkbox", { name: "Non-vintage" }));
+    expect(year).toHaveValue("");
+    await user.click(await enabledButton("Save bottle"));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      kind: "add",
+      form: { vintageStatus: "non_vintage", vintageYear: "" },
+    });
+  });
   it("saves manual producer and grape facts without AI or an invented designation", async () => {
     const user = userEvent.setup();
     const { onSubmit, onClose } = renderAction({
@@ -508,7 +553,7 @@ describe("explicit wine operations", () => {
     });
     expect(screen.getByText("Catalogue title: RIKARD Shiraz")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Designation (optional)" })).not.toBeRequired();
-    await user.click(screen.getByRole("button", { name: "Save bottle" }));
+    await user.click(await enabledButton("Save bottle"));
     expect(onClose).not.toHaveBeenCalled();
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({

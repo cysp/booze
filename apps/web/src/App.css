@@ -456,6 +456,42 @@
     gap: var(--spacing-2);
   }
 
+  .capture-card {
+    scroll-margin-block-start: 4.5rem;
+  }
+
+  .cellar-status {
+    scroll-margin-block-start: 5rem;
+  }
+  .capture-card .card-title {
+    flex-wrap: nowrap;
+  }
+  .capture-card .card-title h3 {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .capture-card .card-title > :last-child {
+    flex-shrink: 0;
+  }
+  .capture-card .card-title > div:first-child {
+    min-width: 0;
+  }
+  .capture-media {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-3);
+  }
+
+  .capture-media > button {
+    min-height: 44px;
+  }
+  .capture-media dl {
+    flex: 1 1 4rem;
+    min-width: 0;
+  }
+
   .capture-thumbnails:empty {
     display: none;
   }
@@ -638,7 +674,7 @@
   .capture-form .quantity-input {
     grid-template-columns: minmax(0, 1fr) minmax(11.75rem, 1.35fr);
   }
-  .bottle-form-fields:has(.selected-wine) + .form-stack .dialog-actions button {
+  .bottle-form-fields[data-adding] + .form-stack .dialog-actions button {
     min-height: 44px;
     width: 100%;
   }
@@ -902,6 +938,35 @@
     min-width: 0;
   }
 
+  .bottle-form-fields[data-adding] p {
+    margin-block: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .wine-tools {
+    display: flex;
+    gap: var(--spacing-2);
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .wine-tools > details.form-section {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .wine-tools > details[open] {
+    flex-basis: 100%;
+  }
+  .bottle-form-fields[data-adding] summary {
+    min-height: 40px;
+    padding-block: var(--spacing-2);
+  }
+
+  .bottle-form-fields[data-adding] .field-row.vintage-fields {
+    align-items: end;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: var(--spacing-2);
+  }
   .bottle-form-fields {
     border: 0;
     margin: 0;
@@ -1020,19 +1085,24 @@
     }
   }
   @media (min-width: 350px) and (max-width: 760px) {
-    .bottle-form-fields:has(.selected-wine) .field-row.bottle-quantity {
+    .bottle-form-fields[data-adding] .field-row.bottle-quantity {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
   @media (max-width: 760px) {
-    .form-stack:has(.selected-wine),
-    .bottle-form-fields:has(.selected-wine) .form-section {
+    .form-stack:has(> .bottle-form-fields[data-adding]),
+    .bottle-form-fields[data-adding],
+    .bottle-form-fields[data-adding] .form-section {
       gap: var(--spacing-2);
     }
 
-    .bottle-form-fields:has(.selected-wine) .form-section {
-      padding-block-start: var(--spacing-2);
+    .bottle-form-fields[data-adding] .field-row {
+      gap: var(--spacing-2);
+    }
+    .bottle-form-fields[data-adding] .form-section {
+      padding-block-start: 0;
+      border-block-start: 0;
     }
 
     .selected-wine {

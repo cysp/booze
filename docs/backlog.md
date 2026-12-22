@@ -1,8 +1,6 @@
 # Booze delivery backlog
 
-**Next priority — P2, identify wines as they arrive.** Compare compact manual entry and photo review with the current flow on a phone. Use the same sequence of several wines for both paths, including a new wine, lookalike labels and a wrong vintage. Use search and **Add more** for a known wine as controls.
-
-Check the saved wine, vintage, quantity and location against independent answers. Measure total time and interactions from starting the first wine through correctly saved stock for the whole sequence, including waits, corrections and retries. Record wrong matches and duplicate records separately. Scripted label readings can test the review experience but cannot establish extraction accuracy.
+**Next priority — P3, maintain trustworthy catalogue facts.** Start with a wine whose label contradicts a saved fact. Show the evidence, which bottles share that fact and the effect of correcting it. Compare a correction with reassigning a bottle or resolving a possible duplicate. Keep the original evidence and verify reversal before broadening scope. Defer enrichment.
 
 Keep validating [acquisition and reconciliation](stock.md). Trust in physical stock takes precedence over convenience. Treat a duplicate, lost evidence, misleading receipt or unsafe correction as a P0 regression.
 
@@ -42,5 +40,7 @@ Keep validating [acquisition and reconciliation](stock.md). Trust in physical st
 ## How to judge progress
 
 For every release, run independent standards and product reviews, reproduce material failures, verify the correction, run local and hosted checks, compare the merged tree and verify the deployed revision. Keep release evidence with its PR. Test writes in isolated environments.
+
+For acquisition trials, compare the same sequence of new wines, lookalikes and a wrong vintage through manual entry and photo review. Use search and Add more as controls. Check saved identities, sizes, quantities and locations independently. Count all interactions through correct stock, including waits, retries and corrections. Track wrong matches and duplicate records separately. Simulated readings cannot establish extraction accuracy.
 
 Before interviews, record viewport visibility, interactions, retries and incorrect outcomes on repeatable fixtures. In real phone trials, time finding a named wine through identifying its location, and adding a known wine through confirmed stock. Record failures and slow cases alongside the median. Track corrections per capture, unintended duplicates and unresolved physical discrepancies. Browser automation demonstrates behaviour and layout. Only timed human sessions establish usability.

@@ -1,4 +1,5 @@
 import {
+  candidateIssueReason,
   catalogueCandidateSchema,
   type BottleInput,
   type CandidateValidationIssue,
@@ -129,9 +130,7 @@ export function buildCaptureImportCandidate({
     ...result.raw_text_by_image.flatMap((image) =>
       image.notes.map((note) => `Image ${image.image_index}: ${note}`),
     ),
-    ...(candidate.validationIssues ?? []).map(
-      (issue) => `${issue.path}: ${issue.message} Label value: ${JSON.stringify(issue.rawValue)}.`,
-    ),
+    ...(candidate.validationIssues ?? []).map((issue) => candidateIssueReason(issue)),
   ];
   return {
     candidate,

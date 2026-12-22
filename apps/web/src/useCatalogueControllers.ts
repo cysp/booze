@@ -899,6 +899,7 @@ export function useCaptureController({
       void completeMutation({ refresh: "catalogue", successMessage });
       return {
         kind: "submitted",
+        captureId: typeof captureId === "string" ? captureId : undefined,
         message: "Capture submitted. Review the extracted draft before adding bottles.",
       };
     } catch (error) {
