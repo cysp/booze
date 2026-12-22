@@ -711,6 +711,11 @@
     gap: var(--spacing-2);
   }
 
+  .photo-list li:only-child {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+
   .capture-card dl,
   .location-card dl {
     display: grid;
@@ -869,11 +874,11 @@
       grid-template-columns: 1fr;
     }
 
-    .workspace:has(.capture-form),
-    .capture-form {
+    .workspace:has(.capture-form) {
       gap: var(--spacing-3);
     }
 
+    .capture-form,
     .capture-inputs,
     .capture-file-control,
     .workspace-header .card-actions {
