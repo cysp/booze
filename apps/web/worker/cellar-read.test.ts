@@ -310,13 +310,10 @@ await test("the drinking-window example counts bottles once and separates unknow
 
 await test("a program cannot replace host metadata or read unselected datasets", async () => {
   const forged = { revision: "client", asOf: "never", coverage: { bottles: 99 }, result: [] };
-  const result = await read(
-    { datasets: [], code: `() => (${JSON.stringify(forged)})` },
-    async (_, data) => {
-      assert.deepEqual(data, {});
-      return forged;
-    },
-  );
+  const result = await read({ datasets: [], code: "() => null" }, async (_, data) => {
+    assert.deepEqual(data, {});
+    return forged;
+  });
   assert.deepEqual(result, reply({}, forged));
 });
 
