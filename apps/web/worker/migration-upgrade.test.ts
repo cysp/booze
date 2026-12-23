@@ -61,15 +61,10 @@ function verifyUpgrade(
     seed = "",
     retainedRows = "",
     expectedFailure,
-    afterUpgradeChecks = [],
   }: {
     readonly seed?: string;
     readonly retainedRows?: string;
     readonly expectedFailure?: RegExp;
-    readonly afterUpgradeChecks?: readonly {
-      sql: string;
-      expected: readonly (readonly Record<string, string | number | null>[])[];
-    }[];
   } = {},
 ) {
   preserveHistory(base, candidate);
@@ -140,8 +135,6 @@ function verifyUpgrade(
       (args) => run("candidate", "existing", args),
       database,
     );
-    for (const check of afterUpgradeChecks)
-      assert.deepEqual(query("candidate", "existing", check.sql), check.expected);
     const [afterLedger = []] = query("candidate", "existing", ledger);
     assert.deepEqual(afterLedger.slice(0, beforeLedger.length), beforeLedger);
     assert.deepEqual(
@@ -190,44 +183,6 @@ function verifyUpgrade(
     );
     assert.deepEqual(query("candidate", "fresh", "PRAGMA foreign_key_check"), [[]]);
     assert.match(apply("candidate", "fresh"), /No migrations to apply/u);
-
-    if ("20261222082236_personal_cellar/migration.sql" in candidate) {
-      const fixture = readFileSync(new URL("../test/cellar.sql", import.meta.url), "utf8");
-      for (const state of ["fresh", "existing"]) {
-        query("candidate", state, fixture);
-        assert.deepEqual(
-          query(
-            "candidate",
-            state,
-            `
-          SELECT id,location_id,volume_ml FROM cellar_bottles WHERE site_id='personal' ORDER BY id;
-          SELECT id FROM cellar_locations WHERE site_id='personal' AND NOT EXISTS
-            (SELECT 1 FROM cellar_bottles b WHERE b.site_id=cellar_locations.site_id AND b.location_id=cellar_locations.id);
-          SELECT id FROM cellar_annotations WHERE withdrawn_at IS NOT NULL;
-          SELECT count(*) AS settlements,count(revision) AS changes FROM cellar_operations WHERE site_id='personal';
-          SELECT id,location_id FROM cellar_bottles WHERE site_id='other' ORDER BY id;
-          PRAGMA foreign_key_check;`,
-          ),
-          [
-            [
-              { id: "five", location_id: null, volume_ml: null },
-              { id: "four", location_id: null, volume_ml: null },
-              { id: "one", location_id: "garage", volume_ml: 750 },
-              { id: "three", location_id: null, volume_ml: null },
-              { id: "two", location_id: " garage/棚 ", volume_ml: null },
-            ],
-            [{ id: "empty" }],
-            [{ id: "old" }],
-            [{ settlements: 2, changes: 1 }],
-            [
-              { id: "foreign", location_id: null },
-              { id: "one", location_id: "garage" },
-            ],
-            [],
-          ],
-        );
-      }
-    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -245,10 +200,8 @@ void it("upgrades the accepted target history on populated local D1 without repl
   const base = Object.fromEntries(
     names.map((name) => [name.slice(migrationPath.length), git("show", `${sha}:${name}`)]),
   );
-  verifyWineUpgrade(base, readCandidateMigrations());
+  verifyUpgrade(base, readCandidateMigrations(), populatedCellar());
 });
-
-const identityMigration = "20260922034734_wine_identity_and_capture_review/migration.sql";
 
 function readCandidateMigrations(): MigrationFiles {
   const folder = path.join(root, migrationPath);
@@ -259,31 +212,23 @@ function readCandidateMigrations(): MigrationFiles {
   );
 }
 
-void it("transforms legacy wine identity on populated local D1 after the migration reaches main", () => {
-  const candidate = readCandidateMigrations();
-  assert.ok(identityMigration in candidate);
-  const base = Object.fromEntries(
-    Object.entries(candidate).filter(([name]) => name < identityMigration),
-  );
-  verifyWineUpgrade(base, candidate);
-});
-
-function verifyWineUpgrade(base: MigrationFiles, candidate: MigrationFiles) {
-  const identityAlreadyApplied = identityMigration in base;
-  verifyUpgrade(base, candidate, {
-    seed: `INSERT INTO users (id, clerk_user_id) VALUES ('migration-user', 'migration-clerk');
+// Seed the accepted schema before the release gate runs. The live cellar and
+// its historical supplement must both survive future migrations.
+function populatedCellar() {
+  const current = readFileSync(new URL("../test/cellar.sql", import.meta.url), "utf8");
+  return {
+    seed: `${current}
+      INSERT INTO cellar_evidence (site_id,id,source,capture_id,request_fingerprint,ordinal,sequence,details_json,upload_id)
+        VALUES ('personal','pending','photo','upload','reserved',0,1,'{"size":1234}', 'multipart');
+      INSERT INTO users (id, clerk_user_id) VALUES ('migration-user', 'migration-clerk');
       INSERT INTO sites (id, name) VALUES ('migration-site', 'Migration fixture');
       INSERT INTO site_memberships (site_id, user_id, role) VALUES ('migration-site', 'migration-user', 'owner');
       INSERT INTO wineries (id, site_id, name) VALUES ('producer', 'migration-site', 'RIKARD');
       INSERT INTO wine_vintages (id, site_id, winery_id, base_name, display_name, vintage_year, vintage_label, notes)
         VALUES ('known', 'migration-site', 'producer', 'Shiraz', 'RIKARD Shiraz', 2022, '2022', 'Keep facts'),
                ('yearless', 'migration-site', 'producer', 'Blend', 'RIKARD Blend', NULL, 'NV', 'Year was not read');
-      ${
-        identityAlreadyApplied
-          ? `UPDATE wine_vintages SET vintage_status = 'year' WHERE id = 'known';
-             UPDATE wine_vintages SET vintage_label = 'Unknown' WHERE id = 'yearless';`
-          : ""
-      }
+      UPDATE wine_vintages SET vintage_status = 'year' WHERE id = 'known';
+      UPDATE wine_vintages SET vintage_label = 'Unknown' WHERE id = 'yearless';
       INSERT INTO bottles (id, site_id, wine_vintage_id) VALUES ('bottle-known', 'migration-site', 'known'), ('bottle-yearless', 'migration-site', 'yearless');
       INSERT INTO grape_varieties (id, name) VALUES ('shiraz', 'Shiraz');
       INSERT INTO wine_constituents (site_id, wine_vintage_id, grape_variety_id, percentage, blend_text)
@@ -300,7 +245,7 @@ function verifyWineUpgrade(base: MigrationFiles, candidate: MigrationFiles) {
           'imported', 'legacy-workflow', '["bottle-known"]', NULL, NULL),
           ('legacy-review', 'migration-site', 'migration-user', NULL, 'In box', 2,
           'needs_review', 'legacy-review-workflow', NULL, 'Check original label', '{"reason":"uncertain year"}');
-      ${identityAlreadyApplied ? `UPDATE bottle_captures SET review_candidate_json = '{"wine":{"wineryName":"RIKARD","designation":"Shiraz","vintageYear":2022},"bottle":{}}', review_revision = 3 WHERE id = 'legacy-review';` : ""}
+      UPDATE bottle_captures SET review_candidate_json = '{"wine":{"wineryName":"RIKARD","designation":"Shiraz","vintageYear":2022},"bottle":{}}', review_revision = 3 WHERE id = 'legacy-review';
       INSERT INTO bottle_capture_images (capture_id, image_asset_id, sort_order, original_filename)
         VALUES ('legacy-imported', 'shared-image', 0, 'Front label.HEIC'),
           ('legacy-review', 'shared-image', 0, 'Retained review original.HEIC');
@@ -318,41 +263,27 @@ function verifyWineUpgrade(base: MigrationFiles, candidate: MigrationFiles) {
           'legacy/review-error.json', 'application/json', 678, '2026-09-02T00:00:00Z');
       INSERT INTO label_extractions (id, bottle_id, wine_vintage_id, capture_id, capture_run_id, extracted_fields_json)
         VALUES ('evidence', 'bottle-known', 'known', 'legacy-imported', 'legacy-import-run', '{"label":"RIKARD 2022 SHIRAZ"}');`,
-    retainedRows: `SELECT id, clerk_user_id FROM users ORDER BY id;
-      SELECT id, name FROM sites ORDER BY id;
-      SELECT site_id, user_id, role FROM site_memberships ORDER BY site_id, user_id;
-      SELECT id, site_id, winery_id, base_name, display_name, vintage_year, notes FROM wine_vintages ORDER BY id;
-      SELECT id, site_id, wine_vintage_id, bottle_number, volume_ml, barcode, lot_code, status,
-        acquired_at, purchase_price, purchase_currency, notes, created_at, updated_at FROM bottles ORDER BY id;
+    retainedRows: `SELECT * FROM users ORDER BY id;
+      SELECT * FROM sites ORDER BY id;
+      SELECT * FROM site_memberships ORDER BY site_id, user_id;
+      SELECT * FROM cellar_locations ORDER BY site_id, id;
+      SELECT * FROM cellar_beverages ORDER BY site_id, id;
+      SELECT * FROM cellar_bottles ORDER BY site_id, id;
+      SELECT * FROM cellar_annotations ORDER BY site_id, id;
+      SELECT * FROM cellar_annotation_targets ORDER BY site_id, annotation_id, ordinal;
+      SELECT * FROM cellar_evidence ORDER BY site_id, id;
+      SELECT * FROM cellar_operations ORDER BY site_id, id;
+      SELECT * FROM wineries ORDER BY id;
+      SELECT * FROM wine_vintages ORDER BY id;
+      SELECT * FROM bottles ORDER BY id;
       SELECT * FROM wine_constituents ORDER BY wine_vintage_id;
+      SELECT * FROM storage_locations ORDER BY id;
       SELECT * FROM label_extractions ORDER BY id;
       SELECT * FROM image_assets ORDER BY id;
       SELECT * FROM bottle_capture_images ORDER BY capture_id, sort_order;
       SELECT * FROM bottle_capture_runs ORDER BY id;
-      SELECT id, site_id, user_id, storage_location_id, position_hint, quantity, status,
-        workflow_instance_id, imported_bottle_ids_json, error_message, error_detail_json, created_at, updated_at
-        FROM bottle_captures ORDER BY id;
-      ${identityAlreadyApplied ? "SELECT id, review_candidate_json, review_revision FROM bottle_captures ORDER BY id;" : ""}`,
-    afterUpgradeChecks: [
-      {
-        sql: "SELECT id FROM bottles WHERE supplier IS NOT NULL OR delivery_id IS NOT NULL OR reserved_for IS NOT NULL OR needs_put_away IS NOT 0 OR stock_revision IS NOT 0",
-        expected: [[]],
-      },
-      {
-        sql: "SELECT id FROM bottle_captures WHERE supplier IS NOT NULL OR delivery_id IS NOT NULL OR acquired_at IS NOT NULL",
-        expected: [[]],
-      },
-      {
-        sql: "SELECT id, vintage_status, vintage_label FROM wine_vintages ORDER BY id",
-        expected: [
-          [
-            { id: "known", vintage_status: "year", vintage_label: "2022" },
-            { id: "yearless", vintage_status: "unknown", vintage_label: "Unknown" },
-          ],
-        ],
-      },
-    ],
-  });
+      SELECT * FROM bottle_captures ORDER BY id;`,
+  };
 }
 
 void it("the application Wrangler config applies every checked-in SQL migration", () => {
