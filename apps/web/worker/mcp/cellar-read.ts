@@ -128,6 +128,8 @@ For a photo addition supply captureId at the top level. All bottle creations in 
 
 Use {kind:"update",type,id,fields} once per target. Omit unchanged fields. Null clears optional values. Replace details or purchase as a whole. See read schema for beverage and bottle details. Location fields use name. Bottle fields include beverageId, locationId, position, bottleNumber, netContent, reservedFor, purchase, details and removal:{outcome:"consumed"|"gift"|"sale"|"loss"|"breakage",occurredOn?:ISOdate}. Cite readingId and optionally a matching region from readings.subjects on identification. A note may link evidence:{captureId,readingId?,region?}. Explicitly clear a reservation on departure. Set selection:"allocated" on automatic updates. Correct a departure with fields:{restore:{corrects:operationId,reason}}. Use void for mistaken additions.
 
+To remove superseded beverages, submit only {kind:"update",type:"beverage",id,fields:{delete:true,discardNoteIds:[]}}. Check all bottle statuses and annotations, including withdrawn ones. Any bottle, assessment, observation or instruction blocks deletion. List exact IDs of ordinary notes solely on this beverage to discard. Shared notes retain their other subjects. History remains. Preview and supply expectedEffects.
+
 Create note, assessment or observation with body fields and subject:{type,id}. Notes may have subjects or none. Use {opened:true}, {remainingMl:300} or {count:0} for an observation. Withdraw via fields:{withdraw:{corrects:operationId,reason}} or revise note text via {text,corrects:operationId}. Preview instruction notes and supply expectedEffects. Retry identical input after a lost reply.`,
         annotations: {
           readOnlyHint: false,

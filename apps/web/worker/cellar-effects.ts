@@ -64,10 +64,20 @@ type AnnotationChange<T> = Change<T, "annotation", Annotation<string>, Annotatio
   corrects?: string;
   reason?: string;
 };
+type DetachedNote = {
+  type: "annotation";
+  id: string;
+  index: number;
+  before: Omit<Extract<StoredAnnotation, { kind: "note" }>, "id">;
+  after: Annotation<string> | null;
+  detach: string[];
+  evidence?: z.infer<typeof annotationBody.note>["evidence"];
+};
 export type Effect<T = Local> =
   | AnnotationChange<T>
+  | DetachedNote
   | Change<T, "location", { name: string }>
-  | (Change<T, "beverage", Beverage> & { bottleIds: string[] })
+  | (Change<T, "beverage", Beverage, Beverage | null> & { bottleIds: string[] })
   | (Change<T, "bottle", Bottle<string>, Bottle<T>> & {
       captureId?: string;
       readingId?: string;
@@ -305,6 +315,10 @@ function beverageEffect(
         )
       : null;
   const before = existing && { name: existing.name, details: existing.details };
+  if ("delete" in action.fields) {
+    if (!existing || existing.bottleIds.length > 0) throw new ChangeError("invalid", index);
+    return { index, type: "beverage", id, before, after: null, bottleIds: [] };
+  }
   const after = {
     name: action.fields.name ?? existing?.name ?? "",
     details:
@@ -391,6 +405,50 @@ function reviseAnnotation(
   return { ...change, after: { ...before, body: { ...body, text: fields.text } } };
 }
 
+// A cleanup is reviewed against already-reconciled records. Never turn a
+// single-subject note into a cellar-wide note by removing its last link.
+function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
+  const deletions = new Map<string, number>();
+  const discard = new Map<string, string>();
+  for (const [index, action] of actions.entries()) {
+    if (action.type !== "beverage" || action.kind !== "update" || !("delete" in action.fields))
+      throw new ChangeError("invalid", index);
+    deletions.set(action.id, index);
+    for (const note of action.fields.discardNoteIds ?? []) {
+      if (discard.has(note)) throw new ChangeError("duplicate", index);
+      discard.set(note, action.id);
+    }
+  }
+  const changes: DetachedNote[] = [];
+  for (const row of inventory.annotations ?? []) {
+    const detach = row.subjects.flatMap((s) =>
+      s.type === "beverage" && deletions.has(s.id) ? [s.id] : [],
+    );
+    const first = detach[0];
+    if (first === undefined) continue;
+    const index = requireRecord(deletions.get(first), 0);
+    if (row.kind !== "note" || row.body.instruction) throw new ChangeError("invalid", index);
+    const { id, ...before } = row;
+    const remaining = row.subjects.filter((s) => s.type !== "beverage" || !deletions.has(s.id));
+    if (remaining.length === 0) {
+      if (discard.get(id) !== first || row.subjects.length !== 1)
+        throw new ChangeError("invalid", index);
+      discard.delete(id);
+    }
+    changes.push({
+      type: "annotation",
+      index,
+      id,
+      before,
+      detach,
+      ...(row.body.evidence && { evidence: row.body.evidence }),
+      after: remaining.length === 0 ? null : { ...before, subjects: remaining },
+    });
+  }
+  if (discard.size > 0) throw new ChangeError("invalid");
+  return changes;
+}
+
 export function calculateEffects(actions: CellarAction[], inventory: Inventory): Effect[] {
   const updated = new Set<string>();
   const effects: Effect[] = [];
@@ -437,6 +495,8 @@ export function calculateEffects(actions: CellarAction[], inventory: Inventory):
     if (canonicalAdditionInput(effect.before) !== canonicalAdditionInput(effect.after))
       effects.push(effect);
   }
+  if (effects.some((e) => e.after === null))
+    return [...cleanupNotes(actions, inventory), ...effects];
   checkAnnotationTargets(inventory.bottles, effects);
   return effects;
 }
@@ -448,7 +508,7 @@ function checkAnnotationTargets(bottles: Inventory["bottles"], effects: Effect[]
     if (effect.type === "bottle" && typeof effect.id === "string")
       status.set(effect.id, effect.after.status);
   for (const effect of effects) {
-    if (effect.type !== "annotation" || effect.before !== null) continue;
+    if (effect.type !== "annotation" || "detach" in effect || effect.before !== null) continue;
     for (const { type, id } of effect.after.subjects)
       if (type === "bottle" && typeof id === "string" && status.get(id) === "void")
         throw new ChangeError("invalid", effect.index);
@@ -506,28 +566,7 @@ function reviewSources({ readingId, captureId, region }: StockChange) {
 
 export function reviewEffects(effects: Effect[]): object[] {
   return effects.map((effect) => {
-    if (effect.type === "annotation") {
-      const { kind, subjects, body, current } = effect.after;
-      return {
-        index: effect.index,
-        id: effect.id,
-        type: effect.type,
-        kind,
-        subjects,
-        current,
-        corrects: effect.corrects ?? null,
-        ...("evidence" in body ? { evidence: body.evidence } : {}),
-        instruction: "instruction" in body && body.instruction === true,
-        observation:
-          kind === "observation"
-            ? {
-                count: "count" in body ? body.count : null,
-                remainingMl: "remainingMl" in body ? body.remainingMl : null,
-                opened: "opened" in body,
-              }
-            : null,
-      };
-    }
+    if (effect.type === "annotation") return reviewAnnotation(effect);
     if (effect.type !== "bottle") return effect;
     const { index, id, type, before, after, removal, selection } = effect;
     return {
@@ -546,4 +585,39 @@ export function reviewEffects(effects: Effect[]): object[] {
         canonicalAdditionInput(before?.purchase ?? null) !== canonicalAdditionInput(after.purchase),
     };
   });
+}
+
+function reviewAnnotation(effect: AnnotationChange<Local> | DetachedNote) {
+  if ("detach" in effect) {
+    return {
+      index: effect.index,
+      type: effect.type,
+      id: effect.id,
+      kind: "note",
+      current: effect.before.current,
+      ...(effect.evidence && { evidence: effect.evidence }),
+      before: { subjects: effect.before.subjects },
+      after: effect.after && { subjects: effect.after.subjects },
+    };
+  }
+  const { kind, subjects, body, current } = effect.after;
+  return {
+    index: effect.index,
+    id: effect.id,
+    type: effect.type,
+    kind,
+    subjects,
+    current,
+    corrects: effect.corrects ?? null,
+    ...("evidence" in body ? { evidence: body.evidence } : {}),
+    instruction: "instruction" in body && body.instruction === true,
+    observation:
+      kind === "observation"
+        ? {
+            count: "count" in body ? body.count : null,
+            remainingMl: "remainingMl" in body ? body.remainingMl : null,
+            opened: "opened" in body,
+          }
+        : null,
+  };
 }

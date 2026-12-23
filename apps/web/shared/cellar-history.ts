@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { labelRegion, beverageDetails, bottleDetails, subjectType } from "./cellar-facts.ts";
+import { labelRegion, beverageDetails, bottleDetails, subjectType, note } from "./cellar-facts.ts";
 import { entityIdSchema as id } from "./entity-id.ts";
 
 // Public history is an allowlist. Never forward raw effects, correction reasons,
@@ -42,15 +42,16 @@ const historicalChange = z.discriminatedUnion("type", [
     type: z.literal("beverage"),
     id,
     before: beverage.nullable(),
-    after: beverage,
+    after: beverage.nullable(),
     bottleIds: z.array(id),
   }),
   z.object({ type: z.literal("location"), id, before: location.nullable(), after: location }),
   z.object({
     type: z.literal("annotation"),
     id,
+    evidence: note.shape.evidence,
     before: annotation.nullable(),
-    after: annotation,
+    after: annotation.nullable(),
     corrects: id.optional(),
   }),
 ]);
@@ -77,7 +78,7 @@ export function bottleHistory(operations: z.infer<typeof history>, bottleId: str
     const previous = stock?.type === "bottle" ? stock.before?.beverageId : null;
     const oldName = typeof previous === "string" ? (names.get(previous) ?? null) : null;
     for (const change of changes)
-      if (change.type === "beverage") names.set(change.id, change.after.name);
+      if (change.type === "beverage" && change.after) names.set(change.id, change.after.name);
     for (const change of changes) {
       if (change.type === "bottle" && change.id === bottleId) {
         const next = change.after.beverageId;
@@ -94,6 +95,7 @@ export function bottleHistory(operations: z.infer<typeof history>, bottleId: str
       }
       if (
         change.type === "annotation" &&
+        change.after &&
         change.after.subjects.some((s) => s.type === "bottle" && s.id === bottleId)
       ) {
         entries.push({

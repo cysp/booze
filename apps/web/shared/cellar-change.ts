@@ -77,7 +77,10 @@ export const cellarAction = z.union([
   z.strictObject({
     ...update,
     type: z.literal("beverage"),
-    fields: beverage.partial().refine(nonempty),
+    fields: z.union([
+      beverage.partial().refine(nonempty),
+      z.strictObject({ delete: z.literal(true), discardNoteIds: z.array(id).max(32).optional() }),
+    ]),
   }),
   z.strictObject({
     ...update,

@@ -8,6 +8,7 @@ import { cellarReader } from "./cellar-reader.ts";
 import {
   subjectsOf,
   ChangeError,
+  maximumActions,
   type Inventory,
   type Effect,
   type Prior,
@@ -71,6 +72,33 @@ export async function changeFacts(
 ): Promise<{ inventory: Inventory; asOf: string }> {
   const prior = await priorDecisions(db, scope, actions);
   const { targets, destinations, beverages, annotations } = references(actions);
+  const deleting = actions.flatMap((a) =>
+    a.type === "beverage" && a.kind === "update" && "delete" in a.fields ? [a.id] : [],
+  );
+  if (deleting.length > 0) {
+    // The public beverage projection omits void bottles. Every assignment
+    // still has a foreign key, as do withdrawn annotation subjects.
+    // Unlink a shared note once, regardless of how many targets it loses.
+    const links = await db.all<{ note: string | null; assigned: string | null }>(sql`
+      select distinct t.annotation_id note, case when exists(
+        select 1 from cellar_bottles b where b.site_id=v.site_id and b.beverage_id=v.id
+      ) then v.id end assigned from cellar_beverages v
+      left join cellar_annotation_targets t on t.site_id=v.site_id and t.beverage_id=v.id
+      where ${inPersonalCellar(scope, sql`v.site_id`)}
+      and v.id in (select value from json_each(${JSON.stringify(deleting)}))
+      limit ${maximumActions + 1}`);
+    if (links.length > maximumActions) throw new ChangeError("limit");
+    for (const link of links) {
+      if (link.assigned !== null)
+        throw new ChangeError(
+          "invalid",
+          actions.findIndex(
+            (a) => a.kind === "update" && a.type === "beverage" && a.id === link.assigned,
+          ),
+        );
+      if (link.note !== null) annotations.push(link.note);
+    }
+  }
   for (const decision of prior)
     if (typeof decision.before?.locationId === "string")
       destinations.push(decision.before.locationId);
@@ -148,6 +176,7 @@ export function mediaGuard(
       });
     if (
       e.type === "annotation" &&
+      !("detach" in e) &&
       e.before === null &&
       "evidence" in e.after.body &&
       e.after.body.evidence

@@ -42,6 +42,11 @@ export class ProgramLimit extends Error {
   }
 }
 
+export function annotationSubjects(siteId: SQL, id: SQL): SQL {
+  return sql`(select json_group_array(json_object('type',case when t.bottle_id is not null then 'bottle' when t.location_id is not null then 'location' else 'beverage' end,'id',coalesce(t.bottle_id,t.location_id,t.beverage_id)) order by t.ordinal)
+       from cellar_annotation_targets t where t.site_id=${siteId} and t.annotation_id=${id})`;
+}
+
 // Never fetch a private column for an ordinary inventory or history query.
 function projection(
   db: BoozeDatabase,
@@ -241,11 +246,9 @@ function projection(
           recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%SZ',recorded_at)`.as("recorded"),
           current: sql`withdrawn_at is null`.mapWith(Boolean).as("current"),
           body: sql`body_json`.mapWith(parseJson).as("body"),
-          subjects:
-            sql`(select json_group_array(json_object('type',case when t.bottle_id is not null then 'bottle' when t.location_id is not null then 'location' else 'beverage' end,'id',coalesce(t.bottle_id,t.location_id,t.beverage_id)) order by t.ordinal)
-       from cellar_annotation_targets t where t.site_id=cellar_annotations.site_id and t.annotation_id=cellar_annotations.id)`
-              .mapWith(parseJson)
-              .as("subjects"),
+          subjects: annotationSubjects(sql`cellar_annotations.site_id`, sql`cellar_annotations.id`)
+            .mapWith(parseJson)
+            .as("subjects"),
         })
         .from(annotations)
         .where(
