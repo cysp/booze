@@ -15,7 +15,7 @@
     },
   },
   "triggers": {
-    "crons": ["*/5 * * * *"],
+    "crons": ["9 * * * *"],
   },
   "assets": {
     "run_worker_first": ["/api/*", "/healthz", "/mcp", "/.well-known/*"],
