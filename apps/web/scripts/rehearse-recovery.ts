@@ -1,5 +1,6 @@
 // oxlint-disable import/max-dependencies, node/no-top-level-await -- This local rehearsal is invoked directly with Node.
 import { checkMarker, inventoryBucket, restoreBucketCopy } from "./recovery-bucket.ts";
+import { insertRow, quoteIdentifier, saveDatabaseCopy } from "./recovery-database.ts";
 import { stagePhotos, loadPhoto } from "../worker/cellar-media.ts";
 import { browserWrite } from "../shared/cellar-change.ts";
 import { writeChange } from "../worker/cellar-writer.ts";
@@ -44,7 +45,6 @@ function imageBytes(base64: string): Uint8Array<ArrayBuffer> {
 const photo = imageBytes(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4JmEHAALEAR1doRiYAAAAAElFTkSuQmCC",
 );
-const quoteIdentifier = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 async function rows<Row = Record<string, unknown>>(
   db: D1Database,
   sql: string,
@@ -145,11 +145,13 @@ function restoreOrder(db: DatabaseSync, tables: string[]) {
   return [...ordered, "sqlite_sequence"];
 }
 
-async function restore(db: D1Database, sql: string) {
-  // Read only the portable export, not the source database. Preserve the raw file.
-  const staging = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+async function restore(db: D1Database, input: { sql: string } | { file: string }) {
+  const staging =
+    "sql" in input
+      ? new DatabaseSync(":memory:", { enableForeignKeyConstraints: false })
+      : new DatabaseSync(input.file, { readOnly: true });
   try {
-    staging.exec(sql);
+    if ("sql" in input) staging.exec(input.sql);
     assert.deepEqual(staging.prepare("PRAGMA foreign_key_check").all(), []);
     const schema = z
       .array(z.object({ type: z.string(), name: z.string(), sql: z.string() }))
@@ -181,20 +183,7 @@ async function restore(db: D1Database, sql: string) {
         );
       }
       for (const rec of records) {
-        const names = Object.keys(rec);
-        writes.push(
-          db
-            .prepare(
-              "INSERT INTO " +
-                quoteIdentifier(name) +
-                " (" +
-                names.map((column) => quoteIdentifier(column)).join(",") +
-                ") VALUES (" +
-                names.map(() => "?").join(",") +
-                ")",
-            )
-            .bind(...Object.values(rec)),
-        );
+        writes.push(db.prepare(insertRow(name, Object.keys(rec))).bind(...Object.values(rec)));
       }
     }
     await db.batch(writes);
@@ -451,6 +440,29 @@ async function save() {
   return { addition, baseline };
 }
 
+async function rehearseBoundCopy(db: D1Database) {
+  // Test a value with both actual line breaks and literal escape sequences.
+  const mixed = "first\nsecond\\nthird\r\nfourth\\r";
+  const update = db.prepare("UPDATE sites SET name=? WHERE id=?");
+  await update.bind(mixed, site).run();
+  const source = await snapshot(db);
+  await update.bind("Home", site).run();
+  const file = path.join(work, "bound.sqlite");
+  saveDatabaseCopy(source, file);
+  assert.throws(
+    () => {
+      saveDatabaseCopy(source, file);
+    },
+    { code: "EEXIST" },
+  );
+  const local = path.join(work, "bound");
+  setup(local);
+  await using copy = await open(local);
+  await restore(copy.env.DB, { file });
+  assert.deepEqual(await snapshot(copy.env.DB), source);
+  assert.equal(await copy.env.DB.prepare("SELECT name FROM sites").first("name"), mixed);
+}
+
 try {
   setup(target);
   cpSync(path.join(root, "packages/db/migrations"), path.join(target, "migrations"), {
@@ -467,7 +479,9 @@ try {
   await using restored = await open(recovered);
   const { DB, IMAGE_BUCKET: bucket } = restored.env;
   await bucket.put(maintenanceKey, new ArrayBuffer(0));
-  await restore(DB, readFileSync(file, "utf8"));
+  await restore(DB, { sql: readFileSync(file, "utf8") });
+  assert.deepEqual(await snapshot(DB), baseline.database);
+  await rehearseBoundCopy(DB);
   await restoreBucketCopy(bucket, objects);
   await assert.rejects(restoreBucketCopy(bucket, objects), { code: "ERR_ASSERTION" });
   assert.deepEqual(await frozenState(restored.env), baseline);
