@@ -12,7 +12,7 @@ import { registerCellarTools, type RunProgram } from "./mcp/cellar-read.ts";
 
 import type { SelectedDatasets } from "../shared/cellar.ts";
 import { snapshot, drinkingWindow, fixtureReader, type CellarSnapshot } from "./trial/fixture.ts";
-import { runProgram, type ProgramBindings } from "./cellar-sandbox.ts";
+import { programInput, runProgram, type ProgramBindings } from "./cellar-sandbox.ts";
 
 async function request(
   id: number,
@@ -345,4 +345,16 @@ await test("invalid program output and exceptions do not expose diagnostics", as
     }),
     failure,
   );
+});
+
+await test("the guest rejects both over-expanded JSON and oversized compressed input", async () => {
+  for (const reservedFor of [
+    "a".repeat(2 * 1024 * 1024),
+    Array.from({ length: 30000 }, () => crypto.randomUUID()).join(""),
+  ]) {
+    await assert.rejects(
+      programInput({ reservations: [{ id: "one", reservedFor }] }),
+      /datasetBytes/u,
+    );
+  }
 });

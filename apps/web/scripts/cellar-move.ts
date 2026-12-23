@@ -455,7 +455,7 @@ try {
   if (scale) {
     const db = new DatabaseSync(databaseFile());
     try {
-      await seedScale(db, "dev:" + owner);
+      await seedScale(db, "dev:" + owner, path.join(directory, "export"));
     } finally {
       db.close();
     }
