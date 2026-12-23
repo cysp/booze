@@ -1,5 +1,7 @@
 # Add Clerk Authentication
 
+> Historical bootstrap prompt. For Booze, use [deployment configuration](deployment.md#configuration) and the [production migration checklist](clerk-migration.md).
+
 Set up Clerk authentication with the Clerk CLI.
 
 ## Quick Setup

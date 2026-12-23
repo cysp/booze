@@ -4,7 +4,7 @@ A personal beverage cellar with one inventory shared by Codex and the browser. E
 
 ## Using the cellar
 
-- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the exact hostname registered for the grant. See [connecting Booze in ChatGPT](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [Three tools](docs/cellar-mcp-design.md#three-mcp-tools) let Codex analyse the cellar, review and save changes, and inspect individual photos. Code runs in Booze.
+- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [Three tools](docs/cellar-mcp-design.md#three-mcp-tools) let Codex analyse the cellar, review and save changes, and inspect individual photos. Code runs in Booze.
 - **Browser** supports manual intake, camera and file upload, label recognition, review and stock changes independently. Upload new originals here. Codex can pick up retained submissions. A reading alone never adds a bottle.
 - **Access** requires one configured subject and existing site with sole ownership. Neither sign-in nor a tool call provisions a cellar.
 
@@ -21,7 +21,7 @@ pnpm check
 
 From `apps/web`, use `pnpm run test:core` for the Worker, recovery and React suites, or `pnpm run test:browser` for Chrome and MCP integration. Narrow the latter to `node scripts/cellar-move.ts --browser` for intake or append `--without-reader` for manual recovery. The MCP client uses the SDK directly. This suite does not measure model quality, hosted guest limits or phone camera behaviour.
 
-The [single build](docs/deployment.md#build-the-worker-and-browser) requires a public Clerk key in the shell. For interactive development with Clerk use separate local bindings, the matching owner and a seeded local database. Never use a hosted deployment as a test fixture.
+The [single build](docs/deployment.md#build-the-worker-and-browser) requires a Clerk publishable key and the approved OAuth client IDs in the shell. Follow the [Clerk migration checklist](docs/clerk-migration.md) before the first production release. For interactive development with Clerk use separate local bindings, the matching owner and a seeded local database. Never use a hosted deployment as a test fixture.
 
 ## Where to work
 
