@@ -97,18 +97,37 @@ function verifyLinks(data: CellarData) {
       link(e.captureId, e.readingId, e.region?.image_index);
     }
   }
-  const prior = new Set<string>();
-  for (const op of data.history) {
+  verifyHistory(data, subjects, link);
+}
+
+// Current links must resolve first. Walk backwards so only a documented
+// deletion can explain a historical subject missing from the current rows.
+function verifyHistory(
+  data: CellarData,
+  subjects: Record<"beverage" | "bottle" | "location" | "annotation", Set<string>>,
+  link: ReturnType<typeof verifyReadings>,
+) {
+  const prior = new Set(data.history.map((op) => op.id));
+  for (const op of data.history.toReversed()) {
+    prior.delete(op.id);
     for (const c of op.changes) {
-      assert.ok(subjects[c.type].has(c.id));
+      const records = subjects[c.type];
+      if (c.after === null) {
+        assert.ok(c.before && !records.has(c.id));
+        if (c.type === "annotation") assert.equal(c.before.kind, "note");
+        records.add(c.id);
+      } else assert.ok(records.has(c.id), "Missing historical subject");
       if (c.type === "bottle") {
         link(c.captureId, c.readingId, c.region?.image_index);
         const correction = c.void ?? c.restore;
         if (correction) assert.ok(prior.has(correction.corrects));
       }
-      if (c.type === "annotation" && c.corrects !== undefined) assert.ok(prior.has(c.corrects));
+      if (c.type === "annotation") {
+        if (c.corrects !== undefined) assert.ok(prior.has(c.corrects));
+        if (c.evidence)
+          link(c.evidence.captureId, c.evidence.readingId, c.evidence.region?.image_index);
+      }
     }
-    prior.add(op.id);
   }
 }
 

@@ -7,7 +7,7 @@ import {
   cellarOperations as log,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import type { CellarChange } from "../shared/cellar-change.ts";
@@ -22,11 +22,17 @@ import {
   ChangeError,
   calculateEffects,
   effectsKey,
+  maximumActions,
   reviewEffects,
   validateActions,
   type Effect,
 } from "./cellar-effects.ts";
-import { cellarReader, maximumResultBytes, type RunProgram } from "./cellar-reader.ts";
+import {
+  annotationSubjects,
+  cellarReader,
+  maximumResultBytes,
+  type RunProgram,
+} from "./cellar-reader.ts";
 
 import { changeFacts, mediaGuard } from "./cellar-prior.ts";
 
@@ -131,9 +137,11 @@ async function prepare({ db, scope, run }: WriterContext, request: CellarChange)
   const effects = calculateEffects(actions, facts.inventory);
   await linkSubmission(db, scope, effects, request.captureId);
   const links = effects.filter(
-    (e) => e.type === "annotation" && e.before === null && e.after.subjects.length > 0,
+    (e) =>
+      e.type === "annotation" &&
+      (e.after === null || (e.before === null && e.after.subjects.length > 0)),
   );
-  if (effects.length + links.length > 32) throw new ChangeError("limit");
+  if (effects.length + links.length > maximumActions) throw new ChangeError("limit");
   return {
     actions,
     effects,
@@ -151,6 +159,7 @@ function resolve(effects: Effect[]): Effect<string>[] {
     return assigned;
   }
   return effects.map((effect) => {
+    if ("detach" in effect) return effect;
     if (effect.before === null) ids.set(effect.index, crypto.randomUUID());
     const id = existing(effect.id);
     if (effect.type === "annotation")
@@ -183,7 +192,26 @@ function mutations(
 ): ReturnType<typeof cellarPermissionGuard>[] {
   const { siteId, userId } = scope;
   if (effect.type !== "annotation") return [mutation(db, siteId, effect)];
-  const { id, after } = effect;
+  const { id } = effect;
+  if ("detach" in effect) {
+    const unlink = db
+      .delete(cellarAnnotationTargets)
+      .where(
+        and(
+          eq(cellarAnnotationTargets.siteId, siteId),
+          eq(cellarAnnotationTargets.annotationId, id),
+          inArray(cellarAnnotationTargets.beverageId, effect.detach),
+        ),
+      );
+    if (effect.after) return [unlink];
+    return [
+      unlink,
+      db
+        .delete(cellarAnnotations)
+        .where(and(eq(cellarAnnotations.siteId, siteId), eq(cellarAnnotations.id, id))),
+    ];
+  }
+  const { after } = effect;
   const bodyJson = JSON.stringify(after.body);
   if (effect.before !== null)
     return [
@@ -222,6 +250,10 @@ function mutation(
           .update(cellarLocations)
           .set(effect.after)
           .where(and(eq(cellarLocations.siteId, siteId), eq(cellarLocations.id, id)));
+  if (effect.after === null)
+    return db
+      .delete(cellarBeverages)
+      .where(and(eq(cellarBeverages.siteId, siteId), eq(cellarBeverages.id, id)));
   const { details } = effect.after;
   const detailsJson = details === null ? null : JSON.stringify(details);
   if (effect.type === "beverage") {
@@ -288,7 +320,12 @@ async function commit(
      left join cellar_locations l on l.site_id=${siteId} and l.id=json_extract(e.value,'$.id')
      left join cellar_annotations a on a.site_id=${siteId} and a.id=json_extract(e.value,'$.id')
      where json_type(e.value,'$.before')!='null' and case json_extract(e.value,'$.type')
-     when 'annotation' then a.kind is not json_extract(e.value,'$.before.kind') or a.withdrawn_at is not null or json(a.body_json) is not json_extract(e.value,'$.before.body')
+     when 'annotation' then (
+       a.kind is not json_extract(e.value,'$.before.kind')
+       or (a.withdrawn_at is null) is not json_extract(e.value,'$.before.current')
+       or json(a.body_json) is not json_extract(e.value,'$.before.body')
+       or ${annotationSubjects(sql`a.site_id`, sql`a.id`)} is not json_extract(e.value,'$.before.subjects')
+     )
      when 'location' then l.name is not json_extract(e.value,'$.before.name')
      when 'beverage' then v.name is not json_extract(e.value,'$.before.name') or json(v.details_json) is not json_extract(e.value,'$.before.details')
      when 'bottle' then (
@@ -365,13 +402,14 @@ export async function writeChange(
   try {
     const { actions, effects } = await prepare(context, request);
     if (
-      "code" in request &&
       request.expectedEffects === undefined &&
       effects.some(
         (e) =>
-          e.type === "annotation" &&
-          "instruction" in e.after.body &&
-          e.after.body.instruction === true,
+          e.after === null ||
+          ("code" in request &&
+            e.type === "annotation" &&
+            "instruction" in e.after.body &&
+            e.after.body.instruction === true),
       )
     )
       throw new ChangeError("reviewRequired");

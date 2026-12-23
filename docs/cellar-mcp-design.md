@@ -288,6 +288,10 @@ Keep evidence upload, machine readings and operation creation under host control
 
 **Lifecycle rules.** An update can express one specific lifecycle decision alongside compatible edits. The host derives the resulting status. A removal supplies an outcome and optional occurrence date. A void cites the mistaken addition and requires an eligible in-stock bottle. A restoration cites the removal or void being corrected and requires that it still explains the current state. A withdrawal cites the version being withdrawn and cannot strand a current reference. Preserve the original decision and record the correction separately.
 
+**Removing superseded beverages.** After reassigning bottles, submit a separate batch of beverage updates with `fields: { delete: true, discardNoteIds: ["note-id"] }`. Review the preview and supply `expectedEffects`. Every bottle status blocks removal, including void. So do assessments, observations and instruction notes, even when withdrawn. Explicitly list each ordinary note whose sole subject is the deleted beverage. Shared notes keep their remaining subjects and must have at least one. The server never infers which text came from extraction.
+
+The transaction removes the current rows and records each change, including links removed from shared notes. In history, `after: null` means deletion. Prior assignments, assessments, note text and attribution remain in the immutable audit log. Public history retains evidence references and excludes note bodies. This operation cannot erase evidence or history.
+
 **Restoration.** Recover the previous location, position and reservation from the operation being corrected where they remain valid. Preserve unrelated later edits. Preview any restored protection or placement. If the location has disappeared or a subsequent decision conflicts, Codex asks about the unresolved facts before proceeding. An explicit choice of unknown placement is valid. A historical creation has no earlier stock state to restore automatically.
 
 For example, the owner drank bottle 9 but originally recorded bottle 6 as consumed. Codex reads the original consumption and verifies both identities. One write corrects both records. These example IDs stand for existing records returned by Booze.
@@ -381,7 +385,7 @@ Distinguish [when something happened from when it was recorded](cellar-data-stan
 
 Keep direct references from a decision to its subject, cited observation or source version and any relevant image region. Codex can follow them in either direction. A withdrawn source remains identifiable in earlier decisions. Mark the withdrawal when showing its use. Leave accepted facts intact, even when the source was the only recorded support. Codex can identify affected facts, inspect other evidence and propose specific corrections. A current relationship such as a bottle's beverage assignment must still have a valid target.
 
-In the browser, distinguish removing a photograph from also removing retained machine transcriptions. Show the affected views and readings first, including any joint reading of several photos. Preserve accepted facts, historical decisions and an unavailable-source reference. Keep removable payloads outside immutable operation effects so the timeline cannot recreate a removed file or transcription. A deliberate removal is distinct from an unexpectedly missing file. Keep permanent deletion outside MCP. This design authorises no deletion.
+In the browser, distinguish removing a photograph from also removing retained machine transcriptions. Show the affected views and readings first, including any joint reading of several photos. Preserve accepted facts, historical decisions and an unavailable-source reference. Keep removable payloads outside immutable operation effects so the timeline cannot recreate a removed file or transcription. A deliberate removal is distinct from an unexpectedly missing file. Keep permanent erasure of media and readings outside MCP.
 
 ### Fixed storage
 
@@ -406,7 +410,7 @@ A fresh Codex conversation reads the owner's current instructions, relevant note
 
 Give stable IDs, ownership, relationships, lifecycle constraints and frequent query fields relational columns. Use validated, typed JSON for variable details such as grape composition and a critic's original rating scale. The browser and MCP project the same domain types. A field lives in one authoritative place. Avoid a general attribute table or a separate schema for every beverage category.
 
-Keep the original media, source-linked readings, uncertainty, model, prompt and schema versions, corrections and accepted decisions. Keep provider response dumps, intermediate processing files and diagnostics on a bounded operational retention policy. A permanent record must remain understandable after those diagnostics expire. Evaluate retention periods before enabling expiry. The design authorises no deletion of existing data.
+Keep the original media, source-linked readings, uncertainty, model, prompt and schema versions, corrections and accepted decisions. Keep provider response dumps, intermediate processing files and diagnostics on a bounded operational retention policy. A permanent record must remain understandable after those diagnostics expire. Evaluate retention periods before enabling expiry. This retention policy authorises no automatic deletion of existing data.
 
 Provide a complete owner export with a versioned manifest, stable IDs and the same typed datasets Codex reads. Include current records, committed operations with their historical effects, retained evidence and originals, recognition provenance, saved reviews and outstanding work. Include private records explicitly in the owner's full export. Omit credentials, transient diagnostics and executable authority.
 
@@ -490,7 +494,7 @@ An explicit, unambiguous instruction normally authorises a direct write. Codex d
 
 For consequential changes such as a bulk reconciliation, combining identities or overriding a protected reservation, Codex presents the actual effects, including indirect consequences, and asks before writing. A short summary must allow inspection of the exact changes. A different selection or consequence requires fresh review. If the original context is lost, rebuild and review the change. Keep the browser's explicit confirmation for stock additions.
 
-Booze enforces access, valid transitions, intact references, stale checks and atomicity. It cannot determine conversational intent or prove human approval from a second call by the same agent. Keep permanent deletion, permission changes and external commitments outside MCP.
+Booze enforces access, valid transitions, intact references, stale checks and atomicity. It cannot determine conversational intent or prove human approval from a second call by the same agent. Keep permanent erasure of history and evidence, permission changes and external commitments outside MCP.
 
 For work exceeding the transaction budget, present smaller independent changes and evaluate each against the latest revision. Never split an atomic instruction silently.
 

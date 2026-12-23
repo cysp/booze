@@ -2,7 +2,7 @@
 import { backup, DatabaseSync } from "node:sqlite";
 import { exportOwner } from "../scripts/cellar-transfer/export.ts";
 import { replayExport } from "../scripts/recognition-replay.ts";
-import { readExport, manifest } from "../scripts/cellar-transfer/format.ts";
+import { readExport, manifest, sha } from "../scripts/cellar-transfer/format.ts";
 import { requestReading, publishReading, reviewReading } from "./cellar-reading.ts";
 
 import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import { files } from "./cellar-media-support.ts";
 import { decidePhoto, loadPhoto, stagePhotos } from "./cellar-media.ts";
 import { contentDigest, additionFingerprint } from "../shared/addition-operation.ts";
 import { browserWrite } from "../shared/cellar-change.ts";
-import { writeChange } from "./cellar-writer.ts";
+import { previewChange, writeChange } from "./cellar-writer.ts";
 import { cellarReader } from "./cellar-reader.ts";
 const scope = { siteId: "s", userId: "u", subject: "dev:Owner" };
 function fixture(t: TestContext) {
@@ -376,6 +376,97 @@ await test("reading completion at the same revision, saved regions, pending work
 });
 
 const update = (id: string, fields: object) => ({ kind: "update", type: "bottle", id, fields });
+await test("an owner export resolves deleted catalogue IDs through history and keeps the original photo and reviews", async (t) => {
+  const a = await imported(t);
+  const reading = (await a.read(["readings"])).data.readings?.[0];
+  assert.ok(reading);
+  const evidence = { captureId: reading.captureId, readingId: reading.id };
+  const subject = { type: "beverage", id: { created: 0 } };
+  const setup = await writeChange(
+    a.ctx,
+    browserWrite.parse({
+      requestId: crypto.randomUUID(),
+      expectedRevision: "r1",
+      actions: [
+        { kind: "create", type: "beverage", fields: { name: "Canonical red" } },
+        update("2", { beverageId: subject.id }),
+        {
+          kind: "create",
+          type: "assessment",
+          fields: { subject, drinkingWindow: { toYear: 2030 } },
+        },
+        {
+          kind: "create",
+          type: "note",
+          fields: { subject: { type: "beverage", id: "v" }, text: "PRIVATE extraction", evidence },
+        },
+      ],
+    }),
+  );
+  const [wine, review, note] = setup.created;
+  assert.ok(wine && review && note);
+  const original = await a.read(["assessments", "evidence", "readings", "annotations"]);
+  const source = original.data.annotations?.find((row) => row.id === note.id);
+  assert.ok(source);
+  const cleanup = browserWrite.parse({
+    requestId: crypto.randomUUID(),
+    expectedRevision: original.revision,
+    actions: [
+      {
+        kind: "update",
+        type: "beverage",
+        id: "v",
+        fields: { delete: true, discardNoteIds: [note.id] },
+      },
+    ],
+  });
+  const { result } = await previewChange(a.ctx, cleanup);
+  assert.partialDeepStrictEqual(
+    result.effects.find((e) => "id" in e && e.id === note.id),
+    { current: true, evidence, after: null },
+  );
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE extraction/u);
+  await writeChange(a.ctx, { ...cleanup, expectedEffects: result.effectsKey });
+  const out = destination(t);
+  await exportOwner(a.raw, scope, a.ctx.bucket, out);
+  const bundle = readExport(out);
+  const { data, effects } = bundle;
+  assert.deepEqual(data.assessments, original.data.assessments);
+  assert.deepEqual(data.evidence, original.data.evidence);
+  assert.deepEqual(data.readings, original.data.readings);
+  assert.equal(data.bottles.find((b) => b.id === "2")?.beverageId, wine.id);
+  assert.deepEqual(data.evidence[0]?.bottleIds, ["2"]);
+  assert.ok(!data.beverages.some((v) => v.id === "v"));
+  assert.ok(!data.annotations.some((n) => n.id === note.id));
+  const discarded = data.history.at(-1)?.changes.find((c) => c.id === note.id);
+  assert.ok(discarded?.type === "annotation" && discarded.evidence);
+  assert.partialDeepStrictEqual(discarded, { evidence, after: null });
+  assert.doesNotMatch(JSON.stringify(data.history), /PRIVATE extraction/u);
+  assert.partialDeepStrictEqual(
+    effects.at(-1)?.changes.find((c) => c.id === note.id),
+    { before: { author: source.author, recordedAt: source.recordedAt } },
+  );
+  assert.match(JSON.stringify(effects), /PRIVATE extraction/u);
+
+  // Even a correctly checksummed archive must resolve the discarded note's citation.
+  discarded.evidence.readingId = crypto.randomUUID();
+  const json = JSON.stringify(bundle);
+  const file = path.join(out, "manifest.json");
+  const info = manifest.parse(JSON.parse(readFileSync(file, "utf8")));
+  writeFileSync(path.join(out, "cellar.json"), json);
+  writeFileSync(file, JSON.stringify({ ...info, dataSha256: sha(json) }));
+  assert.throws(() => readExport(out), /Missing reading/u);
+
+  // A missing assessment without a recorded deletion still invalidates the export.
+  a.raw.exec("PRAGMA query_only=OFF");
+  a.raw.prepare("DELETE FROM cellar_annotation_targets WHERE annotation_id=?").run(review.id);
+  a.raw.prepare("DELETE FROM cellar_annotations WHERE id=?").run(review.id);
+  await assert.rejects(
+    exportOwner(a.raw, scope, a.ctx.bucket, destination(t)),
+    /Missing historical subject/u,
+  );
+});
+
 await test("reconstruct Christmas from exported revisions and dated evidence alone", async (t) => {
   const { raw: db, ctx } = fixture(t);
   const write = async (expectedRevision: string, actions: object[]) =>

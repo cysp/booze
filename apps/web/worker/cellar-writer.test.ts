@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createD1Client } from "@chikachow/booze-db";
 import { programWrite, browserWrite } from "../shared/cellar-change.ts";
+import { bottleHistory } from "../shared/cellar-history.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
 import { previewChange, writeChange } from "./cellar-writer.ts";
 import { cellarReader, ProgramLimit } from "./cellar-reader.ts";
@@ -790,4 +791,215 @@ await test("voiding an extra bottle cannot strand an individual observation in e
   );
   assert.equal(restored.changed, 2);
   await assert.rejects(writeChange(context, browser([extra], "r4")), { message: "invalid" });
+});
+
+const deleteBeverage = (id: string, discardNoteIds: string[] = []) => ({
+  kind: "update",
+  type: "beverage",
+  id,
+  fields: { delete: true, discardNoteIds },
+});
+
+await test("reviewed catalogue cleanup discards only named notes and preserves the original assignment and assessment history", async (t) => {
+  const { context, db } = await fixture(t);
+  const duplicate = { type: "beverage", id: { created: 0 } };
+  const canonical = { type: "beverage", id: "wine" };
+  const addition = await writeChange(
+    context,
+    browser([
+      { kind: "create", type: "beverage", fields: { name: "Duplicate" } },
+      stock({ beverageId: duplicate.id }),
+      annotation("note", { subject: duplicate, text: "PRIVATE extraction" }),
+      annotation("note", { subjects: [duplicate, canonical], text: "PRIVATE reconciliation" }),
+      annotation("assessment", { subject: canonical, text: "PRIVATE review" }),
+    ]),
+  );
+  const [id, bottle, note, shared] = addition.created.map((c) => c.id);
+  assert.ok(id !== undefined && bottle !== undefined && note !== undefined && shared !== undefined);
+  await writeChange(context, browser([edit(bottle, { beverageId: "wine" })], "r2"));
+  const read = cellarReader(context.db, context.scope);
+  const snapshot = async () =>
+    (await read(["beverages", "bottles", "annotations", "assessments", "history"])).data;
+  const before = await snapshot();
+  const originalLog = db.prepare(
+    "SELECT effects_json FROM cellar_operations WHERE revision <= 3 ORDER BY revision",
+  );
+  const originalRows = originalLog.all();
+  assert.match(JSON.stringify(originalRows), /PRIVATE extraction/u);
+  for (const notes of [[], [shared], [note, shared], [note, "old"], [note, note]]) {
+    await assert.rejects(
+      previewChange(context, browser([deleteBeverage(id, notes)], "r3")),
+      /invalid|duplicate/u,
+    );
+  }
+  const writer = { ...context, run: async () => [deleteBeverage(id, [note])] };
+  const request = { ...program(), expectedRevision: "r3" };
+  const { result } = await previewChange(writer, request);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/u);
+  assert.deepEqual(
+    result.effects.find((e) => "id" in e && e.id === shared),
+    {
+      index: 0,
+      type: "annotation",
+      kind: "note",
+      id: shared,
+      current: true,
+      before: { subjects: [{ type: "beverage", id }, canonical] },
+      after: { subjects: [canonical] },
+    },
+  );
+  await assert.rejects(writeChange(writer, request), /reviewRequired/u);
+  await assert.rejects(
+    writeChange(writer, { ...request, expectedEffects: "0".repeat(64) }),
+    /reviewChanged/u,
+  );
+  const reviewed = { ...request, expectedEffects: result.effectsKey };
+  db.exec(
+    "CREATE TRIGGER stop_cleanup BEFORE DELETE ON cellar_beverages BEGIN SELECT RAISE(ABORT,'stop'); END",
+  );
+  await assert.rejects(writeChange(writer, reviewed));
+  assert.deepEqual(await snapshot(), before);
+  db.exec("DROP TRIGGER stop_cleanup");
+  const receipt = await writeChange(writer, reviewed);
+  assert.equal(receipt.revision, "r4");
+  assert.deepEqual(receipt.created, []);
+  assert.equal(receipt.changed, 3);
+  assert.deepEqual(await writeChange(writer, reviewed), receipt);
+  const after = await snapshot();
+  assert.deepEqual(originalLog.all(), originalRows);
+  assert.deepEqual(
+    after.beverages,
+    before.beverages?.filter((b) => b.id !== id),
+  );
+  assert.deepEqual(after.bottles, before.bottles);
+  assert.deepEqual(after.assessments, before.assessments);
+  assert.deepEqual(
+    after.annotations,
+    before.annotations
+      ?.filter((a) => a.id !== note)
+      .map((a) => (a.id === shared ? { ...a, subjects: [canonical] } : a)),
+  );
+  assert.deepEqual(after.history?.slice(0, -1), before.history);
+  assert.doesNotMatch(JSON.stringify(after.history), /PRIVATE/u);
+  assert.deepEqual(
+    after.history
+      ?.at(-1)
+      ?.changes.filter((c) => c.after === null)
+      .map((c) => c.id),
+    [note, id],
+  );
+  assert.deepEqual(
+    bottleHistory(after.history ?? [], bottle),
+    bottleHistory(before.history ?? [], bottle),
+  );
+  assert.match(JSON.stringify(bottleHistory(after.history ?? [], bottle)), /Duplicate/u);
+  assert.deepEqual(db.prepare("pragma foreign_key_check").all(), []);
+});
+
+await test("all bottle statuses and protected annotations block catalogue deletion", async (t) => {
+  const { context, db } = await fixture(t);
+  const request = browser([deleteBeverage("wine")]);
+  db.exec(
+    "DELETE FROM cellar_annotation_targets WHERE annotation_id='window'; UPDATE cellar_bottles SET location_id=NULL,reserved_for=NULL WHERE site_id='personal' AND id='one'",
+  );
+  for (const status of ["inStock", "consumed", "removed", "void"]) {
+    db.prepare("UPDATE cellar_bottles SET status=? WHERE site_id='personal' AND id='one'").run(
+      status,
+    );
+    await assert.rejects(previewChange(context, request), /invalid/u);
+  }
+  db.exec("UPDATE cellar_bottles SET beverage_id=NULL WHERE site_id='personal'");
+  await previewChange(context, request);
+  db.exec(
+    "INSERT INTO cellar_annotation_targets (site_id,annotation_id,ordinal,beverage_id) VALUES ('personal','window',0,'wine')",
+  );
+  for (const [kind, body] of [
+    ["assessment", { text: "Review" }],
+    ["observation", { count: 0 }],
+    ["note", { text: "Owner preference", instruction: true }],
+  ] as const) {
+    db.prepare("UPDATE cellar_annotations SET kind=?,body_json=? WHERE id='window'").run(
+      kind,
+      JSON.stringify(body),
+    );
+    await assert.rejects(
+      previewChange(context, browser([deleteBeverage("wine", ["window"])])),
+      /invalid/u,
+    );
+  }
+  db.exec(
+    "UPDATE cellar_annotations SET kind='assessment',body_json='{\"text\":\"Review\"}',withdrawn_at=CURRENT_TIMESTAMP WHERE id='window'",
+  );
+  await assert.rejects(previewChange(context, request), /invalid/u);
+  assert.equal(db.prepare("select count(*) n from cellar_beverages").get()?.["n"], 1);
+});
+
+await test("removing two duplicates rechecks shared note subjects within the owner's site", async (t) => {
+  const { context, db, adapter } = await fixture(t);
+  db.exec(`
+    INSERT INTO cellar_beverages(site_id,id,name) VALUES
+      ('personal','a','Duplicate A'),('personal','b','Duplicate B'),('other','a','Foreign');
+    INSERT INTO cellar_annotations(site_id,id,kind,author,body_json) VALUES
+      ('personal','link','note','Alice','{"text":"same release"}'),
+      ('other','link','note','Bob','{"text":"PRIVATE foreign"}');
+    INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,beverage_id) VALUES
+      ('personal','link',0,'a'), ('personal','link',1,'b'), ('personal','link',2,'wine'),
+      ('other','link',0,'a');`);
+  const cleanup = browser([deleteBeverage("a"), deleteBeverage("b")]);
+  await assert.rejects(writeChange(context, cleanup), /reviewRequired/u);
+  const { result } = await previewChange(context, cleanup);
+  const reviewed = { ...cleanup, expectedEffects: result.effectsKey };
+  // Losing the last surviving subject after validation would turn the note cellar-wide.
+  const batch = adapter.batch.bind(adapter);
+  t.mock.method(
+    adapter,
+    "batch",
+    async (statements: D1PreparedStatement[]) => {
+      const rows = await batch(statements);
+      db.exec(
+        "DELETE FROM cellar_annotation_targets WHERE site_id='personal' AND annotation_id='link' AND ordinal=2",
+      );
+      return rows;
+    },
+    { times: 1 },
+  );
+  await assert.rejects(writeChange(context, reviewed), /stale/u);
+  await assert.rejects(previewChange(context, cleanup), /invalid/u);
+  db.exec(
+    "INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,beverage_id) VALUES ('personal','link',2,'wine')",
+  );
+  const receipt = await writeChange(context, reviewed);
+  assert.equal(receipt.changed, 3);
+  assert.deepEqual(
+    db
+      .prepare(
+        "SELECT site_id,beverage_id FROM cellar_annotation_targets WHERE annotation_id='link' ORDER BY site_id",
+      )
+      .all()
+      .map((r) => [r["site_id"], r["beverage_id"]]),
+    [
+      ["other", "a"],
+      ["personal", "wine"],
+    ],
+  );
+});
+
+await test("a cleanup counts each shared note once even when it links many duplicates", async (t) => {
+  const { context, db } = await fixture(t);
+  const ids = ["a", "b", "c", "d", "e", "f"];
+  const subjects = [...ids, "wine"].map((id) => ({ type: "beverage", id }));
+  db.prepare(
+    "INSERT INTO cellar_beverages(site_id,id,name) SELECT 'personal',value,'Duplicate' FROM json_each(?)",
+  ).run(JSON.stringify(ids));
+  const added = await writeChange(
+    context,
+    browser(ids.map((text) => annotation("note", { subjects, text }))),
+  );
+  const request = browser(
+    ids.map((id) => deleteBeverage(id)),
+    added.revision,
+  );
+  const { result } = await previewChange(context, request);
+  const receipt = await writeChange(context, { ...request, expectedEffects: result.effectsKey });
+  assert.equal(receipt.changed, 12);
 });
