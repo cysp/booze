@@ -27,7 +27,7 @@ Wrangler orders pending filenames rather than snapshot dependencies. Keep depend
 ## What the checks establish
 
 - The database tests compare Drizzle export with every SQL migration replayed into SQLite, including nullability, keys, indexes, and other schema features. They also check the snapshot graph and require no-change generation to leave a temporary copy unchanged.
-- The application migration test applies the accepted target's SQL to disposable **local D1**, seeds a user, site, membership, wines, bottles, grape composition, and extraction evidence, then applies the candidate. It rejects changed/missing accepted SQL, checks preserved ledger records and fixture rows, checks vintage transformations and foreign keys, and compares the resulting schema with a fresh D1 database. A second application must be a no-op.
+- The [populated upgrade test](../apps/web/worker/migration-upgrade.test.ts) applies the accepted target's SQL to disposable local D1. It seeds both the current cellar and retained historical data before applying the candidate. It checks immutable SQL, ledger entries, all columns of the seeded rows, foreign keys, fresh schema parity and a no-op second application. If a migration adds or transforms a field, specify the expected change while continuing to compare all retained values.
 - A separate local D1 check uses the actual application Wrangler configuration and requires its applied filenames to match the entire SQL history. This catches discovery patterns that omit nested migrations.
 - Regression fixtures exercise independent additions arriving out of filename order, RC4's missed generated-chain conflict, and valid and deliberately corrupted D1 table rebuilds.
 
