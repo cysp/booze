@@ -28,4 +28,5 @@ jobs:
           pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
         env:
           # Public test fixture: exercise the configured build without deployment secrets.
+          CLERK_OAUTH_CLIENT_IDS: fixture-chatgpt,fixture-codex
           VITE_CLERK_PUBLISHABLE_KEY: pk_test_YnVuZGxlLWJ1ZGdldC1jaS5jbGVyay5hY2NvdW50cy5kZXYk

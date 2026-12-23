@@ -4,7 +4,7 @@
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
   "observability": {
     "enabled": true,
@@ -23,7 +23,6 @@
   },
   "vars": {
     "AI_GATEWAY_URL": "https://gateway.ai.cloudflare.com/v1/4e7d0e9ce74b7a6ea034ccedc67ead45/chikachow/openrouter/v1/chat/completions",
-    "CLERK_OAUTH_ISSUER": "https://advanced-mullet-11.clerk.accounts.dev",
   },
   "routes": [
     {

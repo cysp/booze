@@ -4,9 +4,53 @@ import { fresh, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
+import { Photo } from "./CellarLabels.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 // oxlint-disable-next-line import/no-unassigned-import -- Isolated entry stylesheet.
 import "./CellarBrowser.css";
+
+function Verification({ workspace }: { workspace: Workspace }) {
+  const [selected, select] = useState("");
+  const { data, revision } = workspace;
+  const photos = data.evidence.filter((p) => !p.withdrawn && p.removal === null);
+  const photo = photos.find((p) => p.id === selected);
+  return (
+    <main className="personal">
+      <h1>Read-only verification</h1>
+      <p>Changes are paused. Reload this tab after the cellar reopens.</p>
+      <section className="panel">
+        <h2>{data.bottles.filter((b) => b.status === "inStock").length} in stock</h2>
+        <p>Revision {revision}</p>
+        {photos.length === 0 ? (
+          <p>No retained photos available.</p>
+        ) : (
+          <label>
+            Retained photo
+            <select
+              value={selected}
+              onChange={(event) => {
+                select(event.target.value);
+              }}
+            >
+              <option value="">Choose a photo to verify</option>
+              {photos.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {new Date(item.recordedAt).toLocaleString()} · {item.id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {photo && (
+          <>
+            <Photo id={photo.id} index={photo.ordinal + 1} />
+            <p>Open the preview to check the original.</p>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
 
 const screens = ["Add bottles", "Stock", "Photos", "Locations"] as const;
 type Screen = (typeof screens)[number];
@@ -21,6 +65,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     if (previous.current !== screen) heading.current?.focus();
     previous.current = screen;
   }, [screen]);
+  if (workspace.readOnly === true) return <Verification workspace={workspace} />;
+  const choosingBottles = screen === "Add bottles" && draft.captureId === undefined;
   function start(next: Draft) {
     edit(next);
     setScreen("Add bottles");
@@ -56,7 +102,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         <h1 ref={heading} tabIndex={-1}>
           {screen === "Add bottles" && draft.find ? "Find a bottle" : screen}
         </h1>
-        {screen === "Add bottles" && draft.captureId === undefined && !pending && (
+        {choosingBottles && !pending && (
           <button
             disabled={busy || draft.upload !== undefined}
             onClick={() => {
@@ -105,7 +151,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           )}
           {screen === "Photos" && <Reviews cellar={cellar} start={start} />}
           {screen === "Locations" && <Places cellar={cellar} />}
-          {screen === "Add bottles" && !draft.find && draft.captureId === undefined && (
+          {choosingBottles && !draft.find && (
             <button
               onClick={() => {
                 edit(fresh(draft.location));
@@ -123,29 +169,43 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
 export function CellarBrowser({ request = fetch }: { request?: typeof fetch }): React.ReactElement {
   const [initial, setInitial] = useState<Workspace>();
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     async function open() {
       try {
         const data = await inventory(request);
-        if (active) setInitial(data);
+        if (active) {
+          if (data.readOnly !== true) void purgeExpiredPhotos();
+          setInitial(data);
+        }
       } catch {
         if (active) setFailed(true);
       }
     }
-    void purgeExpiredPhotos();
     void open();
     return () => {
       active = false;
     };
-  }, [request]);
+  }, [request, attempt]);
+  if (initial?.readOnly === true) return <Verification workspace={initial} />;
   return initial ? (
     <Browser key={initial.scope} initial={initial} request={request} />
   ) : (
     <main className="personal">
       <p role="status">
-        {failed ? "Cellar unavailable. Check sign-in and reload." : "Opening cellar…"}
+        {failed ? "Cellar unavailable. Check your connection and try again." : "Opening cellar…"}
       </p>
+      {failed && (
+        <button
+          onClick={() => {
+            setFailed(false);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Try again
+        </button>
+      )}
     </main>
   );
 }

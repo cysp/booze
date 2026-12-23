@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import {
   deletePhotos,
@@ -45,14 +45,34 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:1:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
   const [session, setSession] = useState(() => restore(initial, key));
-  const [message, setMessage] = useState("");
-  const [ids, setIds] = useState<string[]>([]);
+  const [message, setMessage] = useState(session.outcome?.message ?? "");
+  const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  // An earlier request can finish after sign-in recovery remounts this workspace.
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const { draft, pending } = session;
-  function persist(value: Session) {
-    sessionStorage.setItem(key, JSON.stringify(value));
-    setSession(value);
+  function requireActive() {
+    if (!active.current) throw new Error("Cellar session closed");
+  }
+  function persist(value: Session, outcome?: Session["outcome"]) {
+    requireActive();
+    const next = { ...value, outcome };
+    sessionStorage.setItem(key, JSON.stringify(next));
+    setSession(next);
+  }
+  function recordOutcome(next: Session, summary: string, bottleIds: string[]) {
+    // Sign-in can fail on the refresh after a definitive reply. Keep the
+    // result with the owner-scoped draft until the next interaction.
+    persist(next, { message: summary, ids: bottleIds });
+    setMessage(summary);
+    setIds(bottleIds);
   }
   function edit(next: Draft) {
     if (!lock.current && !pending) persist({ ...session, draft: next });
@@ -72,6 +92,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     }
   }
   async function reload() {
+    requireActive();
     const next = await inventory(request);
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     setWorkspace(next);
@@ -86,9 +107,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         const result = rejection.safeParse(await response.json());
         if (!result.success || response.status >= 500) throw new Error("Unknown result");
         const { error, winner } = result.data;
-        if (winner) setIds(winner.bottleIds);
-        persist({ ...session, pending: undefined });
-        setMessage(
+        recordOutcome(
+          { ...session, pending: undefined },
           winner
             ? "Already added elsewhere. Recorded " +
                 winner.bottleIds.length +
@@ -98,24 +118,28 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             : error === "stale"
               ? "The cellar changed. Review your selection again."
               : "Nothing saved. Check your selection and evidence.",
+          winner?.bottleIds ?? [],
         );
         await reload();
         return;
       }
       const ack = receipt.parse(await response.json());
       const bottles = ack.created.filter((c) => c.type === "bottle").map((c) => c.id);
-      setIds(bottles);
-      persist({
-        revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
-        draft: reset ? fresh(draft.location) : draft,
-      });
       const result =
         bottles.length > 0
           ? "Added " + bottles.length + (bottles.length === 1 ? " bottle." : " bottles.")
           : ack.changed === 0
             ? "No changes."
             : "Saved.";
-      setMessage(result);
+      recordOutcome(
+        {
+          revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
+          draft: reset ? fresh(draft.location) : draft,
+        },
+        result,
+        bottles,
+      );
+
       try {
         await reload();
       } catch {
@@ -144,6 +168,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           return;
         }
         if (next.captureId !== undefined) form.append("captureId", next.captureId);
+        requireActive();
         const response = await request(media, {
           method: "POST",
           headers: { "x-cellar-request-id": id, "x-cellar-purpose": next.find ? "find" : "retain" },
@@ -166,6 +191,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         await deletePhotos(id);
       }
       if (current.launch !== undefined) {
+        requireActive();
         const response = await request(
           media,
           json({

@@ -5,6 +5,7 @@ import { labelRegion } from "../shared/cellar-facts.ts";
 
 export const snapshot = z.object({
   scope: z.string(),
+  readOnly: z.boolean().optional(),
   revision: z.string(),
   data: cellarDatasets.pick({
     bottles: true,
@@ -180,6 +181,7 @@ export function batch(draft: Draft, workspace: Workspace, later = false): Write 
 export const saved = z.object({
   draft: draftSchema,
   revision: z.string(),
+  outcome: z.object({ message: z.string(), ids: z.array(z.string()) }).optional(),
   pending: z.object({ write: browserWrite, reset: z.boolean() }).optional(),
 });
 export type Session = z.infer<typeof saved>;

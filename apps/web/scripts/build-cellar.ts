@@ -1,13 +1,12 @@
 import path from "node:path";
 import { build, type InlineConfig } from "vite";
+import { clerkIssuer } from "./clerk-config.ts";
 
 const web = path.resolve(import.meta.dirname, "..");
 
 // Only the loopback harness deliberately builds without a Clerk key.
 export function browser(publishableKey: string | null): InlineConfig {
-  if (publishableKey !== null && !/^pk_(?:test|live)_[\w-]+$/u.test(publishableKey)) {
-    throw new Error("Set VITE_CLERK_PUBLISHABLE_KEY to a Clerk publishable key.");
-  }
+  if (publishableKey !== null) clerkIssuer(publishableKey);
   return {
     root: web,
     configFile: false,

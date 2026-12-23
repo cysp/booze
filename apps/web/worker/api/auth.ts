@@ -1,94 +1,111 @@
 import { siteMemberships, users, type BoozeDatabase } from "@chikachow/booze-db";
-import { verifyToken } from "@clerk/backend";
+import { createClerkClient } from "@clerk/backend";
+import { TokenVerificationErrorReason } from "@clerk/backend/errors";
 import { eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-type Authentication = {
-  readonly request: Request;
-  readonly headers: Headers;
-  readonly secretKey: string | undefined;
+
+export type ClerkConfig = {
+  CLERK_SECRET_KEY?: string;
+  CLERK_PUBLISHABLE_KEY?: string;
+  CLERK_OAUTH_ISSUER?: string;
+  CLERK_OAUTH_CLIENT_IDS?: string[];
 };
 
-// Read-only stocktaking must never provision an account as a side effect.
-export async function verifiedClerkUserId({
-  request,
-  headers,
-  secretKey,
-}: Authentication): Promise<string> {
-  const requestUrl = new URL(request.url);
-  const devUser = headers.get("x-dev-user");
-  const devUserCookie = cookieValue(headers.get("cookie"), "booze_dev_user");
-  const developmentUser = devUser !== null && devUser !== "" ? devUser : devUserCookie;
-  const isLocalhost = requestUrl.hostname === "localhost" || requestUrl.hostname === "127.0.0.1";
+export function isLoopback(url: URL): boolean {
+  return url.hostname === "localhost" || url.hostname === "127.0.0.1";
+}
 
+// Only a development instance can use a loopback origin. Never infer a hosted
+// audience or authorised party from an arbitrary Host or forwarded header.
+export function clerkForRequest(
+  url: URL,
+  env: ClerkConfig,
+): { secretKey: string; publishableKey: string; issuer: string } {
+  const {
+    CLERK_SECRET_KEY: secretKey,
+    CLERK_PUBLISHABLE_KEY: publishableKey,
+    CLERK_OAUTH_ISSUER: issuer,
+  } = env;
   if (
-    (secretKey === undefined || secretKey === "") &&
-    isLocalhost &&
-    developmentUser !== null &&
-    developmentUser !== ""
-  ) {
-    return `dev:${developmentUser}`;
+    secretKey === undefined ||
+    publishableKey === undefined ||
+    issuer === undefined ||
+    issuer.trim() === ""
+  )
+    throw new HTTPException(503);
+  const live = publishableKey.startsWith("pk_live_");
+  if (
+    (!live && !publishableKey.startsWith("pk_test_")) ||
+    !secretKey.startsWith(live ? "sk_live_" : "sk_test_")
+  )
+    throw new HTTPException(503);
+  if (live ? url.origin !== "https://booze.chikachow.org" : !isLoopback(url)) {
+    throw new HTTPException(403);
   }
+  return { secretKey, publishableKey, issuer };
+}
 
-  if (secretKey === undefined || secretKey === "") {
-    throw new HTTPException(503, { message: "Clerk is not configured" });
+export function bearerToken(headers: Headers): string | null {
+  return /^Bearer +([A-Za-z0-9._~+/-]+=*)$/iu.exec(headers.get("authorization") ?? "")?.[1] ?? null;
+}
+
+// Only forward the selected token. A cookie must never authenticate a write
+// or override an explicit Authorization header, even if the header is invalid.
+export async function verifiedClerkUserId(request: Request, env: ClerkConfig): Promise<string> {
+  const url = new URL(request.url);
+  const { headers } = request;
+  if ((env.CLERK_SECRET_KEY ?? "") === "" && isLoopback(url)) {
+    const header = headers.get("x-dev-user");
+    const user =
+      header !== null && header !== ""
+        ? header
+        : cookieValue(headers.get("cookie"), "booze_dev_user");
+    if (user !== null) return "dev:" + user;
   }
+  const { secretKey, publishableKey, issuer } = clerkForRequest(url, env);
+  const token = sessionToken(request);
+  if (token === null) throw new HTTPException(401, { message: "Authentication required" });
 
-  const token = tokenForRequest({ headers, request });
-
-  if (token === null) {
-    throw new HTTPException(401, { message: "Authentication required" });
-  }
-
-  let clerkUserId: string;
+  let state;
   try {
-    const payload = await verifyToken(token, { secretKey });
-    if (payload.sub === undefined || payload.sub === "") {
-      throw new Error("Clerk token did not include a subject");
-    }
-    clerkUserId = payload.sub;
+    const clerk = createClerkClient({ secretKey, publishableKey, telemetry: { disabled: true } });
+    state = await clerk.authenticateRequest(
+      new Request(url.origin, {
+        headers: { authorization: "Bearer " + token },
+      }),
+      { acceptsToken: "session_token", issuer, authorizedParties: [url.origin] },
+    );
   } catch {
+    throw new HTTPException(503, { message: "Authentication service unavailable" });
+  }
+  if (
+    state.reason === "unexpected-error" ||
+    state.reason === TokenVerificationErrorReason.RemoteJWKFailedToLoad ||
+    state.reason === TokenVerificationErrorReason.InvalidSecretKey
+  ) {
+    throw new HTTPException(503, { message: "Authentication service unavailable" });
+  }
+  const auth = state.toAuth();
+  if (
+    auth?.isAuthenticated !== true ||
+    !auth.sessionId ||
+    !auth.userId ||
+    (auth.sessionStatus !== null && auth.sessionStatus !== "active")
+  ) {
     throw new HTTPException(401, { message: "Authentication required" });
   }
-  return clerkUserId;
+  // Direct browser access excludes both impersonation and Clerk agent sessions.
+  if (auth.sessionClaims.act !== undefined || auth.sessionClaims["agt"] !== undefined)
+    throw new HTTPException(403);
+  return auth.userId;
 }
 
-function tokenForRequest({
-  headers,
-  request,
-}: {
-  readonly headers: Headers;
-  readonly request: Request;
-}): string | null {
-  const authorizationHeader = headers.get("authorization");
-  const bearerToken =
-    authorizationHeader !== null && authorizationHeader.startsWith("Bearer ")
-      ? authorizationHeader.slice("Bearer ".length)
-      : null;
-
-  if (bearerToken !== null && bearerToken !== "") {
-    return bearerToken;
-  }
-
-  if (!allowsCookieToken({ headers, request })) {
-    return null;
-  }
-
-  return cookieValue(headers.get("cookie"), "__session");
-}
-
-function allowsCookieToken({
-  headers,
-  request,
-}: {
-  readonly headers: Headers;
-  readonly request: Request;
-}): boolean {
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return false;
-  }
-
+function sessionToken({ headers, method }: Request): string | null {
+  if (headers.has("authorization")) return bearerToken(headers);
+  if (method !== "GET" && method !== "HEAD") return null;
   const fetchSite = headers.get("sec-fetch-site");
-  return fetchSite === null || fetchSite === "none" || fetchSite === "same-origin";
+  if (fetchSite !== null && fetchSite !== "none" && fetchSite !== "same-origin") return null;
+  return cookieValue(headers.get("cookie"), "__session");
 }
 
 function cookieValue(cookieHeader: string | null, name: string): string | null {

@@ -14,6 +14,8 @@ vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }): ReactNode => children,
   Show: ({ children, when }: { children: ReactNode; when: string }): ReactNode =>
     when === "signed-in" ? children : null,
+  ClerkLoading: () => null,
+  ClerkFailed: () => null,
   RedirectToSignIn: () => null,
   UserButton: () => null,
   useClerk: () => clerk,
