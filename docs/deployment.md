@@ -2,15 +2,22 @@
 
 ## Configuration
 
-The GitHub `production` environment supplies `VITE_CLERK_PUBLISHABLE_KEY` as a variable and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as secrets. The build compiles the publishable key into browser assets.
+**First production cutover requires a supervised window.** Follow the [Clerk migration checklist](clerk-migration.md) before merging. A push to `main` can trigger deployment.
 
-Configure the four required Worker secrets listed below through Cloudflare outside source control. Non-secret bindings and `CLERK_OAUTH_ISSUER` live in `apps/web/wrangler.jsonc`. The Worker fails closed for MCP OAuth metadata when the issuer is absent or blank.
+Set two variables in the GitHub `production` environment. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as GitHub secrets and the four Worker secrets below in Cloudflare.
 
-Keep local Worker secrets in the ignored `apps/web/.dev.vars`. Export the public key in the shell. Use the same Clerk application for the key, issuer and OAuth client. Enable the audience claim for the exact MCP URL and register the client callback.
+- `VITE_CLERK_PUBLISHABLE_KEY` must be the live key for `clerk.booze.chikachow.org`. The [build](../apps/web/scripts/clerk-config.ts) supplies the same key to the browser and Worker and derives `CLERK_OAUTH_ISSUER` from it. Check the assigned Clerk hostname against this assumption before proceeding.
+- `CLERK_OAUTH_CLIENT_IDS` is a comma-separated list of exact, case-sensitive registered client IDs. Only the Worker gets this list. Adding or removing an ID takes a deployment. Keep the OAuth registrations, issuer and Worker secret key on the same instance.
+
+### Nonproduction environments
+
+Keep the Booze Clerk Development instance for interactive local sign-in. The [Worker](../apps/web/worker/api/auth.ts) accepts its matching `pk_test_` and `sk_test_` keys only on `localhost` and `127.0.0.1`. Use Development client IDs, a local owner mapping and isolated local storage. Keep local secrets in the ignored `apps/web/.dev.vars`. The keyless loopback harness simulates users, and CI builds use fixture credentials.
+
+There is no hosted staging or preview target. The release manifest names production resources. If hosted staging becomes necessary, follow [Clerk’s staging guidance](https://clerk.com/docs/guides/development/managing-environments) with a separate application and domain. Review the host and issuer checks and isolate the Worker, data, jobs, secrets and OAuth registrations before deploying.
 
 ### Build the Worker and browser
 
-From `apps/web`, export `VITE_CLERK_PUBLISHABLE_KEY` in the shell for the intended Clerk application. This build does not read the browser key from `.env.local`. [CI](../.github/workflows/ci-build.yml) uses a public fixture key. Use Node 24 and the pinned workspace tools.
+From `apps/web`, export both variables in the shell for the intended Clerk application. This build does not read the browser key from `.env.local`. [CI](../.github/workflows/ci-build.yml) uses a public fixture key and synthetic client IDs. Use Node 24 and the pinned workspace tools.
 
 ```sh
 pnpm run build
@@ -29,13 +36,23 @@ Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/sc
 
 ### Codex sign-in
 
-Use the existing Booze connection in ChatGPT. Its registered Clerk PKCE callback belongs to that connection. The browser and the connector sign in separately.
+Use `https://booze.chikachow.org/mcp` for both the endpoint and OAuth resource. Browser and MCP sessions are independent. Use a fresh owner grant after changing the issuer, registration or audience. Only direct owner sessions and grants are accepted. In normal service every approved client can read private records, write and view original photos. During [read-only verification](#read-only-verification) only read and photo tools are registered. Revoking renewal can leave a JWT usable until expiry. For a compromised client, also remove its ID from the Worker list and redeploy. The build requires at least one approved ID. If none are safe, close under [maintenance](#maintenance-window) until a replacement registration is verified.
 
-1. Connect or reconnect Booze in ChatGPT as the configured owner. Complete Clerk authorisation and refresh the connection. A new grant is needed after a change to the token audience. Use the exact registered MCP URL for discovery and audience.
-2. Start a fresh Codex conversation if an old one still lists retired tools. Expect [`cellar.read`, `cellar.write` and `cellar.view_photo`](cellar-mcp-design.md#three-mcp-tools). Ask for a read-only stock count and compare the same status and revision in the browser.
-3. If access fails, check the issuer, exact resource URL, scopes, owner and site membership. Keep credentials and callback URLs out of logs. A standalone CLI login needs its own registered callback.
+In ChatGPT, verify the registered callback for the actual Booze connection and reconnect with its assigned client ID. For standalone Codex, configure the registered ID and fixed loopback port in the active config. The following example uses port 8765. Register the exact redirect URI the client generates for that port. Check the CLI and desktop separately and avoid concurrent logins on the same port.
 
-Resolve any outstanding write against its receipt before retrying. A new request ID can record another addition.
+```toml
+[mcp_servers.booze]
+url = "https://booze.chikachow.org/mcp"
+scopes = ["openid", "offline_access"]
+oauth.client_id = "<registered Codex client ID>"
+oauth.callback_port = 8765
+```
+
+Let Codex discover the resource from Booze. Setting `oauth_resource` as well [duplicated the resource parameter in both tested builds](clerk-integration-research.md#codex-registration-check). Before consent, check for a single `resource=https://booze.chikachow.org/mcp` and the registered callback.
+
+Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. Expect [all three tools](cellar-mcp-design.md#three-mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
+
+For failures check issuer, audience, client ID, owner and sole site membership. Cross-origin browser MCP requests are denied. Keep credentials, codes and callback query strings out of logs.
 
 ### Client bundle checks
 
@@ -55,7 +72,7 @@ Before merging, review the diff and CI at the proposed commit. For data changes,
 
 Once a commit passes this check, a later push lets its migration, deployment, and probe finish before another release starts. A failed ledger check or migration stops deployment, and a failed deployment stops the probe.
 
-Verify the job actually deployed the intended commit and check the serving version and traffic in Cloudflare. The job probes `https://booze.chikachow.workers.dev/healthz`. Check `https://booze.chikachow.org/healthz` too when routing changes. Liveness alone cannot verify owner access, data or scheduled work. Check affected behaviour with read-only requests and use isolated fixtures for synthetic writes.
+Verify the job actually deployed the intended commit and check the serving version and traffic in Cloudflare. The job probes `https://booze.chikachow.org/healthz`. Liveness alone cannot verify owner access, data or scheduled work. Check affected behaviour with read-only requests and use isolated fixtures for synthetic writes.
 
 ### Verify scheduled work
 
@@ -68,10 +85,16 @@ Browser recognition starts immediately. The [scheduled handler](../apps/web/work
 Use the [maintenance gate](../apps/web/worker/maintenance.ts) only for an approved outage. Verify the running version and bound private `IMAGE_BUCKET` on every serving Worker first. Confirm the reserved key `maintenance/closed` is absent before normal service. Each request other than liveness, each scheduled invocation and each new reading step consults R2 directly. Budget one metadata read per check. A failed check stops work. There is no public override.
 
 1. Stop competing releases, owner sessions and automations. Let uploads and [reading jobs](../apps/web/worker/cellar-reading-workflow.ts) settle. Record active instances, pending launches, multipart uploads, unlinked completed objects and pending removals. If a separate schedule pause is needed, verify the live triggers after every deployment.
-2. Create an empty object at `maintenance/closed` through authenticated storage administration. Confirm the write succeeded and read it back through the binding. Require HTTP 503 on authenticated browser and MCP requests at every hostname. Use `/healthz` on both hosts for liveness while closed. Cached assets do not prove access.
+2. Write an empty object without custom metadata at `maintenance/closed` through authenticated storage administration. When leaving verification for full closure, overwrite this key in place. Confirm the write succeeded and read it back through the binding. Require HTTP 503 on authenticated browser and MCP requests at every hostname. Use `/healthz` on each serving host for liveness while closed. Cached assets do not prove access.
 3. Drain previously admitted work including scheduled and background jobs. [R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/) cannot cancel a request already in flight. Reconcile job states, D1 writes, uploads and R2 changes. Abort on unexplained activity or an uncertain marker write. Take the paired backup only after confirming quiescence.
-4. Preserve the marker across replacement and restore. Before exposing a restored bucket, create and verify the marker there too. Keep both hostnames closed, verify new bindings and repeat the denied requests. Use an isolated copy for write checks.
-5. Inspect expired lookups, incomplete uploads, removals and pending reading launches. After reconciliation and owner approval, remove only the marker, verify absence and confirm owner access. Writes and any enabled schedule become eligible immediately. Restore and verify the hourly trigger if paused. A 503 or lost reply does not establish that a previous write failed.
+4. Preserve the marker across replacement and restore. Before exposing a restored bucket, create and verify the marker there too. Keep all serving hostnames closed, verify new bindings and repeat the denied requests. Use an isolated copy for write checks.
+5. For the [Clerk switch](clerk-migration.md), complete the required read-only checks below before proceeding. Inspect expired lookups, incomplete uploads, removals and pending reading launches. After reconciliation and owner approval, remove only the marker, verify absence and confirm owner access. Writes and any enabled schedule become eligible immediately. Restore and verify the hourly trigger if paused. A 503 or lost reply does not establish that a previous write failed.
+
+### Read-only verification
+
+Only after full closure, drain, backup and deployment checks, replace the zero-byte `maintenance/closed` object with a zero-byte object at the **same key** carrying R2 custom metadata `mode=verify`. Never delete between modes. Confirm the write completed and [read back the metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) via the private binding. Require the exact value. Missing metadata, other values, nonempty objects and failed reads keep service closed. An absent object means open. Stop and reconcile any uncertain write before another transition.
+
+This mode admits discovery and ordinary authenticated owner reads, including private data and photo bytes. Browser saves, uploads, recognition requests and source changes receive 503. The MCP server omits its write tool and preview input, so even cached write calls fail. Scheduled recovery returns without running. The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) throws on blocked steps, including failure recording. [Retries can run out](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/). Reconcile the actual Workflow state against D1 after drain and before reopening. Already admitted work must have drained first. To abort, overwrite the key with the plain closure marker and repeat the denial checks. To reopen, finish step 5 above.
 
 ## D1 migration lineage
 
@@ -133,11 +156,19 @@ D1 [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) ha
 
 ### Run the isolated catalogue and photo recovery drill
 
-Run `node apps/web/scripts/rehearse-recovery.ts` from the root. The [synthetic drill](../apps/web/scripts/rehearse-recovery.ts) saves a photo-backed bottle through the browser writer, exports local D1 and copies the original with its metadata. It restores to empty local D1 and R2 under immediate foreign-key constraints. It compares schema, rows, sequences, ledger, oversized text, photo bytes and metadata. It reads the linked photo and replays the addition, requiring the same receipt and an unchanged database. This exercises local recovery after normal use. A live backup requires its own verification.
+Run `node apps/web/scripts/rehearse-recovery.ts` from the root. The [synthetic drill](../apps/web/scripts/rehearse-recovery.ts) runs on temporary local Wrangler bindings. It refuses unsettled media, exports D1 with oversized text and copies every page of a fixture bucket, including historical objects. It restores to empty local D1 and R2 under closure. It compares schema, rows, sequences, ledger, photo links, content digests and metadata. The drill tests rejection of unintended database changes, altered bytes and lost metadata.
+
+It executes the [bound owner update](../apps/web/scripts/switch-clerk-owner.sql), enters verification in place, returns to closure and reverses the mapping. It retries under closure, reopens, saves another photo-backed bottle and repeats recovery using the newer baseline. It checks that both receipts and originals survive. The fixture directory is disposable. Never point the drill at a real backup.
+
+For a separately authorised rehearsal, use private bindings and a fresh owner-only directory. [`inventoryBucket(bucket, directory)`](../apps/web/scripts/recovery-bucket.ts) writes numbered files and a manifest. Call it without the directory to compare a second scan against the first. Compare the returned inventories by key. The on-disk manifest preserves the numbered file order, which can differ between hosted and local storage. Check the plain marker separately with `checkMarker(bucket, "closed")`. Restore a verified copy with `restoreBucketCopy(emptyLocalBucket, directory)` only into empty local storage with its own plain marker. Compare the result to the source inventory. Preserve the independent original manifest and checksums. Active multipart handles and Workflow status require separate inspection.
 
 ### Test the export as a restore input
 
-Keep the original export unchanged and checksummed. Test a separate copy in empty local storage. Actual exports have contained child rows before their parents and extraction text too large for a single SQL statement.
+Keep the original export unchanged and checksummed. Also save an independent [SQLite copy](../apps/web/scripts/recovery-database.ts) with `saveDatabaseCopy(snapshot, file)` from the direct table reads in the [drill](../apps/web/scripts/rehearse-recovery.ts). Use a new file in an owner-only directory. The snapshot includes the trusted schema, each table’s JSON-encoded rows and `sqlite_sequence`. Checksum the copy separately and restore it into a second empty database. Require exact agreement with independent reads of the source.
+
+Local Wrangler 4.175.0 exported a value containing both line breaks and literal `\n` sequences using SQL that turned both into line breaks on restore. Test the hosted export independently. Never apply global text replacements or infer the original value from the SQL alone. Stop on any mismatch and preserve both inputs for review.
+
+Test a separate copy of the SQL export in empty local storage. Actual exports have contained child rows before their parents and extraction text too large for a single SQL statement.
 
 1. Create tables and indexes first. Load parent rows before dependants, including legacy locations. Stop on unresolved cycles. A hosted synthetic import failed with deferred foreign keys and passed after reordering. The [local drill](../apps/web/scripts/rehearse-recovery.ts) uses immediate constraints.
 2. Preserve oversized values, quoting, nulls, blobs, ledger and autoincrement state. The local drill uses bound parameters. For SQL file imports, a previous recovery used bounded updates to append text by row ID. Check intermediate constraints, triggers and row identity before using that approach.
