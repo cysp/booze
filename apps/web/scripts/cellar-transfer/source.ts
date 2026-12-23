@@ -1,6 +1,6 @@
 import { z } from "zod";
 import assert from "node:assert/strict";
-import type { DatabaseSync, StatementSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { createD1Client } from "@chikachow/booze-db";
 import { requirePersonalCellar, type PersonalCellar } from "../../worker/api/auth.ts";
 import { contentDigest } from "../../shared/addition-operation.ts";
@@ -42,7 +42,7 @@ export const legacy = {
     "id user_id tool_name target_kind target_persisted_id affected_record_count created_at",
   r2_object_deletion_queue: "",
 };
-export const targets = [
+const targets = [
   "cellar_locations",
   "cellar_beverages",
   "cellar_bottles",
@@ -93,126 +93,12 @@ export async function personal(raw: DatabaseSync, owner: Owner): Promise<Persona
   return scope;
 }
 
-const conflict = "Conflicting import receipts";
-const imported = z.object({
-  kind: z.literal("imported").optional(),
-  wineVintageId: z.string().min(1),
-  bottleIds: z.array(z.string()),
-  matchResult: z.object({ wineVintageCandidate: z.object({ id: z.string() }).nullish() }).nullish(),
-});
-const skipped = z.object({ kind: z.string().optional(), bottleIds: z.never().optional() });
-function agreedWine(attempts: StatementSync, capture: string, ids: unknown[]) {
-  let wine: string | undefined;
-  const runs = attempts.all(capture);
-  const lastImport = runs.findLastIndex((row) => row["status"] === "imported");
-  for (const [index, run] of runs.entries()) {
-    if (run["status"] !== "imported" && wine === undefined) continue;
-    // Only a later agreeing import can resolve a failed retry with no receipt.
-    if (run["status"] === "failed" && run["absent"] === 1 && index < lastImport) continue;
-    const result: unknown = JSON.parse(String(run["receipt"]));
-    if (run["status"] === "skipped") {
-      const skip = skipped.safeParse(result);
-      assert.ok(run["absent"] === 1 || (skip.success && skip.data.kind !== "imported"), conflict);
-      continue;
-    }
-    const receipt = imported.safeParse(result);
-    assert.ok(run["status"] === "imported" && receipt.success, conflict);
-    const r = receipt.data;
-    assert.ok(
-      (wine === undefined || wine === r.wineVintageId) &&
-        (r.matchResult?.wineVintageCandidate?.id ?? r.wineVintageId) === r.wineVintageId &&
-        JSON.stringify(r.bottleIds) === JSON.stringify(ids),
-      conflict,
-    );
-    wine = r.wineVintageId;
-  }
-  assert.ok(wine !== undefined, conflict);
-  return wine;
-}
-
-// On a frozen single-site copy, validate every import against the capture
-// before counting each physical claim once. A skip cannot supersede an import
-// or introduce a claim. The live browser still requires a single final import.
-function checkImports(raw: DatabaseSync) {
-  assert.ok(
-    !raw
-      .prepare(`select 1 from bottle_capture_runs r join bottle_captures c on c.id=r.capture_id
- where r.status='imported' and c.status!='imported'`)
-      .get(),
-    conflict,
-  );
-  const attempts =
-    raw.prepare(`select status, case when json_valid(import_result_json) then import_result_json end receipt,
- import_result_json is null absent from bottle_capture_runs where capture_id=?
- order by attempt_number,created_at,id`);
-  const valid = raw.prepare(`select 1 from wine_vintages where id=? and id<>''`);
-  const claims = new Set<string>();
-  for (const capture of raw
-    .prepare(`select id,quantity,case when json_valid(imported_bottle_ids_json) then imported_bottle_ids_json end ids
- from bottle_captures where status='imported'`)
-    .all()) {
-    const ids: unknown = JSON.parse(String(capture["ids"]));
-    assert.ok(
-      typeof capture["id"] === "string" &&
-        capture["id"] !== "" &&
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.length === capture["quantity"],
-      conflict,
-    );
-    for (const id of ids) {
-      assert.ok(typeof id === "string" && id !== "" && !claims.has(id), conflict);
-      claims.add(id);
-    }
-    assert.ok(valid.get(agreedWine(attempts, capture["id"], ids)), conflict);
-  }
-}
-export function inventory(raw: DatabaseSync): Record<string, number> {
-  for (const table of targets)
-    assert.ok(!raw.prepare("select 1 from " + table).get(), "Nonempty " + table);
-  const coverage = Object.fromEntries(
-    Object.keys(legacy).map((table) => [
-      table,
-      Number(raw.prepare("select count(*) n from " + table).get()?.["n"]),
-    ]),
-  );
-  assert.equal(coverage["r2_object_deletion_queue"], 0, "Reconcile deletion queue");
-  assert.ok(
-    !raw
-      .prepare(`select 1 from capture_image_uploads u left join bottle_capture_images l using(capture_id,sort_order)
- left join image_assets a on a.id=l.image_asset_id where a.id is not u.write_id or a.r2_key is not u.r2_key
- or a.size_bytes is not u.size_bytes or a.sha256 is not u.sha256 or a.content_type is not u.content_type`)
-      .get(),
-    "Unreconciled upload",
-  );
-  assert.ok(
-    !raw
-      .prepare(
-        "select 1 from bottle_captures where status in ('uploading','upload_failed') or (status!='imported' and imported_bottle_ids_json is not null)",
-      )
-      .get(),
-    "Unsettled capture",
-  );
-  checkImports(raw);
-  assert.ok(
-    !raw
-      .prepare(
-        "select 1 from bottle_captures c where c.status='imported' and not exists(select 1 from json_each(c.imported_bottle_ids_json) j join bottles b on b.id=j.value)",
-      )
-      .get(),
-    "No surviving bottle for imported capture",
-  );
-  return coverage;
-}
-
-export const legacyImage = z.object({
+const legacyImage = z.object({
   id: z.string(),
   r2_key: z.string(),
   sha256: z.string(),
   content_type: z.string(),
   size_bytes: z.int().positive().max(8388608),
-  created_at: z.string(),
-  write_id: z.string().nullable().optional(),
 });
 export function unassigned(db: DatabaseSync, userId: string): z.infer<typeof legacyImage>[] {
   const assets = legacyImage
@@ -238,11 +124,7 @@ export async function originalBytes(
   const object = await bucket.get(a.r2_key);
   assert.ok(object, "Missing original");
   assert.ok(
-    object.size === a.size_bytes &&
-      object.httpMetadata?.contentType === a.content_type &&
-      (a.write_id === undefined ||
-        a.write_id === null ||
-        object.customMetadata?.["captureWriteId"] === a.write_id),
+    object.size === a.size_bytes && object.httpMetadata?.contentType === a.content_type,
     "Original mismatch",
   );
   const body = await object.arrayBuffer();

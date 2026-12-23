@@ -30,7 +30,7 @@ export const manifest = z.object({
 });
 // Only the historical structured output. Exclude the enclosing provider
 // diagnostics, raw responses and suggested import.
-export const imageText = z.strictObject({
+const imageText = z.strictObject({
   generatedAt: z.string(),
   models: z.strictObject({ combiner: z.string(), extractors: z.record(z.string(), z.string()) }),
   extractors: z.record(z.string(), extractorResultSchema),
@@ -44,7 +44,7 @@ export const imageText = z.strictObject({
     requires_human_review: z.boolean(),
   }),
 });
-export const extractedReading = cellarExtraction.partial({ subjects: true });
+const extractedReading = cellarExtraction.partial({ subjects: true });
 export const provenance = z.object({
   id: z.uuid(),
   recordedAt: z.string(),

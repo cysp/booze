@@ -126,7 +126,6 @@ export async function exportOwner(
   owner: Owner,
   bucket: R2Bucket,
   directory: string,
-  legacyBucket: R2Bucket = bucket,
 ): Promise<void> {
   raw.exec("pragma query_only=on");
   const version = () => raw.prepare("pragma data_version").get()?.["data_version"];
@@ -184,7 +183,7 @@ export async function exportOwner(
   }
   for (const asset of unassigned(raw, scope.userId)) {
     const id = "unassigned-" + sha(asset.id);
-    const bytes = await originalBytes(legacyBucket, asset);
+    const bytes = await originalBytes(bucket, asset);
     writeFileSync(path.join(media, id), new Uint8Array(bytes), exclusive);
     files.push({
       id,

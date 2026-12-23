@@ -1,34 +1,47 @@
 import assert from "node:assert/strict";
-import type { DatabaseSync } from "node:sqlite";
 import { createD1Client } from "@chikachow/booze-db";
 import { asD1 } from "../worker/d1-support.ts";
 import { cellarReader } from "../worker/cellar-reader.ts";
 import { programInput } from "../worker/cellar-sandbox.ts";
-import { convert } from "../scripts/cellar-transfer/convert.ts";
+import { gunzipSync } from "node:zlib";
+import { exportOwner } from "../scripts/cellar-transfer/export.ts";
+import { readExport } from "../scripts/cellar-transfer/format.ts";
 import { multipartBucket } from "../worker/multipart-support.ts";
 import { mcpCalls } from "./mcp.ts";
 
 // Independent oracle below comes from the source sequence, never the projection.
-export async function seedScale(db: DatabaseSync, subject: string): Promise<void> {
+export async function seedScale(
+  db: Parameters<typeof asD1>[0],
+  subject: string,
+  directory: string,
+): Promise<void> {
   db.exec(`with recursive seq(n) as (select 1 union all select n+1 from seq where n<400)
-    insert into wine_vintages(id,site_id,base_name,display_name,vintage_status,vintage_year,vintage_label)
-    select lower(hex(randomblob(16))),'home','Red','Red '||n,'year',2022,'2022' from seq;
+    insert into cellar_beverages(site_id,id,name)
+    select 'home',lower(hex(randomblob(16))),'Red '||n from seq;
     with recursive seq(n) as (select 1 union all select n+1 from seq where n<2400)
-    insert into bottles(site_id,id,wine_vintage_id,status,volume_ml,lot_code,reserved_for)
-    select 'home', printf('5db1803b-8d56-4c71-9eb5-%012d',n),w.id,'in_stock',case when n%3=0 then 750 else 375 end,hex(randomblob(8)),
-      case when n%10=0 then 'PRIVATE' end from seq join wine_vintages w on w.display_name='Red '||(((n-1)/6)+1)`);
-  await convert(
-    db,
-    { siteId: "home", subject },
-    multipartBucket().bucket,
-    multipartBucket().bucket,
-  );
-  const { data } = await cellarReader(createD1Client(asD1(db)), {
-    siteId: "home",
-    subject,
-    userId: "person",
-  })(["bottles", "beverages", "history"]);
+    insert into cellar_bottles(site_id,id,beverage_id,volume_ml,details_json,reserved_for)
+    select 'home',printf('5db1803b-8d56-4c71-9eb5-%012d',n),w.id,case when n%3!=0 then 375 end,
+      json_object('lot',hex(randomblob(8))),case when n%10=0 then 'PRIVATE' end
+    from seq join cellar_beverages w on w.site_id='home' and w.name='Red '||(((n-1)/6)+1);
+    with stock as (select *, (row_number() over(order by id)-1) n from cellar_bottles where site_id='home')
+    insert into cellar_operations(site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json)
+    select 'home','batch-'||(n/32),'person','import','batch-'||(n/32),'import',n/32,n/32+1,
+      json_group_array(json_object('type','bottle','id',id,'index',n%32,'before',null,'after',
+        json_object('beverageId',beverage_id,'status',status,'volumeMl',volume_ml,'reservedFor',reserved_for,
+          'details',json(details_json),'locationId',location_id,'position',position,'bottleNumber',bottle_number)) order by id)
+    from stock group by n/32`);
+  const scope = { siteId: "home", subject, userId: "person" };
+  const read = cellarReader(createD1Client(asD1(db)), scope);
+  const { data } = await read(["bottles", "beverages", "history"]);
   const { body } = await programInput(data);
+  assert.equal(gunzipSync(body).toString(), JSON.stringify(data));
+  assert.equal(
+    (await read(["bottles"], "5db1803b-8d56-4c71-9eb5-000000002400")).coverage.bottles,
+    2400,
+  );
+  await exportOwner(db, scope, multipartBucket().bucket, directory);
+  const { bottles, beverages, history } = readExport(directory).data;
+  assert.deepEqual(data, { bottles, beverages, history });
   process.stdout.write(
     JSON.stringify({
       jsonBytes: new TextEncoder().encode(JSON.stringify(data)).length,
