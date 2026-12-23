@@ -20,14 +20,16 @@ const hooks = registerHooks({
     return next(specifier, context);
   },
 });
-const { default: worker, CellarReadingWorkflow } = await import("./index.ts");
+const { default: worker, CellarReadingWorkflow, serveCellar } = await import("./index.ts");
 hooks.deregister();
 
 function workerBindings(env: ReturnType<typeof fixture>["env"], started: string[]): CellarBindings {
   return {
     ...env,
-    CLERK_SECRET_KEY: "fixture",
-    CLERK_OAUTH_ISSUER: "https://issuer.example",
+    CLERK_SECRET_KEY: "sk_live_fixture",
+    CLERK_PUBLISHABLE_KEY: "pk_live_" + btoa("clerk.booze.chikachow.org$"),
+    CLERK_OAUTH_CLIENT_IDS: ["chatgpt", "codex"],
+    CLERK_OAUTH_ISSUER: "https://clerk.booze.chikachow.org",
     PROGRAMS: { limit: async () => assert.fail("No program") },
     CELLAR_LOADER: {
       get: () => assert.fail("No cache"),
@@ -52,7 +54,7 @@ function scheduledTick(scheduledTime: number): ScheduledController {
   };
 }
 
-const url = "https://cellar.example/mcp";
+const url = "https://booze.chikachow.org/mcp";
 function mcpRequest(method: string, params: object) {
   return new Request(url, {
     method: "POST",
@@ -71,7 +73,9 @@ await test("only the authorised owner can submit fresh code to the worker limite
   const limit = t.mock.fn(async () => ({ success: false }));
   bindings.PROGRAMS = { limit };
   let subject = "other";
-  t.mock.method(globalThis, "fetch", async () => Response.json({ subject, aud: [url] }));
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ client_id: "chatgpt", expired: false, revoked: false, subject, aud: [url] }),
+  );
   const call = async () =>
     worker.fetch(
       mcpRequest("tools/call", {
@@ -122,6 +126,10 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
   await worker.scheduled(tick, bindings);
   assert.ok(storage.objects.has(temporary));
   const expired = scheduledTick(tick.scheduledTime + 2000);
+  await verifyOnly(ctx.bucket);
+  await worker.scheduled(expired, bindings);
+  assert.ok(storage.objects.has(temporary));
+  await ctx.bucket.delete(maintenanceKey);
   await assert.rejects(worker.scheduled(expired, bindings), /interrupted cleanup/u);
   assert.equal(storage.objects.has(temporary), false);
   assert.equal(rows(), 2);
@@ -160,12 +168,14 @@ await test("closure stops token verification, scheduled reconciliation and readi
   const call = async () => worker.fetch(mcpRequest("tools/list", {}), bindings);
   let subject = ctx.scope.subject;
   const verify = t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ subject, aud: [url] }),
+    Response.json({ client_id: "chatgpt", expired: false, revoked: false, subject, aud: [url] }),
   );
   const tick = scheduledTick(Date.now());
   await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
   assert.equal((await call()).status, 503);
   assert.equal(verify.mock.callCount(), 0);
+  await worker.scheduled(tick, bindings);
+  await verifyOnly(ctx.bucket);
   await worker.scheduled(tick, bindings);
   assert.deepEqual(started, []);
   await ctx.bucket.delete(maintenanceKey);
@@ -198,6 +208,8 @@ await test("closure stops token verification, scheduled reconciliation and readi
     );
   await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
   await assert.rejects(run(), /maintenance/iu);
+  await verifyOnly(ctx.bucket);
+  await assert.rejects(run(), /maintenance/iu);
   const state = async () => (await read(["readings"])).data.readings?.[0]?.failed;
   assert.equal(await state(), false);
   await ctx.bucket.delete(maintenanceKey);
@@ -213,7 +225,13 @@ await test("a stale browser and a cached MCP tool cannot add stock", async (t) =
   const stock = () => raw.prepare("select * from cellar_bottles order by id").all();
   const before = stock();
   t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ subject: ctx.scope.subject, aud: [url] }),
+    Response.json({
+      client_id: "chatgpt",
+      expired: false,
+      revoked: false,
+      subject: ctx.scope.subject,
+      aud: [url],
+    }),
   );
   const obsolete = await worker.fetch(
     new Request(new URL("/api/bottles", url), { method: "POST", body: "{}" }),
@@ -226,4 +244,106 @@ await test("a stale browser and a cached MCP tool cannot add stock", async (t) =
   );
   assert.match(await cached.text(), /not found/iu);
   assert.deepEqual(stock(), before);
+});
+
+async function verifyOnly(bucket: R2Bucket) {
+  await bucket.put(maintenanceKey, new ArrayBuffer(0), { customMetadata: { mode: "verify" } });
+}
+
+await test("verification admits owner reads and photos, blocks cached writes and can close or reopen", async (t) => {
+  const { ctx, env, raw, storage } = fixture(t);
+  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const bindings = workerBindings(env, []);
+  const send = async (request: Request) => worker.fetch(request, bindings);
+  const list = async () => send(mcpRequest("tools/list", {}));
+  const call = async (name: string, args: object) =>
+    send(mcpRequest("tools/call", { name, arguments: args }));
+  let subject = ctx.scope.subject;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ client_id: "codex", expired: false, revoked: false, subject, aud: [url] }),
+  );
+  const local = { ...env, PROGRAMS: bindings.PROGRAMS, CELLAR_LOADER: bindings.CELLAR_LOADER };
+  const browser = async (path: string, init: RequestInit = {}) =>
+    serveCellar(
+      new Request("http://127.0.0.1/api/cellar" + path, {
+        headers: { "x-dev-user": "Alice", "content-type": "application/json" },
+        ...init,
+      }),
+      local,
+    );
+  const discovery = new URL("/.well-known/oauth-protected-resource", url);
+  const changes = () => raw.prepare("SELECT total_changes() AS n").get()?.["n"];
+  const before = changes();
+  await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0), { customMetadata: { mode: "unknown" } });
+  assert.equal((await list()).status, 503);
+  assert.equal((await browser("?workspace=1")).status, 503);
+  await verifyOnly(ctx.bucket);
+  assert.equal((await send(new Request(discovery))).status, 200);
+  assert.equal((await send(new Request(url))).status, 401);
+  subject = "other";
+  assert.equal((await list()).status, 403);
+  subject = ctx.scope.subject;
+  const tools = await (await list()).text();
+  assert.match(tools, /"name":"cellar.read"/u);
+  assert.match(tools, /"name":"cellar.view_photo"/u);
+  assert.doesNotMatch(tools, /"name":"cellar.write"|"preview":/u);
+  const read = await call("cellar.read", { dataset: "locations", id: "garage" });
+  assert.match(await read.text(), /Garage/u);
+  const workspace = await browser("?workspace=1");
+  assert.equal(workspace.status, 200);
+  const data = await workspace.text();
+  assert.match(data, /"readOnly":true/u);
+  assert.match(data, /Garage/u);
+  assert.doesNotMatch(data, /PRIVATE foreign/u);
+  const [original] = files;
+  assert.ok(original);
+  for (const size of ["preview", "original"]) {
+    const photo = await browser("/media?evidenceId=" + evidenceIds[0] + "&size=" + size);
+    assert.deepEqual(await photo.arrayBuffer(), await original.arrayBuffer());
+    const reply = await call("cellar.view_photo", { evidenceId: evidenceIds[0], size });
+    assert.match(await reply.text(), /"type":"image"/u);
+  }
+  const write = { requestId: crypto.randomUUID(), expectedRevision: "r1" };
+  const blocked = await call("cellar.write", { ...write, datasets: [], code: "() => []" });
+  assert.match(await blocked.text(), /not found/iu);
+  const save = async () =>
+    browser("", {
+      method: "POST",
+      body: JSON.stringify({
+        ...write,
+        actions: [{ kind: "create", type: "bottle", fields: {} }],
+      }),
+    });
+  const body = new FormData();
+  body.append("files", original);
+  const upload = async () =>
+    browser("/media", {
+      method: "POST",
+      body,
+      headers: {
+        "x-dev-user": "Alice",
+        "x-cellar-purpose": "retain",
+        "x-cellar-request-id": crypto.randomUUID(),
+      },
+    });
+  const created = storage.counts.created;
+  assert.equal((await save()).status, 503);
+  assert.equal((await upload()).status, 503);
+  assert.equal(storage.counts.created, created);
+  assert.equal(changes(), before);
+  assert.equal(storage.counts.deletes, 0);
+  await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
+  assert.equal((await send(new Request(discovery))).status, 503);
+  assert.equal((await list()).status, 503);
+  await ctx.bucket.delete(maintenanceKey);
+  assert.match(await (await list()).text(), /"name":"cellar.write"/u);
+  assert.doesNotMatch(await (await browser("?workspace=1")).text(), /"readOnly"/u);
+  assert.equal((await save()).status, 200);
+  assert.equal((await upload()).status, 200);
+  t.mock.method(ctx.bucket, "head", async () => {
+    throw new Error("R2 offline");
+  });
+  assert.equal((await list()).status, 503);
+  assert.equal((await browser("?workspace=1")).status, 503);
+  assert.equal((await send(new Request(new URL("/healthz", url)))).status, 200);
 });

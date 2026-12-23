@@ -4,29 +4,31 @@ import { browserRequest } from "../../shared/cellar-change.ts";
 import { ChangeError, previewChange, writeChange } from "../cellar-writer.ts";
 import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
-import { requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
+import { type ClerkConfig, requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
 import { problemResponseForError } from "../api/http.ts";
 import { browserWorkspace, browserHistory, cellarReader, ProgramLimit } from "../cellar-reader.ts";
 import { cellarServer, type RunProgram } from "../mcp/cellar-read.ts";
 import { createMcpRoutes } from "../mcp/http.ts";
 
-type Env = MediaBindings & {
-  DB: D1Database;
-  CLERK_SECRET_KEY?: string;
-  CLERK_OAUTH_ISSUER?: string;
-  CELLAR_OWNER_SUBJECT?: string;
-  CELLAR_SITE_ID?: string;
-};
+type Env = MediaBindings &
+  ClerkConfig & {
+    DB: D1Database;
+    CELLAR_OWNER_SUBJECT?: string;
+    CELLAR_SITE_ID?: string;
+  };
 
 async function open(env: Env, subject: string) {
   const db = createD1Client(env.DB.withSession("first-primary"));
   return { db, scope: await requirePersonalCellar(db, subject, env) };
 }
 
-export function cellarRoutes(run: RunProgram): ReturnType<typeof createMcpRoutes<Env>> {
+export function cellarRoutes(
+  run: RunProgram,
+  mode: "open" | "verify" = "open",
+): ReturnType<typeof createMcpRoutes<Env>> {
   const routes = createMcpRoutes<Env>(async (env, subject) => {
     const writer = { ...(await open(env, subject)), run };
-    const server = cellarServer(writer);
+    const server = cellarServer(writer, mode);
     if (env.IMAGE_BUCKET)
       registerPhotoView(server, {
         ...writer,
@@ -38,11 +40,7 @@ export function cellarRoutes(run: RunProgram): ReturnType<typeof createMcpRoutes
   routes
     .on(["GET", "POST"], ["/api/cellar", "/api/cellar/media"], async (context) => {
       const request = context.req.raw;
-      const subject = await verifiedClerkUserId({
-        request,
-        headers: request.headers,
-        secretKey: context.env.CLERK_SECRET_KEY,
-      });
+      const subject = await verifiedClerkUserId(request, context.env);
       const { db, scope } = await open(context.env, subject);
       context.header("cache-control", "private, no-store");
       if (context.req.path === "/api/cellar/media") {
@@ -69,7 +67,8 @@ export function cellarRoutes(run: RunProgram): ReturnType<typeof createMcpRoutes
       }
       const read = cellarReader(db, scope, undefined, "browser");
       if (context.req.query("workspace") === "1") {
-        return context.json(await browserWorkspace(read, scope));
+        const workspace = await browserWorkspace(read, scope);
+        return context.json(mode === "verify" ? { ...workspace, readOnly: true } : workspace);
       }
       const bottleId = context.req.query("bottleId");
       if (bottleId !== undefined) return context.json(await browserHistory(read, bottleId));

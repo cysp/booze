@@ -2,16 +2,19 @@ export const maintenanceKey = "maintenance/closed";
 
 // One out-of-band marker shared across deployments. No cached decision,
 // HTTP toggle or bypass header. Already admitted work still has to drain.
-export async function maintenance(bucket: R2Bucket): Promise<boolean> {
+export async function maintenanceMode(bucket: R2Bucket): Promise<"open" | "closed" | "verify"> {
   try {
-    return (await bucket.head(maintenanceKey)) !== null;
+    const marker = await bucket.head(maintenanceKey);
+    if (marker === null) return "open";
+    // Replace the marker in place. Older releases stay closed throughout.
+    return marker.size === 0 && marker.customMetadata?.["mode"] === "verify" ? "verify" : "closed";
   } catch {
-    return true;
+    return "closed";
   }
 }
 
 export async function requireOpen(bucket: R2Bucket): Promise<void> {
-  if (await maintenance(bucket)) throw new Error("Cellar maintenance");
+  if ((await maintenanceMode(bucket)) !== "open") throw new Error("Cellar maintenance");
 }
 
 export function unavailable(): Response {

@@ -4,10 +4,14 @@ import { env } from "node:process";
 import { defineConfig } from "vite";
 import { browser } from "./scripts/build-cellar.ts";
 
+import { clerkBindings } from "./scripts/clerk-config.ts";
+
+const clerk = clerkBindings(env["VITE_CLERK_PUBLISHABLE_KEY"] ?? "", env["CLERK_OAUTH_CLIENT_IDS"]);
+
 export default defineConfig({
-  ...browser(env["VITE_CLERK_PUBLISHABLE_KEY"] ?? ""),
+  ...browser(clerk.CLERK_PUBLISHABLE_KEY),
   plugins: [
-    cloudflare({ remoteBindings: false }),
+    cloudflare({ remoteBindings: false, config: { vars: clerk } }),
     {
       // Never include local Worker credentials in the release artifact.
       name: "exclude-preview-secrets",
