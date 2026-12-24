@@ -89,3 +89,65 @@ test("intake distinguishes otherwise identical choices without truncating their 
     draft: { groups: [{ selected: ["bottle_402"] }] },
   });
 });
+
+test("catalogue and stock distinguish releases by brand and producer, without treating an importer as the producer", async () => {
+  const beverages = ["Cedar", "Grove"].map((brand, i) => ({
+    id: "wine" + i,
+    name: "Rosé",
+    bottleIds: [],
+    details: {
+      brand,
+      vintage: 2019,
+      parties: [
+        { name: brand + " Estate", role: "producer" },
+        { name: "Merchant", role: "importer" },
+      ],
+    },
+  }));
+  const bottles = workspace.data.bottles
+    .slice(0, 2)
+    .map((b, i) => ({ ...b, beverageId: "wine" + i }));
+  render(
+    <CellarBrowser
+      request={async () =>
+        Response.json({ ...workspace, data: { ...workspace.data, beverages, bottles } })
+      }
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
+  expect(screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" })).toBeDefined();
+  expect(screen.getByRole("option", { name: "Grove · Grove Estate · Rosé · 2019" })).toBeDefined();
+  fireEvent.change(screen.getByLabelText("Search catalogue"), {
+    target: { value: "Cedar Estate" },
+  });
+  expect(screen.queryByRole("option", { name: /Grove/u })).toBeNull();
+  expect(screen.getByRole("option", { name: /Cedar/u })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Stock" }));
+  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Grove" } });
+  expect(screen.getByText("1 bottle")).toBeDefined();
+  expect(screen.getByText(/Grove Estate/u)).toBeDefined();
+});
+
+test("opening the same photo review resumes edits, and switching reviews cannot bypass upload recovery", async () => {
+  const draft = {
+    ...fresh(),
+    captureId,
+    note: "Check vintage",
+    evidenceIds: workspace.data.evidence.map((e) => e.id),
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const page = render(<CellarBrowser request={request} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Correction or review note").value).toBe(
+    "Check vintage",
+  );
+  page.unmount();
+  const upload = { id: crypto.randomUUID(), extend: true };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: { ...fresh(), upload } }));
+  render(<CellarBrowser request={request} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
+  expect(screen.getByRole("button", { name: "Retry upload" })).toBeDefined();
+  expect(sessionStorage.getItem(key)).toContain(upload.id);
+});

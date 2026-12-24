@@ -267,7 +267,9 @@ export function CellarLabels({
                 </p>
               ),
           )}
-          <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
+          {!draft.upload && (
+            <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
+          )}
         </>
       )}
     </section>

@@ -404,15 +404,15 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
             {mode === "removeWithReadings" &&
               "This also erases joint transcriptions of other views."}
           </p>
+          {cellar.draft.captureId === photo.captureId && (
+            <p>Finish or clear this photo review in Add bottles first.</p>
+          )}
           <button
+            disabled={cellar.draft.captureId === photo.captureId}
             onClick={() => {
-              const draft =
-                cellar.draft.captureId === photo.captureId
-                  ? fresh(cellar.draft.location)
-                  : cellar.draft;
               void cellar.decide(
                 { action: mode, photoId: id, readingIds: readings.map((r) => r.id) },
-                draft,
+                cellar.draft,
               );
             }}
           >

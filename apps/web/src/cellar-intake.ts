@@ -37,6 +37,7 @@ export function group(): Allocation {
 }
 export const draftSchema = z.object({
   location: z.string(),
+  locationEdited: z.boolean().optional(),
   groups: z.array(allocation).nonempty(),
   note: z.string(),
   instruction: z.string().optional(),
@@ -50,6 +51,29 @@ export const draftSchema = z.object({
 export type Draft = z.infer<typeof draftSchema>;
 export function fresh(location = ""): Draft {
   return { location, groups: [group()], note: "", evidenceIds: [], find: false };
+}
+// A successful save remembers the working location without starting a new addition.
+export function hasDraft(draft: Draft): boolean {
+  const [g] = draft.groups;
+  return (
+    draft.locationEdited === true ||
+    draft.find ||
+    draft.captureId !== undefined ||
+    draft.upload !== undefined ||
+    draft.launch !== undefined ||
+    draft.evidenceIds.length > 0 ||
+    draft.note !== "" ||
+    (draft.instruction ?? "") !== "" ||
+    draft.groups.length > 1 ||
+    !g ||
+    g.quantity !== "1" ||
+    g.name !== "" ||
+    g.search !== "" ||
+    g.size !== "" ||
+    g.beverage !== "" ||
+    g.selected.length > 0 ||
+    g.source !== undefined
+  );
 }
 export function repeat(b: Bottle): Draft {
   const draft = fresh(b.locationId ?? "");
@@ -66,7 +90,20 @@ export function catalogueTitle(v: Beverage): string {
 }
 export function title(v: Beverage): string {
   const fields = catalogueFields(v).map((field) => field.trim().normalize("NFC"));
-  return [...new Set(fields)].join(" · ");
+  const producers =
+    v.details?.parties
+      ?.filter((p) => p.role.trim().toLowerCase() === "producer")
+      .map((p) => p.name) ?? [];
+  const names = [v.details?.brand, ...producers];
+  const printed = " " + fields.join(" ").toLowerCase() + " ";
+  const makers = new Map<string, string>();
+  for (const name of names) {
+    if (name === undefined) continue;
+    const text = name.trim().normalize("NFC");
+    const key = text.toLowerCase();
+    if (!printed.includes(" " + key + " ") && !makers.has(key)) makers.set(key, text);
+  }
+  return [...makers.values(), ...new Set(fields)].join(" · ");
 }
 export function bottleSummary(b: Bottle | undefined, place: string): string {
   if (!b) return place;
