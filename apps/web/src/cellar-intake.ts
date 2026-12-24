@@ -56,9 +56,29 @@ export function repeat(b: Bottle): Draft {
   draft.groups = [{ ...group(), beverage: b.beverageId ?? "", size: b.volumeMl?.toString() ?? "" }];
   return draft;
 }
-export function title(v: Beverage): string {
+function catalogueFields(v: Beverage): string[] {
   return [v.name, v.details?.vintage, v.details?.edition, v.details?.designation]
     .filter((x) => x !== undefined)
+    .map(String);
+}
+export function catalogueTitle(v: Beverage): string {
+  return catalogueFields(v).join(" · ");
+}
+export function title(v: Beverage): string {
+  const fields = catalogueFields(v).map((field) => field.trim().normalize("NFC"));
+  return [...new Set(fields)].join(" · ");
+}
+export function bottleSummary(b: Bottle | undefined, place: string): string {
+  if (!b) return place;
+  return [
+    place,
+    b.position,
+    b.bottleNumber,
+    b.volumeMl === null ? "" : b.volumeMl + " mL",
+    b.reserved ? "Reserved" : "",
+    b.status === "inStock" ? "" : b.status,
+  ]
+    .filter(Boolean)
     .join(" · ");
 }
 export function label(g: Allocation, data: Workspace["data"]): string {

@@ -1,9 +1,9 @@
-import { wording } from "./cellar-match.ts";
+import { matchesTitle } from "./cellar-match.ts";
 import { useState } from "react";
 import { z } from "zod";
 import type { CellarAction } from "../shared/cellar-change.ts";
 import { api, type Cellar } from "./useCellar.ts";
-import { fresh, repeat, title, type Draft, type Bottle } from "./cellar-intake.ts";
+import { bottleSummary, fresh, repeat, title, type Draft, type Bottle } from "./cellar-intake.ts";
 import { Photo } from "./CellarLabels.tsx";
 
 type Props = { cellar: Cellar; start: (draft: Draft) => void };
@@ -273,19 +273,21 @@ export function Stock({
   const [past, setPast] = useState(false);
   const [expanded, expand] = useState<string>();
   const [limit, setLimit] = useState(30);
-  const beverages = new Map(data.beverages.map((v) => [v.id, title(v)]));
+  const beverages = new Map(data.beverages.map((v) => [v.id, v]));
   const locations = new Map(data.locations.map((l) => [l.id, l.name]));
   const rows = data.bottles
     .filter((b) => past || b.status === "inStock")
     .map((b) => ({
       b,
-      name: beverages.get(b.beverageId ?? "") ?? "Unidentified",
+      beverage: beverages.get(b.beverageId ?? ""),
       place: locations.get(b.locationId ?? "") ?? "Unplaced",
     }))
-    .filter(({ b, name, place }) =>
-      wording(
-        [name, place, b.position, b.id, b.bottleNumber, b.reserved ? "reserved" : ""].join(" "),
-      ).includes(wording(query)),
+    .filter(({ b, beverage, place }) =>
+      matchesTitle(
+        beverage,
+        query,
+        [place, b.position, b.id, b.bottleNumber, b.reserved ? "reserved" : ""].join(" "),
+      ),
     );
   return (
     <div className="panel">
@@ -312,7 +314,7 @@ export function Stock({
       <h2>
         {rows.length} {rows.length === 1 ? "bottle" : "bottles"}
       </h2>
-      {rows.slice(0, limit).map(({ b, name, place }) => (
+      {rows.slice(0, limit).map(({ b, beverage, place }) => (
         <details
           key={b.id}
           name="stock"
@@ -322,19 +324,8 @@ export function Stock({
           }}
         >
           <summary>
-            <strong>{name}</strong>
-            <span>
-              {[
-                place,
-                b.position,
-                b.bottleNumber ?? b.id.slice(0, 8),
-                b.volumeMl === null ? "" : b.volumeMl + " mL",
-                b.reserved ? "Reserved" : "",
-                b.status === "inStock" ? "" : b.status,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
+            <strong>{beverage ? title(beverage) : "Unidentified"}</strong>
+            <span>{bottleSummary(b, place)}</span>
           </summary>
           {expanded === b.id && (
             <>

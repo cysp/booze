@@ -1,5 +1,5 @@
 import type { CellarData } from "../shared/cellar.ts";
-import { title, type Beverage } from "./cellar-intake.ts";
+import { catalogueTitle, title, type Beverage } from "./cellar-intake.ts";
 
 type Subject = { name: string; regions: { image_index: number }[]; uncertainties: string[] };
 export type Label = {
@@ -18,6 +18,13 @@ export function wording(text: string): string {
     .replaceAll(/\s+·\s+/gu, " ")
     .replaceAll(/\s+/gu, " ")
     .trim();
+}
+export function matchesTitle(v: Beverage | undefined, query: string, details = ""): boolean {
+  const search = wording(query);
+  if (!search) return true;
+  const matches = (text: string) => wording(text + " " + details).includes(search);
+  if (!v) return matches("Unidentified");
+  return matches(title(v)) || matches(catalogueTitle(v));
 }
 function contains(text: string, name: string) {
   return (" " + text + " ").includes(" " + name + " ");
@@ -60,9 +67,11 @@ export function offer(
     !supported(subject, result, name)
   )
     return undefined;
-  const possible = catalogue.filter((b) => contains(wording(title(b)), name));
+  // Display deduplication must not turn a repeated qualifier into an exact match.
+  const printed = (b: Beverage) => wording(catalogueTitle(b));
+  const possible = catalogue.filter((b) => contains(printed(b), name));
   const [match] = possible;
-  if (!match || possible.length !== 1 || wording(title(match)) !== name) return undefined;
+  if (!match || possible.length !== 1 || printed(match) !== name) return undefined;
   // A plain name may be the only sibling left after another edition is
   // removed. Prefer comparison unless a separate qualifier or printed
   // number distinguishes this name. Never assign meaning to that number.

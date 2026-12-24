@@ -1,4 +1,4 @@
-import { offer, wording } from "./cellar-match.ts";
+import { matchesTitle, offer } from "./cellar-match.ts";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
@@ -199,9 +199,7 @@ export function CellarLabels({
                 const region = s.regions[0];
                 if (!region || reading === undefined) return null;
                 const candidate = offer(s, result, data.beverages);
-                const compare =
-                  !candidate &&
-                  data.beverages.some((b) => wording(title(b)).includes(wording(s.name)));
+                const compare = !candidate && data.beverages.some((b) => matchesTitle(b, s.name));
                 return (
                   <div key={JSON.stringify([s.name, s.regions])} className="subject">
                     <strong>{s.name}</strong>
