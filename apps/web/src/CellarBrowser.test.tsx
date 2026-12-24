@@ -57,13 +57,20 @@ afterEach(() => {
 test("stock shows distinct title fields and actual numbers, with full IDs still searchable", async () => {
   render(<CellarBrowser request={request} />);
   fireEvent.click(await screen.findByRole("button", { name: "Stock" }));
-  expect(screen.getByText("Rosé · 2019 · Reserve")).toBeDefined();
-  expect(screen.getByText("Bar · 750 mL")).toBeDefined();
+  expect(screen.getByText("Rosé · Reserve 2019")).toBeDefined();
+  expect(screen.getByText("Bar")).toBeDefined();
+  expect(screen.getByText("750 mL")).toBeDefined();
   expect(screen.getByText("1 reserved")).toBeDefined();
   expect(screen.queryByText(/bottle_4/u)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
-  expect(screen.getByRole("option", { name: "3 of 3 · Back · No. 17 · Reserved" })).toBeDefined();
+  expect(
+    screen.getByRole("option", { name: "Bar · 3 of 3 · Back · No. 17 · Reserved" }),
+  ).toBeDefined();
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Search stock"), {
+    target: { value: "Rosé Reserve 2019" },
+  });
+  expect(screen.getByText("3 bottles")).toBeDefined();
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Reserve Rosé" } });
   expect(screen.getByText("3 bottles")).toBeDefined();
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "bottle_402" } });
@@ -188,7 +195,7 @@ test("Stock filters count the matching bottles and show only retained images lin
     target: { value: "reserved" },
   });
   expect(screen.getByText("1 bottle")).toBeDefined();
-  expect(screen.getByText("Bar · Back · No. 17 · 750 mL")).toBeDefined();
+  expect(screen.getByText("Bar · Back · No. 17")).toBeDefined();
   expect(screen.queryByRole("img")).toBeNull();
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
     target: { value: "unplaced" },
@@ -210,4 +217,58 @@ test("a remembered location opens Stock, while an explicit location edit resumes
   render(<CellarBrowser request={request} />);
   await screen.findByRole("heading", { name: "Add bottles" });
   expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "");
+});
+
+test("one release shows a location breakdown and chooses an exact bottle from the matching places", async () => {
+  const locations = [
+    { id: "shelf", name: "Shelf" },
+    { id: "box", name: "Box" },
+    { id: "bar", name: "Bar" },
+  ];
+  const [base] = workspace.data.bottles;
+  if (!base) throw new Error("Missing fixture bottle");
+  const bottles = ["shelf", "box", "bar", "box"].map((locationId, i) => ({
+    ...base,
+    id: "stock" + i,
+    locationId,
+  }));
+  const beverages = [
+    {
+      id: "wine",
+      name: "Pinot Noir",
+      bottleIds: bottles.map((b) => b.id),
+      details: { brand: "NORTH RIDGE", vintage: 2021 },
+    },
+    { id: "other", name: "White", bottleIds: [], details: { brand: "North Ridge" } },
+  ];
+  const data = { ...workspace.data, bottles, locations, beverages, evidence: [] };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  const row = await screen.findByRole("button", { name: /Pinot Noir\s2021/u });
+  expect(row.querySelector("strong")?.textContent).toBe("Pinot Noir\u00A02021");
+  expect(row.textContent).toContain("North Ridge · 750 mL");
+  expect(row.textContent.replaceAll("\u00A0", " ")).toContain("Bar × 1 · Box × 2 · Shelf × 1");
+  expect(row.textContent).toContain("Quantity 4");
+  fireEvent.click(row);
+  const picker = screen.getByRole("combobox", { name: "Choose a bottle" });
+  expect(screen.getByRole("option", { name: /Shelf/u })).toHaveProperty("value", "stock0");
+  fireEvent.change(picker, { target: { value: "stock0" } });
+  expect(screen.getByRole("combobox", { name: "Destination" })).toHaveProperty("value", "shelf");
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
+    target: { value: "id:box" },
+  });
+  expect(screen.getByText("2 bottles")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Pinot Noir\s2021/u }));
+  const options = screen
+    .getByRole("combobox", { name: "Choose a bottle" })
+    .querySelectorAll("option");
+  expect([...options].map((option) => option.value)).toEqual(["", "stock1", "stock3"]);
+  fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Shelf" } });
+  expect(screen.getByText("1 bottle")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: /Pinot Noir\s2021/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Add more" }));
+  expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "shelf");
+  expect(screen.getByRole("option", { name: "North Ridge · Pinot Noir · 2021" })).toBeDefined();
 });

@@ -161,7 +161,12 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
     </>
   );
 }
-function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
+function StockActions({
+  cellar,
+  b,
+  start,
+  locations,
+}: { b: Bottle; locations: Map<string, string> } & Props) {
   const { data } = cellar.workspace;
   const [place, setPlace] = useState(b.locationId ?? "");
   const [identity, setIdentity] = useState(b.beverageId ?? "");
@@ -188,7 +193,7 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
                 <option value="">Unplaced</option>
                 {data.locations.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.name}
+                    {locations.get(l.id)}
                   </option>
                 ))}
               </select>
@@ -243,14 +248,17 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
                 <option value="">Unidentified</option>
                 {data.beverages.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {title(v)}
+                    {title(v, cellar.makerStyles)}
                   </option>
                 ))}
               </select>
             </label>
             {changedIdentity && (
               <p aria-live="polite">
-                Change to <strong>{nextIdentity ? title(nextIdentity) : "Unidentified"}</strong>
+                Change to{" "}
+                <strong>
+                  {nextIdentity ? title(nextIdentity, cellar.makerStyles) : "Unidentified"}
+                </strong>
               </p>
             )}
             <button
@@ -331,10 +339,12 @@ function BottlePhotos({ data, bottles }: { data: Workspace["data"]; bottles: Bot
 
 function StockFilters({
   data,
+  locations,
   filters,
   change,
 }: {
   data: Workspace["data"];
+  locations: Map<string, string>;
   filters: Filters;
   change: (patch: Partial<Filters>) => void;
 }) {
@@ -356,7 +366,7 @@ function StockFilters({
           <option value="unplaced">Unplaced</option>
           {data.locations.map((l) => (
             <option key={l.id} value={"id:" + l.id}>
-              {l.name}
+              {locations.get(l.id)}
             </option>
           ))}
         </select>
@@ -397,6 +407,9 @@ function StockFilters({
 function GroupSummary({ row, first }: { row: StockGroup; first: Bottle }) {
   const n = row.bottles.length;
   const size = first.volumeMl === null ? "Size unknown" : first.volumeMl + " mL";
+  const places = [...row.places.values()]
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .map((p) => (row.places.size > 1 ? p.name + "\u00A0×\u00A0" + p.count : p.name));
   const flags = [
     first.status === "inStock" ? "" : statusLabel[first.status],
     row.reserved ? (n === 1 ? "Reserved" : row.reserved + " reserved") : "",
@@ -405,9 +418,12 @@ function GroupSummary({ row, first }: { row: StockGroup; first: Bottle }) {
   ].filter(Boolean);
   return (
     <>
-      <strong>{row.name}</strong>
+      <span className="stock-title">
+        <strong>{row.name}</strong>
+        <span>{[row.maker, size].filter(Boolean).join(" · ")}</span>
+      </span>
       <span className="stock-place">
-        {[row.place, n === 1 && first.position, n === 1 && first.bottleNumber, size]
+        {[...places, n === 1 && first.position, n === 1 && first.bottleNumber]
           .filter(Boolean)
           .join(" · ")}
       </span>
@@ -434,7 +450,7 @@ export function Stock({
     Boolean,
   ).length;
   const [showFilters, show] = useState(countFilters > 0);
-  const { groups, count, windows } = stock(data, filters);
+  const { groups, count, windows, locations } = stock(data, filters, cellar.makerStyles);
   function change(patch: Partial<Filters>) {
     expand(null);
     setLimit(30);
@@ -465,7 +481,9 @@ export function Stock({
           <CellarIcon name="filters" /> Filters{countFilters > 0 ? " (" + countFilters + ")" : ""}
         </button>
       </div>
-      {showFilters && <StockFilters data={data} filters={filters} change={change} />}
+      {showFilters && (
+        <StockFilters data={data} locations={locations} filters={filters} change={change} />
+      )}
       <div className="stock-total">
         <h2 aria-live="polite">
           {count} {count === 1 ? "bottle" : "bottles"}
@@ -490,7 +508,7 @@ export function Stock({
         <div className="stock-list">
           <div className="stock-columns" aria-hidden="true">
             <span>Beverage</span>
-            <span>Location &amp; size</span>
+            <span>Location</span>
             <span>Notes</span>
             <span>Qty</span>
           </div>
@@ -525,10 +543,11 @@ export function Stock({
                             });
                           }}
                         >
-                          <option value="">Select a bottle to inspect or change</option>
+                          <option value="">Select a bottle</option>
                           {row.bottles.map((b, i) => (
                             <option key={b.id} value={b.id}>
                               {[
+                                row.places.get(b.locationId)?.name,
                                 i + 1 + " of " + row.bottles.length,
                                 b.position,
                                 b.bottleNumber,
@@ -550,6 +569,7 @@ export function Stock({
                       <StockActions
                         key={JSON.stringify([chosen.id, revision])}
                         b={chosen}
+                        locations={locations}
                         cellar={cellar}
                         start={start}
                       />

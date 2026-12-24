@@ -366,6 +366,7 @@ nav,
 .stock-total h2,
 .stock-filters label,
 .stock-empty,
+.stock-title > span,
 .stock-place {
   color: var(--quiet);
 }
@@ -404,10 +405,15 @@ nav,
 .stock-columns :last-child {
   text-align: center;
 }
-.stock-summary strong {
+.stock-title {
+  display: grid;
+  gap: 3px;
+}
+.stock-title strong {
   font-weight: 670;
   line-height: 1.3;
 }
+.stock-title > span,
 .stock-place,
 .stock-flags {
   font-size: 0.9rem;
@@ -490,17 +496,19 @@ nav,
     gap: 3px 9px;
     padding: 12px 13px;
   }
-  .stock-summary strong,
+  .stock-title {
+    grid-column: 1;
+  }
   .stock-place,
   .stock-flags {
-    grid-column: 1;
+    grid-column: 1 / -1;
   }
   .stock-flags:empty {
     display: none;
   }
   .stock-number,
   .stock-summary svg {
-    grid-row: 1 / span 2;
+    grid-row: 1;
     grid-column: 2;
   }
   .stock-summary svg {

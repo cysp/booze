@@ -1,23 +1,15 @@
 import { matchesTitle } from "./cellar-match.ts";
-import {
-  batch,
-  bottleSummary,
-  group,
-  label,
-  title,
-  type Allocation,
-  type Workspace,
-} from "./cellar-intake.ts";
+import { batch, bottleSummary, group, label, title, type Allocation } from "./cellar-intake.ts";
 import type { Cellar } from "./useCellar.ts";
 import { CellarLabels } from "./CellarLabels.tsx";
 
-function recordedChoices(ids: string[], data: Workspace["data"]) {
+function recordedChoices(ids: string[], { workspace: { data }, makerStyles }: Cellar) {
   const counts = new Map<string, number>();
   const choices = ids.map((id) => {
     const b = data.bottles.find((row) => row.id === id);
     const v = data.beverages.find((row) => row.id === b?.beverageId);
     const place = data.locations.find((l) => l.id === b?.locationId)?.name ?? "Unplaced";
-    const text = [v ? title(v) : "Unidentified", bottleSummary(b, place)].join(" · ");
+    const text = [v ? title(v, makerStyles) : "Unidentified", bottleSummary(b, place)].join(" · ");
     const index = (counts.get(text) ?? 0) + 1;
     counts.set(text, index);
     return { id, text, index };
@@ -77,7 +69,7 @@ function Group({
           <option value="new">Describe a new beverage</option>
           {matches.map((v) => (
             <option key={v.id} value={v.id}>
-              {title(v)}
+              {title(v, cellar.makerStyles)}
             </option>
           ))}
         </select>
@@ -173,7 +165,7 @@ export function CellarIntake({
   const { draft, edit, workspace, submit, setMessage } = cellar;
   const { data } = workspace;
   const linked = data.evidence.find((e) => e.captureId === draft.captureId)?.bottleIds ?? [];
-  const choices = recordedChoices(linked, data);
+  const choices = recordedChoices(linked, cellar);
   const identify = linked.length > 0;
   function count(g: Allocation) {
     return identify ? g.selected.length : Number(g.quantity);
@@ -262,7 +254,7 @@ export function CellarIntake({
           {draft.groups.map((g, i) => (
             <p key={i}>
               <strong>
-                {count(g)} × {label(g, data)}
+                {count(g)} × {label(g, data, cellar.makerStyles)}
               </strong>{" "}
               {g.size !== "" && !identify && g.size + " mL"}
             </p>
