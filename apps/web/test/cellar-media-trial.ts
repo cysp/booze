@@ -53,6 +53,7 @@ export async function exerciseMedia(
     });
   }
   await page.goto(new URL("/", url).href);
+  await page.getByRole("button", { name: "Add bottles", exact: true }).click();
   await page.getByLabel("Choose photos").setInputFiles(labels);
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
   await page.getByLabel("Quantity").fill("6");

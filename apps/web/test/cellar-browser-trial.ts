@@ -37,7 +37,8 @@ export async function exerciseBrowser(
   });
   try {
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Add bottles" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Stock", exact: true })).toBeVisible();
+    await clickFind(page);
     await accessible(page);
     assert.equal(
       await page.evaluate<string>("navigator.permissions.query({name:'camera'}).then(p=>p.state)"),
@@ -92,7 +93,9 @@ export async function exerciseBrowser(
     await field("Description").fill("Unfinished addition");
     const repeat = async () => {
       await click("Stock");
-      await page.locator("summary").filter({ hasText: "Producer Reserve" }).first().click();
+      await page.getByRole("button", { name: /Producer Reserve 2020/u }).click();
+      await expect(button(page, "Add more")).toHaveCount(0);
+      await page.getByRole("combobox", { name: "Choose a bottle" }).selectOption({ index: 2 });
       await click("Add more");
     };
     await repeat();
@@ -170,6 +173,7 @@ export async function exerciseBrowser(
     }
     const recovery = await context.newPage();
     await recovery.goto("/");
+    await button(recovery, "Add bottles").click();
     const recoveredId = await dropUploadReply(recovery, label);
     const published = originals();
     await recovery.clock.setFixedTime(Date.now() + 25 * 60 * 60 * 1000);
@@ -206,6 +210,14 @@ export async function exerciseBrowser(
   } finally {
     await browser.close();
   }
+}
+async function clickFind(page: Page) {
+  await button(page, "Find by photo").click();
+  await expect(
+    page.getByRole("heading", { name: "Find a bottle", exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Read label")).toHaveAttribute("capture", "environment");
+  await button(page, "Back to adding").click();
 }
 async function dropUploadReply(
   page: Page,
@@ -305,10 +317,23 @@ async function mixed(page: Page, rows: Rows) {
 async function maintain(page: Page, rows: Rows) {
   await button(page, "Stock").click();
   await page.getByLabel("Search stock").fill("Tea");
-  await page.locator("summary").filter({ hasText: "Tea" }).first().click();
+  await page.getByRole("button", { name: /Tea/u }).click();
+  await accessible(page);
+  const selector = page.getByRole("combobox", { name: "Choose a bottle" });
+  await selector.selectOption({ index: 2 });
+  const chosen = await selector.inputValue();
+  const identity = page.getByRole("combobox", { name: "Correct identity" });
+  await identity.selectOption({ label: "Producer Reserve 2020" });
+  await expect(page.getByText("Change to Producer Reserve 2020")).toBeVisible();
+  await identity.selectOption({ label: "Tea" });
+  await expect(button(page, "Save identity")).toBeDisabled();
   await page.getByLabel("Reserve for").first().fill("Dinner");
   await button(page, "Reserve").click();
+  await expect(button(page, "Release reservation")).toBeEnabled();
   await expect(button(page, "Drink")).toBeDisabled();
+  assert.deepEqual(rows("select id from cellar_bottles where reserved_for is not null"), [
+    { id: chosen },
+  ]);
   await button(page, "Release reservation").click();
   await expect(button(page, "Reserve")).toBeVisible();
   await page.getByRole("combobox", { name: "Destination" }).selectOption("");
@@ -316,12 +341,13 @@ async function maintain(page: Page, rows: Rows) {
   await expect(page.locator(".status")).toHaveText("Saved.");
   await button(page, "Show history").click();
   await expect(page.getByRole("listitem")).toHaveCount(4);
+  await expect(page.getByRole("listitem").last()).toContainText("Location cleared");
   await button(page, "Drink").click();
   await button(page, "Confirm consumed").click();
   await expect(page.locator(".status")).toHaveText("Saved.");
   assert.deepEqual(
-    rows("select count(*) n from cellar_bottles where status='consumed' and reserved_for is null"),
-    [{ n: 1 }],
+    rows("select id from cellar_bottles where status='consumed' and reserved_for is null"),
+    [{ id: chosen }],
   );
   await button(page, "Photos").click();
   const review = page.locator(".review").filter({ hasText: "12 recorded" });
@@ -400,6 +426,7 @@ async function delayed(
   label: { name: string; mimeType: string; buffer: Buffer },
 ) {
   await page.goto("/");
+  await button(page, "Add bottles").click();
   const hold = Promise.withResolvers<boolean>();
   const arrived = Promise.withResolvers<boolean>();
   const delivered = Promise.withResolvers<boolean>();
@@ -521,6 +548,7 @@ async function timeReview(page: Page, rows: Rows) {
   );
   await labels.close();
   await page.goto("/");
+  await button(page, "Add bottles").click();
   const picker = page.getByLabel("Choose photos");
   await expect(picker).toBeAttached();
   const runs = [];
