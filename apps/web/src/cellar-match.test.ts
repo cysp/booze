@@ -55,3 +55,13 @@ test("a partial name shared with another edition is not enough", () => {
     ),
   ).toBeUndefined();
 });
+
+test("a duplicate designation alone does not qualify a plain name for a repeat offer", () => {
+  expect(
+    choose(
+      "Rosé",
+      ["Rosé"],
+      [{ id: "rose", name: "Rosé", details: { designation: "Rosé" }, bottleIds: [] }],
+    ),
+  ).toBeUndefined();
+});

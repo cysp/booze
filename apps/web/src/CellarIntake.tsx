@@ -1,18 +1,43 @@
-import { wording } from "./cellar-match.ts";
-import { batch, group, label, title, type Allocation } from "./cellar-intake.ts";
+import { matchesTitle } from "./cellar-match.ts";
+import {
+  batch,
+  bottleSummary,
+  group,
+  label,
+  title,
+  type Allocation,
+  type Workspace,
+} from "./cellar-intake.ts";
 import type { Cellar } from "./useCellar.ts";
 import { CellarLabels } from "./CellarLabels.tsx";
+
+function recordedChoices(ids: string[], data: Workspace["data"]) {
+  const counts = new Map<string, number>();
+  const choices = ids.map((id) => {
+    const b = data.bottles.find((row) => row.id === id);
+    const v = data.beverages.find((row) => row.id === b?.beverageId);
+    const place = data.locations.find((l) => l.id === b?.locationId)?.name ?? "Unplaced";
+    const text = [v ? title(v) : "Unidentified", bottleSummary(b, place)].join(" · ");
+    const index = (counts.get(text) ?? 0) + 1;
+    counts.set(text, index);
+    return { id, text, index };
+  });
+  return choices.map(({ id, text, index }) => {
+    const total = counts.get(text) ?? 1;
+    return { id, text: total > 1 ? `${text} · ${index} of ${total}` : text };
+  });
+}
 
 function Group({
   cellar,
   g,
   index,
-  ids,
+  choices,
 }: {
   cellar: Cellar;
   g: Allocation;
   index: number;
-  ids: string[];
+  choices: { id: string; text: string }[];
 }) {
   const {
     draft,
@@ -25,9 +50,7 @@ function Group({
       groups: draft.groups.map((row, i) => (i === index ? { ...row, ...patch } : row)),
     });
   }
-  const matches = data.beverages.filter(
-    (v) => v.id === g.beverage || wording(title(v)).includes(wording(g.search)),
-  );
+  const matches = data.beverages.filter((v) => v.id === g.beverage || matchesTitle(v, g.search));
   return (
     <fieldset className="group">
       <legend>{draft.groups.length > 1 ? "Group " + (index + 1) : "Beverage"}</legend>
@@ -77,31 +100,26 @@ function Group({
           % down
         </small>
       )}
-      {ids.length > 0 ? (
+      {choices.length > 0 ? (
         <fieldset>
           <legend>Choose recorded bottles</legend>
-          {ids.map((id) => {
-            const b = data.bottles.find((row) => row.id === id);
-            const v = data.beverages.find((row) => row.id === b?.beverageId);
-            return (
-              <label className="choice" key={id}>
-                <input
-                  type="checkbox"
-                  value={id}
-                  checked={g.selected.includes(id)}
-                  onChange={(e) => {
-                    change({
-                      selected: e.target.checked
-                        ? [...g.selected, id]
-                        : g.selected.filter((value) => value !== id),
-                    });
-                  }}
-                />
-                {v ? title(v) : "Unidentified"} · {b?.bottleNumber ?? id.slice(0, 8)} ·{" "}
-                {data.locations.find((l) => l.id === b?.locationId)?.name ?? "Unplaced"}
-              </label>
-            );
-          })}
+          {choices.map(({ id, text }) => (
+            <label className="choice" key={id}>
+              <input
+                type="checkbox"
+                value={id}
+                checked={g.selected.includes(id)}
+                onChange={(e) => {
+                  change({
+                    selected: e.target.checked
+                      ? [...g.selected, id]
+                      : g.selected.filter((value) => value !== id),
+                  });
+                }}
+              />
+              {text}
+            </label>
+          ))}
         </fieldset>
       ) : (
         <div className="pair">
@@ -155,6 +173,7 @@ export function CellarIntake({
   const { draft, edit, workspace, submit, setMessage } = cellar;
   const { data } = workspace;
   const linked = data.evidence.find((e) => e.captureId === draft.captureId)?.bottleIds ?? [];
+  const choices = recordedChoices(linked, data);
   const identify = linked.length > 0;
   function count(g: Allocation) {
     return identify ? g.selected.length : Number(g.quantity);
@@ -174,7 +193,7 @@ export function CellarIntake({
         {!draft.find && (
           <>
             {draft.groups.map((g, i) => (
-              <Group key={i} cellar={cellar} g={g} index={i} ids={linked} />
+              <Group key={i} cellar={cellar} g={g} index={i} choices={choices} />
             ))}
             <button
               onClick={() => {
