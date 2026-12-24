@@ -1,5 +1,5 @@
 import type { CellarData } from "../shared/cellar.ts";
-import { catalogueTitle, title, type Beverage } from "./cellar-intake.ts";
+import { catalogueTitle, releaseName, title, type Beverage } from "./cellar-intake.ts";
 
 type Subject = { name: string; regions: { image_index: number }[]; uncertainties: string[] };
 export type Label = {
@@ -24,7 +24,7 @@ export function matchesTitle(v: Beverage | undefined, query: string, details = "
   if (!search) return true;
   const matches = (text: string) => wording(text + " " + details).includes(search);
   if (!v) return matches("Unidentified");
-  return matches(title(v)) || matches(catalogueTitle(v));
+  return matches(title(v)) || matches(catalogueTitle(v)) || matches(releaseName(v));
 }
 function contains(text: string, name: string) {
   return (" " + text + " ").includes(" " + name + " ");

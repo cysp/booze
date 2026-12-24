@@ -217,7 +217,7 @@ export function CellarLabels({
                     {s.uncertainties.length > 0 && (
                       <p>{s.uncertainties.join(" ")} Check another angle before choosing.</p>
                     )}
-                    {candidate && <p>In your catalogue · {title(candidate)}</p>}
+                    {candidate && <p>In your catalogue · {title(candidate, cellar.makerStyles)}</p>}
                     {draft.find ? (
                       <button
                         onClick={() => {

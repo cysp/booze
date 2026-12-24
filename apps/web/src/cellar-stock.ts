@@ -1,4 +1,10 @@
-import { type Beverage, type Bottle, type Workspace, title } from "./cellar-intake.ts";
+import {
+  type Beverage,
+  type Bottle,
+  type Workspace,
+  makerStyles,
+  stockTitle,
+} from "./cellar-intake.ts";
 import { matchesTitle } from "./cellar-match.ts";
 
 type Data = Workspace["data"];
@@ -8,7 +14,9 @@ export type Filters = typeof initialFilters;
 export type StockGroup = {
   key: string;
   name: string;
-  place: string;
+  maker: string;
+  sortBy: string;
+  places: Map<string | null, { name: string; count: number }>;
   bottles: Bottle[];
   window: string | null;
   reserved: number;
@@ -77,16 +85,32 @@ function matches(b: Bottle, beverage: Beverage | undefined, place: string, filte
   );
 }
 
+// A matching location name alone cannot identify a destination.
+function locationNames(locations: Data["locations"]) {
+  const labels = new Map<string, string>();
+  for (const [name, duplicates] of Map.groupBy(locations, (l) => l.name)) {
+    for (const [i, l] of duplicates.entries()) {
+      labels.set(
+        l.id,
+        duplicates.length === 1 && name !== "Unplaced" ? name : name + " (" + (i + 1) + ")",
+      );
+    }
+  }
+  return labels;
+}
+
 export function stock(
   data: Data,
   filters: Filters,
+  styles = makerStyles(data.beverages),
 ): {
   groups: StockGroup[];
+  locations: Map<string, string>;
   count: number;
   windows: (b: Bottle) => string[];
 } {
   const beverages = new Map(data.beverages.map((v) => [v.id, v]));
-  const locations = new Map(data.locations.map((l) => [l.id, l.name]));
+  const locations = locationNames(data.locations);
   const groups = new Map<string, StockGroup>();
   const windows = windowIndex(data.assessments);
   let count = 0;
@@ -96,25 +120,24 @@ export function stock(
     if (!matches(b, beverage, place, filters)) continue;
 
     // Only an actual catalogue link establishes a shared identity. Null volume is its own size.
-    const key = JSON.stringify([
-      beverage?.id,
-      beverage ? null : b.id,
-      b.volumeMl,
-      b.locationId,
-      b.status,
-    ]);
+    const key = JSON.stringify([beverage?.id, beverage ? null : b.id, b.volumeMl, b.status]);
     const estimates = windows(b);
     const label = estimates.length > 1 ? null : (estimates[0] ?? "");
     const row: StockGroup = groups.get(key) ?? {
       key,
-      name: beverage ? title(beverage) : "Unidentified",
-      place,
+      ...(beverage
+        ? stockTitle(beverage, styles)
+        : { name: "Unidentified", maker: "", sortBy: "Unidentified" }),
+      places: new Map(),
       bottles: [],
       window: label,
       reserved: 0,
       opened: 0,
     };
     if (label !== row.window) row.window = null;
+    const entry = row.places.get(b.locationId) ?? { name: place, count: 0 };
+    entry.count += 1;
+    row.places.set(b.locationId, entry);
     row.bottles.push(b);
     if (b.reserved) row.reserved += 1;
     if (b.opened === true) row.opened += 1;
@@ -122,8 +145,9 @@ export function stock(
     count += 1;
   }
   return {
+    locations,
     groups: [...groups.values()].toSorted(
-      (a, b) => a.name.localeCompare(b.name) || a.place.localeCompare(b.place),
+      (a, b) => a.sortBy.localeCompare(b.sortBy) || a.name.localeCompare(b.name),
     ),
     count,
     windows,

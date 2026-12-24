@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
   deletePhotos,
@@ -8,6 +8,8 @@ import {
 } from "./capture-photo-store.ts";
 import {
   fresh,
+  makerStyles,
+  type MakerStyles,
   restore,
   snapshot,
   type Draft,
@@ -44,6 +46,7 @@ const launch = z.object({ readingId: z.uuid() });
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:1:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
+  const styles = useMemo(() => makerStyles(workspace.data.beverages), [workspace.data.beverages]);
   const [session, setSession] = useState(() => restore(initial, key));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
   const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
@@ -229,6 +232,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   }
   return {
     workspace,
+    makerStyles: styles,
     draft,
     pending,
     busy,
@@ -250,6 +254,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
 }
 export type Cellar = {
   workspace: Workspace;
+  makerStyles: MakerStyles;
   draft: Draft;
   pending: Session["pending"];
   busy: boolean;

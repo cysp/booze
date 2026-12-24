@@ -339,6 +339,10 @@ async function maintain(page: Page, rows: Rows) {
   await page.getByRole("combobox", { name: "Destination" }).selectOption("");
   await button(page, "Move").click();
   await expect(page.locator(".status")).toHaveText("Saved.");
+  await expect(page.getByRole("button", { name: /Tea/u })).toContainText(
+    "Rack A × 1 · Unplaced × 1",
+  );
+  await expect(selector).toHaveValue(chosen);
   await button(page, "Show history").click();
   await expect(page.getByRole("listitem")).toHaveCount(4);
   await expect(page.getByRole("listitem").last()).toContainText("Location cleared");
