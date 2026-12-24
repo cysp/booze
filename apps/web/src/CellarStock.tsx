@@ -1,9 +1,10 @@
-import { matchesTitle } from "./cellar-match.ts";
+import { initialFilters, stock, vintage, type Filters, type StockGroup } from "./cellar-stock.ts";
+import { CellarIcon } from "./CellarIcon.tsx";
 import { useState } from "react";
 import { z } from "zod";
 import type { CellarAction } from "../shared/cellar-change.ts";
 import { api, type Cellar } from "./useCellar.ts";
-import { bottleSummary, fresh, repeat, title, type Draft, type Bottle } from "./cellar-intake.ts";
+import { type Workspace, fresh, repeat, title, type Draft, type Bottle } from "./cellar-intake.ts";
 import { Photo } from "./CellarLabels.tsx";
 
 type Props = { cellar: Cellar; start: (draft: Draft) => void };
@@ -58,6 +59,21 @@ export function Places({ cellar }: { cellar: Cellar }): React.ReactElement {
   );
 }
 
+const historyState = z
+  .object({
+    name: z.string().optional(),
+    beverageId: z.string().nullable().optional(),
+    status: z.enum(["inStock", "removed", "void", "consumed"]).optional(),
+    reserved: z.boolean().optional(),
+    locationId: z.string().nullable().optional(),
+  })
+  .nullish();
+const statusLabel = {
+  inStock: "Restored to stock",
+  removed: "Removed",
+  void: "Voided",
+  consumed: "Consumed",
+};
 const entries = z.object({
   entries: z.array(
     z.object({
@@ -67,17 +83,51 @@ const entries = z.object({
       newName: z.string().nullable().optional(),
       change: z.object({
         type: z.string(),
-        after: z
-          .object({
-            status: z.string().optional(),
-            reserved: z.boolean().optional(),
-            locationId: z.string().nullable().optional(),
-          })
-          .optional(),
+        before: historyState,
+        after: historyState,
+        current: z.boolean().optional(),
+        kind: z.string().optional(),
       }),
     }),
   ),
 });
+type HistoryEntry = z.infer<typeof entries>["entries"][number];
+function identityChange({ change: { before, after }, oldName, newName }: HistoryEntry) {
+  if (after?.beverageId === undefined || after.beverageId === before?.beverageId) return "";
+  if (typeof oldName === "string" && typeof newName === "string") return oldName + " → " + newName;
+  if (typeof newName === "string") return newName;
+  if (!before) return "";
+  return after.beverageId === null ? "Identity cleared" : "Identity changed";
+}
+function locationChange(
+  { before, after }: HistoryEntry["change"],
+  locations: Workspace["data"]["locations"],
+) {
+  if (after?.locationId === undefined || after.locationId === before?.locationId) return "";
+  const place = locations.find((l) => l.id === after.locationId)?.name;
+  if (place !== undefined) return (before ? "Moved to " : "") + place;
+  if (!before) return "";
+  return after.locationId === null ? "Location cleared" : "Location changed";
+}
+function reservationChange({ before, after }: HistoryEntry["change"]) {
+  if (after?.reserved === true && before?.reserved !== true) return "Reserved";
+  if (before?.reserved === true && after?.reserved === false) return "Reservation released";
+  return "";
+}
+function describe(entry: HistoryEntry, locations: Workspace["data"]["locations"]) {
+  const { type, before, after, current, kind } = entry.change;
+  if (type === "annotation")
+    return (current === false ? "Withdrew " : "Recorded ") + (kind ?? "annotation");
+  if (type === "beverage")
+    return after ? "Catalogue updated · " + (after.name ?? "Beverage") : "Catalogue entry removed";
+  const labels = [identityChange(entry), locationChange(entry.change, locations)];
+  if (entry.imported === true) labels.unshift("Imported");
+  else if (!before) labels.unshift("Added to stock");
+  if (after?.status !== undefined && after.status !== (before?.status ?? "inStock"))
+    labels.push(statusLabel[after.status]);
+  labels.push(reservationChange(entry.change));
+  return labels.filter(Boolean).join(" · ") || "Bottle details updated";
+}
 function History({ cellar, id }: { cellar: Cellar; id: string }) {
   const [rows, setRows] = useState<z.infer<typeof entries>["entries"]>();
   async function load() {
@@ -100,26 +150,12 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
       </button>
       {rows && (
         <ol>
-          {rows.map((r, i) => {
-            const after = r.change.after;
-            const place = cellar.workspace.data.locations.find((l) => l.id === after?.locationId);
-            return (
-              <li key={i}>
-                {[
-                  r.recordedAt.slice(0, 10),
-                  r.imported === true ? "Imported" : "",
-                  r.change.type,
-                  r.oldName,
-                  r.newName,
-                  after?.status,
-                  after?.reserved === true ? "reserved" : "",
-                  place?.name,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </li>
-            );
-          })}
+          {rows.map((r, i) => (
+            <li key={i}>
+              <time dateTime={r.recordedAt}>{r.recordedAt.slice(0, 10)}</time> ·{" "}
+              {describe(r, cellar.workspace.data.locations)}
+            </li>
+          ))}
         </ol>
       )}
     </>
@@ -129,6 +165,8 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
   const { data } = cellar.workspace;
   const [place, setPlace] = useState(b.locationId ?? "");
   const [identity, setIdentity] = useState(b.beverageId ?? "");
+  const nextIdentity = data.beverages.find((v) => v.id === identity);
+  const changedIdentity = identity !== (b.beverageId ?? "");
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState(false);
   function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
@@ -136,7 +174,6 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
   }
   return (
     <div className="detail">
-      <small>Bottle {b.id}</small>
       {b.status === "inStock" && (
         <>
           <div className="actions">
@@ -194,7 +231,7 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
               </button>
             </div>
           )}
-          <div className="actions">
+          <div className="actions identity-change">
             <label>
               Correct identity
               <select
@@ -211,8 +248,13 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
                 ))}
               </select>
             </label>
+            {changedIdentity && (
+              <p aria-live="polite">
+                Change to <strong>{nextIdentity ? title(nextIdentity) : "Unidentified"}</strong>
+              </p>
+            )}
             <button
-              disabled={identity === (b.beverageId ?? "")}
+              disabled={!changedIdentity}
               onClick={() => {
                 update({ beverageId: identity || null });
               }}
@@ -260,95 +302,268 @@ function StockActions({ cellar, b, start }: { b: Bottle } & Props) {
         </>
       )}
       <History cellar={cellar} id={b.id} />
+      <details>
+        <summary>Technical details</summary>
+        <small>Bottle ID · {b.id}</small>
+      </details>
     </div>
   );
 }
+function BottlePhotos({ data, bottles }: { data: Workspace["data"]; bottles: Bottle[] }) {
+  const ids = new Set(bottles.map((b) => b.id));
+  const photos = data.evidence.filter(
+    (p) => !p.withdrawn && p.removal === null && p.bottleIds.some((id) => ids.has(id)),
+  );
+  if (photos.length === 0) return null;
+  return (
+    <section aria-label="Bottle photos">
+      <div className="images">
+        {photos.map((photo, i) => (
+          <Photo key={photo.id} id={photo.id} index={i + 1} />
+        ))}
+      </div>
+      {photos.some((p) => p.bottleIds.length > 1) && (
+        <small>Shared photos may show other bottles from the same addition.</small>
+      )}
+    </section>
+  );
+}
+
+function StockFilters({
+  data,
+  filters,
+  change,
+}: {
+  data: Workspace["data"];
+  filters: Filters;
+  change: (patch: Partial<Filters>) => void;
+}) {
+  const years = [...new Set(data.beverages.map(vintage))]
+    .filter((y) => y !== "Unknown")
+    .toSorted((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  years.push("Unknown");
+  return (
+    <div className="stock-filters">
+      <label>
+        Location
+        <select
+          value={filters.location}
+          onChange={(e) => {
+            change({ location: e.target.value });
+          }}
+        >
+          <option value="">All locations</option>
+          <option value="unplaced">Unplaced</option>
+          {data.locations.map((l) => (
+            <option key={l.id} value={"id:" + l.id}>
+              {l.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Vintage
+        <select
+          value={filters.vintage}
+          onChange={(e) => {
+            change({ vintage: e.target.value });
+          }}
+        >
+          <option value="">All vintages</option>
+          {years.map((year) => (
+            <option key={year}>{year}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Availability
+        <select
+          value={filters.availability}
+          onChange={(e) => {
+            change({ availability: e.target.value });
+          }}
+        >
+          <option value="">In stock</option>
+          <option value="unreserved">Unreserved</option>
+          <option value="reserved">Reserved</option>
+          <option value="past">Past stock</option>
+          <option value="all">Include past stock</option>
+        </select>
+      </label>
+    </div>
+  );
+}
+
+function GroupSummary({ row, first }: { row: StockGroup; first: Bottle }) {
+  const n = row.bottles.length;
+  const size = first.volumeMl === null ? "Size unknown" : first.volumeMl + " mL";
+  const flags = [
+    first.status === "inStock" ? "" : statusLabel[first.status],
+    row.reserved ? (n === 1 ? "Reserved" : row.reserved + " reserved") : "",
+    row.opened ? (n === 1 ? "Opened" : row.opened + " opened") : "",
+    first.status === "inStock" ? (row.window ?? "Windows vary") : "",
+  ].filter(Boolean);
+  return (
+    <>
+      <strong>{row.name}</strong>
+      <span className="stock-place">
+        {[row.place, n === 1 && first.position, n === 1 && first.bottleNumber, size]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
+      <span className="stock-flags">{flags.join(" · ")}</span>
+      <span className="stock-number">
+        <span className="sr-only">Quantity </span>
+        {n}
+      </span>
+      <CellarIcon name="chevron" />
+    </>
+  );
+}
+
 export function Stock({
   cellar,
   start,
-  query,
-  search,
-}: { query: string; search: (text: string) => void } & Props): React.ReactElement {
+  filters,
+  setFilters,
+}: { filters: Filters; setFilters: (next: Filters) => void } & Props): React.ReactElement {
   const { data, revision } = cellar.workspace;
-  const [past, setPast] = useState(false);
-  const [expanded, expand] = useState<string>();
+  const [expanded, expand] = useState<{ id: string; selected: boolean } | null>(null);
   const [limit, setLimit] = useState(30);
-  const beverages = new Map(data.beverages.map((v) => [v.id, v]));
-  const locations = new Map(data.locations.map((l) => [l.id, l.name]));
-  const rows = data.bottles
-    .filter((b) => past || b.status === "inStock")
-    .map((b) => ({
-      b,
-      beverage: beverages.get(b.beverageId ?? ""),
-      place: locations.get(b.locationId ?? "") ?? "Unplaced",
-    }))
-    .filter(({ b, beverage, place }) =>
-      matchesTitle(
-        beverage,
-        query,
-        [place, b.position, b.id, b.bottleNumber, b.reserved ? "reserved" : ""].join(" "),
-      ),
-    );
+  const countFilters = [filters.vintage, filters.location, filters.availability].filter(
+    Boolean,
+  ).length;
+  const [showFilters, show] = useState(countFilters > 0);
+  const { groups, count, windows } = stock(data, filters);
+  function change(patch: Partial<Filters>) {
+    expand(null);
+    setLimit(30);
+    setFilters({ ...filters, ...patch });
+  }
+  const searching = filters.query !== "" || countFilters > 0;
   return (
-    <div className="panel">
-      <label>
-        Search stock
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => {
-            search(e.target.value);
-          }}
-        />
-      </label>
-      <label className="choice">
-        <input
-          type="checkbox"
-          checked={past}
-          onChange={(e) => {
-            setPast(e.target.checked);
-          }}
-        />
-        Include past stock
-      </label>
-      <h2>
-        {rows.length} {rows.length === 1 ? "bottle" : "bottles"}
-      </h2>
-      {rows.slice(0, limit).map(({ b, beverage, place }) => (
-        <details
-          key={b.id}
-          name="stock"
-          onToggle={(e) => {
-            const open = e.currentTarget.open;
-            expand((current) => (open ? b.id : current === b.id ? undefined : current));
+    <section className="inventory" aria-label="Inventory">
+      <div className="stock-search">
+        <label>
+          <CellarIcon name="search" size={19} />
+          <span className="sr-only">Search stock</span>
+          <input
+            type="search"
+            placeholder="Search stock"
+            value={filters.query}
+            onChange={(e) => {
+              change({ query: e.target.value });
+            }}
+          />
+        </label>
+        <button
+          aria-expanded={showFilters}
+          onClick={() => {
+            show(!showFilters);
           }}
         >
-          <summary>
-            <strong>{beverage ? title(beverage) : "Unidentified"}</strong>
-            <span>{bottleSummary(b, place)}</span>
-          </summary>
-          {expanded === b.id && (
-            <>
-              {data.assessments
-                .filter(
-                  (a) =>
-                    a.current &&
-                    (a.subject.id === b.id || a.subject.id === b.beverageId) &&
-                    a.drinkingWindow !== null,
-                )
-                .map((a) => (
-                  <p key={a.id}>
-                    Drinking window {a.drinkingWindow?.fromYear ?? "?"}–
-                    {a.drinkingWindow?.toYear ?? "?"}
-                  </p>
-                ))}
-              <StockActions key={revision} b={b} cellar={cellar} start={start} />
-            </>
-          )}
-        </details>
-      ))}
-      {limit < rows.length && (
+          <CellarIcon name="filters" /> Filters{countFilters > 0 ? " (" + countFilters + ")" : ""}
+        </button>
+      </div>
+      {showFilters && <StockFilters data={data} filters={filters} change={change} />}
+      <div className="stock-total">
+        <h2 aria-live="polite">
+          {count} {count === 1 ? "bottle" : "bottles"}
+        </h2>
+        {searching && (
+          <button
+            onClick={() => {
+              change(initialFilters);
+            }}
+          >
+            Clear all
+          </button>
+        )}
+      </div>
+      {count === 0 ? (
+        <p className="stock-empty">
+          {searching
+            ? "No bottles match. Try a different search or clear the filters."
+            : "No bottles in stock. Choose Add bottles to get started."}
+        </p>
+      ) : (
+        <div className="stock-list">
+          <div className="stock-columns" aria-hidden="true">
+            <span>Beverage</span>
+            <span>Location &amp; size</span>
+            <span>Notes</span>
+            <span>Qty</span>
+          </div>
+          {groups.slice(0, limit).map((row) => {
+            const [first] = row.bottles;
+            if (!first) return null;
+            const active = row.bottles.find((b) => b.id === expanded?.id);
+            const chosen =
+              expanded?.selected === true || row.bottles.length === 1 ? active : undefined;
+            return (
+              <div key={row.key} className="stock-row">
+                <button
+                  className="stock-summary"
+                  aria-expanded={!!active}
+                  onClick={() => {
+                    expand(active ? null : { id: first.id, selected: row.bottles.length === 1 });
+                  }}
+                >
+                  <GroupSummary row={row} first={first} />
+                </button>
+                {active && (
+                  <div className="stock-detail">
+                    {row.bottles.length > 1 && (
+                      <label>
+                        Choose a bottle
+                        <select
+                          value={chosen?.id ?? ""}
+                          onChange={(e) => {
+                            expand({
+                              id: e.target.value || first.id,
+                              selected: e.target.value !== "",
+                            });
+                          }}
+                        >
+                          <option value="">Select a bottle to inspect or change</option>
+                          {row.bottles.map((b, i) => (
+                            <option key={b.id} value={b.id}>
+                              {[
+                                i + 1 + " of " + row.bottles.length,
+                                b.position,
+                                b.bottleNumber,
+                                b.reserved && "Reserved",
+                                b.opened === true && "Opened",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {chosen && row.window === null && (
+                      <p>{windows(chosen).join(" · ") || "No drinking window recorded"}</p>
+                    )}
+                    <BottlePhotos data={data} bottles={chosen ? [chosen] : row.bottles} />
+                    {chosen && (
+                      <StockActions
+                        key={JSON.stringify([chosen.id, revision])}
+                        b={chosen}
+                        cellar={cellar}
+                        start={start}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {limit < groups.length && (
         <button
+          className="more-stock"
           onClick={() => {
             setLimit(limit + 30);
           }}
@@ -356,7 +571,7 @@ export function Stock({
           Show more bottles
         </button>
       )}
-    </div>
+    </section>
   );
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
+import { initialFilters } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
 import { Photo } from "./CellarLabels.tsx";
@@ -52,15 +53,17 @@ function Verification({ workspace }: { workspace: Workspace }) {
   );
 }
 
-const screens = ["Add bottles", "Stock", "Photos", "Locations"] as const;
+const screens = ["Stock", "Photos", "Locations", "Add bottles"] as const;
 type Screen = (typeof screens)[number];
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit, ids, message } = cellar;
-  const [screen, setScreen] = useState<Screen>("Add bottles");
+  const [screen, setScreen] = useState<Screen>(() =>
+    pending || hasDraft(draft) ? "Add bottles" : "Stock",
+  );
   const confirmation = useRef<HTMLDialogElement>(null);
   const [replacement, setReplacement] = useState<Draft>();
-  const [query, search] = useState("");
+  const [filters, setFilters] = useState(initialFilters);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(screen);
   useEffect(() => {
@@ -69,6 +72,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   }, [screen]);
   if (workspace.readOnly === true) return <Verification workspace={workspace} />;
   const choosingBottles = screen === "Add bottles" && draft.captureId === undefined;
+  const canClear = choosingBottles && !draft.find && !draft.upload;
   function start(next: Draft) {
     if (draft.upload !== undefined) {
       cellar.setMessage("Retry or cancel the upload before starting another bottle.");
@@ -96,8 +100,33 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     setScreen("Add bottles");
   }
   function matches(text: string) {
-    search(text);
+    setFilters({ ...initialFilters, query: text });
     setScreen("Stock");
+  }
+  function find() {
+    if (draft.find) setScreen("Add bottles");
+    else if (!draft.upload && draft.captureId === undefined) begin({ ...draft, find: true });
+    else start({ ...fresh(draft.location), find: true });
+  }
+  function headingAction() {
+    if (pending) return null;
+    if (screen === "Stock")
+      return (
+        <button className="find-stock" disabled={busy} onClick={find}>
+          <CellarIcon name="camera" size={19} /> Find by photo
+        </button>
+      );
+    if (!choosingBottles) return null;
+    return (
+      <button
+        disabled={busy || draft.upload !== undefined}
+        onClick={() => {
+          begin({ ...draft, find: !draft.find });
+        }}
+      >
+        {draft.find ? "Back to adding" : "Find a bottle"}
+      </button>
+    );
   }
   return (
     <main className="personal">
@@ -136,6 +165,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         {screens.map((s) => (
           <button
             key={s}
+            className={s === "Add bottles" ? "add-bottles" : undefined}
             disabled={busy || !!pending}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
@@ -143,6 +173,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
               if (s === "Photos") void cellar.refresh();
             }}
           >
+            {s === "Add bottles" && <CellarIcon name="plus" />}
             {s}
           </button>
         ))}
@@ -151,16 +182,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         <h1 ref={heading} tabIndex={-1}>
           {screen === "Add bottles" && draft.find ? "Find a bottle" : screen}
         </h1>
-        {choosingBottles && !pending && (
-          <button
-            disabled={busy || draft.upload !== undefined}
-            onClick={() => {
-              begin({ ...draft, find: !draft.find });
-            }}
-          >
-            {draft.find ? "Back to adding" : "Find a bottle"}
-          </button>
-        )}
+        {headingAction()}
       </div>
       <div role="status" className="status">
         {busy ? "Saving or refreshing…" : message}
@@ -196,11 +218,11 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           )}
           {screen === "Add bottles" && <CellarIntake cellar={cellar} findMatches={matches} />}
           {screen === "Stock" && (
-            <Stock cellar={cellar} start={start} query={query} search={search} />
+            <Stock cellar={cellar} start={start} filters={filters} setFilters={setFilters} />
           )}
           {screen === "Photos" && <Reviews cellar={cellar} start={start} />}
           {screen === "Locations" && <Places cellar={cellar} />}
-          {choosingBottles && !draft.find && (
+          {canClear && (
             <button
               onClick={() => {
                 start(fresh(draft.location));

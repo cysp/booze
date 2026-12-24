@@ -57,9 +57,13 @@ afterEach(() => {
 test("stock shows distinct title fields and actual numbers, with full IDs still searchable", async () => {
   render(<CellarBrowser request={request} />);
   fireEvent.click(await screen.findByRole("button", { name: "Stock" }));
-  expect(screen.getAllByText("Rosé · 2019 · Reserve")).toHaveLength(3);
-  expect(screen.getAllByText("Bar · 750 mL")).toHaveLength(2);
-  expect(screen.getByText("Bar · Back · No. 17 · 750 mL · Reserved")).toBeDefined();
+  expect(screen.getByText("Rosé · 2019 · Reserve")).toBeDefined();
+  expect(screen.getByText("Bar · 750 mL")).toBeDefined();
+  expect(screen.getByText("1 reserved")).toBeDefined();
+  expect(screen.queryByText(/bottle_4/u)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
+  expect(screen.getByRole("option", { name: "3 of 3 · Back · No. 17 · Reserved" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Reserve Rosé" } });
   expect(screen.getByText("3 bottles")).toBeDefined();
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "bottle_402" } });
@@ -150,4 +154,60 @@ test("opening the same photo review resumes edits, and switching reviews cannot 
   fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
   expect(screen.getByRole("button", { name: "Retry upload" })).toBeDefined();
   expect(sessionStorage.getItem(key)).toContain(upload.id);
+});
+
+test("Stock filters count the matching bottles and show only retained images linked to the selection", async () => {
+  const [photo] = workspace.data.evidence;
+  if (!photo) throw new Error("Missing test photo");
+  const evidence = [
+    photo,
+    { ...photo, id: crypto.randomUUID(), withdrawn: true },
+    { ...photo, id: crypto.randomUUID(), removal: "pending" },
+    { ...photo, id: crypto.randomUUID(), bottleIds: ["bottle_402"] },
+  ];
+  render(
+    <CellarBrowser
+      request={async () => Response.json({ ...workspace, data: { ...workspace.data, evidence } })}
+    />,
+  );
+  await screen.findByRole("heading", { name: "Stock" });
+  fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
+  expect(screen.getAllByRole("img")).toHaveLength(2);
+  fireEvent.change(screen.getByRole("combobox", { name: "Choose a bottle" }), {
+    target: { value: "bottle_403" },
+  });
+  expect(screen.getByRole("img").getAttribute("src")).toBe(
+    "/api/cellar/media?size=preview&evidenceId=" + photo.id,
+  );
+  expect(screen.getByRole("link").getAttribute("href")).toBe(
+    "/api/cellar/media?size=original&evidenceId=" + photo.id,
+  );
+  expect(screen.getByText(/Shared photos/u)).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Availability" }), {
+    target: { value: "reserved" },
+  });
+  expect(screen.getByText("1 bottle")).toBeDefined();
+  expect(screen.getByText("Bar · Back · No. 17 · 750 mL")).toBeDefined();
+  expect(screen.queryByRole("img")).toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
+    target: { value: "unplaced" },
+  });
+  expect(screen.getByText("0 bottles")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+  expect(screen.getByText("3 bottles")).toBeDefined();
+});
+
+test("a remembered location opens Stock, while an explicit location edit resumes intake", async () => {
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: fresh("bar") }));
+  const page = render(<CellarBrowser request={request} />);
+  await screen.findByRole("heading", { name: "Stock" });
+  fireEvent.click(screen.getByRole("button", { name: "Add bottles" }));
+  const location = screen.getByRole("combobox", { name: "Location" });
+  expect(location).toHaveProperty("value", "bar");
+  fireEvent.change(location, { target: { value: "" } });
+  page.unmount();
+  render(<CellarBrowser request={request} />);
+  await screen.findByRole("heading", { name: "Add bottles" });
+  expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "");
 });

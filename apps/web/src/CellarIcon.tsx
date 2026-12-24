@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 const paths = {
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
   checklist: "M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9",
   history: "M3 4v6h6M4 9a9 9 0 1 1 1 8m7-10v5l3 2",
   back: "M20 12H4m7-7-7 7 7 7",
