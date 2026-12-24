@@ -88,9 +88,21 @@ export async function exerciseBrowser(
     await expect(field("Quantity")).toHaveValue("1");
     await expect(field("Location").locator("option:checked")).toHaveText("Rack A");
     await expect(field("Identity")).toHaveValue("");
-    await click("Stock");
-    await page.locator("summary").filter({ hasText: "Producer Reserve" }).first().click();
-    await click("Add more");
+    await field("Identity").selectOption("new");
+    await field("Description").fill("Unfinished addition");
+    const repeat = async () => {
+      await click("Stock");
+      await page.locator("summary").filter({ hasText: "Producer Reserve" }).first().click();
+      await click("Add more");
+    };
+    await repeat();
+    await expect(button(page, "Keep draft")).toBeFocused();
+    await click("Keep draft");
+    await click("Add bottles");
+    await expect(field("Description")).toHaveValue("Unfinished addition");
+    await repeat();
+    await click("Replace draft");
+    await expect(field("Description")).toHaveCount(0);
     await expect(field("Size (mL)")).toHaveValue("750");
     await click("Add 1 bottle");
     await expect(page.locator(".status")).toHaveText("Added 1 bottle.");

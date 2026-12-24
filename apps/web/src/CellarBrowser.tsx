@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
-import { fresh, type Draft, type Workspace } from "./cellar-intake.ts";
+import { fresh, hasDraft, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
@@ -58,6 +58,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit, ids, message } = cellar;
   const [screen, setScreen] = useState<Screen>("Add bottles");
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const [replacement, setReplacement] = useState<Draft>();
   const [query, search] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(screen);
@@ -68,6 +70,28 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   if (workspace.readOnly === true) return <Verification workspace={workspace} />;
   const choosingBottles = screen === "Add bottles" && draft.captureId === undefined;
   function start(next: Draft) {
+    if (draft.upload !== undefined) {
+      cellar.setMessage("Retry or cancel the upload before starting another bottle.");
+      setScreen("Add bottles");
+      return;
+    }
+    if (
+      draft.captureId !== undefined &&
+      draft.captureId === next.captureId &&
+      draft.readingId === next.readingId &&
+      draft.evidenceIds.join() === next.evidenceIds.join()
+    ) {
+      setScreen("Add bottles");
+      return;
+    }
+    if (hasDraft(draft)) {
+      setReplacement(next);
+      confirmation.current?.showModal();
+      return;
+    }
+    begin(next);
+  }
+  function begin(next: Draft) {
     edit(next);
     setScreen("Add bottles");
   }
@@ -77,6 +101,31 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   }
   return (
     <main className="personal">
+      <dialog
+        ref={confirmation}
+        aria-labelledby="replace-title"
+        onClose={() => {
+          setReplacement(undefined);
+        }}
+      >
+        <form method="dialog">
+          <h2 id="replace-title">Replace your draft?</h2>
+          <p>
+            Your unsaved edits in this tab will be lost. Saved bottles and retained photos will stay
+            in the cellar.
+          </p>
+          <div className="actions">
+            <button className="primary">Keep draft</button>
+            <button
+              onClick={() => {
+                if (replacement) begin(replacement);
+              }}
+            >
+              Replace draft
+            </button>
+          </div>
+        </form>
+      </dialog>
       <header>
         <strong>
           <CellarIcon name="storage" size={26} /> Booze
@@ -106,7 +155,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             disabled={busy || draft.upload !== undefined}
             onClick={() => {
-              start({ ...draft, find: !draft.find });
+              begin({ ...draft, find: !draft.find });
             }}
           >
             {draft.find ? "Back to adding" : "Find a bottle"}
@@ -154,7 +203,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           {choosingBottles && !draft.find && (
             <button
               onClick={() => {
-                edit(fresh(draft.location));
+                start(fresh(draft.location));
               }}
             >
               Clear form

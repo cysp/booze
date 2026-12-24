@@ -247,7 +247,7 @@ export function CellarIntake({
               <select
                 value={draft.location}
                 onChange={(e) => {
-                  edit({ ...draft, location: e.target.value });
+                  edit({ ...draft, location: e.target.value, locationEdited: true });
                 }}
               >
                 <option value="">Unplaced</option>
