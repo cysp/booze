@@ -60,11 +60,15 @@ Show the quantity, identity or “Unidentified”, known size and destination be
 
 Open **Stock** first unless this tab has unfinished intake, a lookup or a save to recover. Lead with the beverage name and vintage, sorting by producer or brand and then by release. Use the catalogue’s producer styling for display without changing the recorded text. Default to current stock. Past stock includes consumed and removed bottles. A void is visible only by exact bottle ID.
 
-Search Stock and the intake catalogue in any word order, ignoring case and accents. Include recorded origin and grape varieties. Four-digit years must occur in the release. All terms must match the same bottle or catalogue entry. Search alone never identifies a label.
+Search Stock and the intake catalogue in any word order, ignoring case and accents. Include recorded origin and grape varieties. Bare four-digit years must occur in the release. In Stock, a number followed by mL matches that exact volume. Standalone “opened”, “reserved” and “unreserved” refer to bottle state. In Add bottles these remain catalogue words. All terms must match the same bottle or catalogue entry. Search alone never identifies a label. Open an exact photo match by catalogue ID, even when a producer name contains a year.
+
+Distinguish colliding catalogue titles using origin and varieties, then the catalogue ID if necessary. Keep the same labels in selections and confirmations. If a new search excludes an intake selection, preserve the choice and pause saving until the owner keeps it or changes the selection.
 
 Filter physical bottles before grouping them by catalogue record, size and status across locations. Keep unknown sizes together within their own group and unidentified bottles separate. Show overlapping opened and reserved counts. Unreserved includes opened bottles. Show differing drinking windows without choosing between them. Photos can cover an entire addition.
 
 **Locations** lists every location, including empty ones, and counts unplaced bottles separately. Selecting a location opens its complete current stock with previous filters cleared. Within a release, group matching bottles by location. Use recorded markings and status to distinguish them, numbering otherwise identical choices only within that list. To make a change, choose one physical bottle by its stable ID.
+
+Keep the selected bottle’s recorded identity, location and distinguishing details visible in its action sheet. Show one action at a time. Confirm consumption separately, with identity correction closed. Closing or changing bottles must discard unfinished actions.
 
 **Find by photo** starts a temporary lookup from Stock. **Add bottles** opens intake with the camera as the primary action. Keep quantity, location, search and manual entry available, including when camera access is denied. Skip the method and beverage type pickers. The owner can select a beverage and save while recognition runs. Preserve that choice. A later contradiction is evidence for review and cannot replace the selection, alter confirmed stock or add another bottle. After success retain only the visibly selected working location. Reset the quantity to one and clear the beverage, photos and individual details.
 
@@ -80,7 +84,7 @@ Follow the submitted ID directly. Show the result in place without a trip throug
 
 Use the latest photo’s `recordedAt` in each submission to show recent submissions first. This is the time the original was recorded in Booze. Preserve sequence and view order inside each submission. Use the reading’s ordered `evidenceIds` for its image positions. When “the last photos” could refer to multiple submissions, compare the labels and ask before making changes. A stable sort by ID conveys no chronology.
 
-Derive the review queue from the available images, current processing attempt, saved review and any committed addition. These facts can change independently. A capture with six recorded bottles and a failed reading should offer **Retry recognition** and **Identify 6 bottles**. It must never return to **Add 6 bottles**. Avoid a single lifecycle flag that tries to encode all these combinations.
+Derive the review queue from the available images, current processing attempt, saved review and any committed addition. These facts can change independently. A capture with six recorded bottles and a failed reading should offer **Retry recognition** and **Identify 6 bottles**. It must never return to **Add 6 bottles**. Exclude voided bottles from identification, including restored selections. A capture stays claimed even when no eligible bottles remain. Avoid a single lifecycle flag that tries to encode all these combinations.
 
 Keep three questions separate.
 

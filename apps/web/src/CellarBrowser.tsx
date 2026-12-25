@@ -99,8 +99,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     edit(next);
     setScreen("Add bottles");
   }
-  function matches(text: string) {
-    setFilters({ ...initialFilters, query: text });
+  function matches(text: string, beverageId = "") {
+    setFilters({ ...initialFilters, query: text, beverageId });
     setScreen("Stock");
   }
   function find() {

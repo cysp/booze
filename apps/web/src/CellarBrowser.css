@@ -443,18 +443,6 @@ nav,
 .stock-detail {
   padding: 12px 18px 20px;
 }
-.identity-change p {
-  flex-basis: 100%;
-  order: 1;
-}
-.stock-detail details {
-  border-top: 0;
-  font-size: 0.92rem;
-  padding: 0;
-}
-.stock-detail summary {
-  color: var(--quiet);
-}
 .personal .more-stock {
   margin-top: 14px;
   width: 100%;
@@ -513,13 +501,6 @@ nav,
   }
   .stock-summary svg {
     grid-column: 3;
-  }
-  .stock-detail .identity-change {
-    display: grid;
-    gap: 8px;
-  }
-  .identity-change p {
-    order: 0;
   }
   .stock-detail {
     padding: 8px 13px 16px;
@@ -581,8 +562,7 @@ nav,
 .place-row + .actions {
   padding: 0 14px 16px;
 }
-.bottle-picker,
-.bottle-actions {
+.bottle-picker {
   display: grid;
   gap: 12px;
 }
@@ -597,16 +577,83 @@ nav,
   border-top: 1px solid var(--rule);
   border-radius: 0;
 }
-.personal .bottle-choice[aria-expanded="true"],
 .personal .bottle-choice:hover,
 .personal .browse-place:hover,
 .personal .edit-place:hover {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--accent);
 }
-.bottle-choice[aria-expanded="true"] svg {
-  transform: rotate(180deg);
+.personal .bottle-sheet {
+  padding: 0;
+  width: min(460px, 96vw);
+  max-height: 92dvh;
+  overflow: hidden;
 }
-.bottle-actions {
-  padding-block: 12px;
+.personal .bottle-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+body:has(.bottle-sheet[open]) {
+  overflow: hidden;
+}
+.bottle-heading,
+.bottle-sheet .detail {
+  padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.bottle-heading {
+  flex: none;
+  max-height: 42dvh;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  border-bottom: 1px solid var(--rule);
+}
+.personal .close-bottle {
+  float: right;
+  margin: -5px -8px 0 8px;
+  background: transparent;
+  color: var(--accent);
+  border: 0;
+}
+.personal .bottle-heading p {
+  font-weight: 650;
+  color: var(--accent);
+  margin-top: 8px;
+}
+.bottle-sheet .detail {
+  gap: 12px;
+  outline: none;
+}
+.bottle-sheet h3 {
+  margin: 0;
+}
+.bottle-sheet [role="status"]:empty {
+  display: none;
+}
+.bottle-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.personal .correct-bottle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  color: var(--accent);
+}
+.selection-warning {
+  background: var(--paper);
+  border-radius: 10px;
+  padding: 14px;
+}
+@media (max-width: 500px) {
+  .personal .bottle-sheet {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }

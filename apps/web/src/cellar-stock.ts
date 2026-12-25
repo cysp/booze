@@ -1,14 +1,14 @@
-import {
-  type Beverage,
-  type Bottle,
-  type Workspace,
-  makerStyles,
-  stockTitle,
-} from "./cellar-intake.ts";
-import { searchFor } from "./cellar-search.ts";
+import { type Beverage, type Bottle, type Workspace, catalogueDisplay } from "./cellar-intake.ts";
+import { stockSearch } from "./cellar-search.ts";
 
 type Data = Workspace["data"];
-export const initialFilters = { query: "", location: "", vintage: "", availability: "" };
+export const initialFilters = {
+  query: "",
+  beverageId: "",
+  location: "",
+  vintage: "",
+  availability: "",
+};
 export type Filters = typeof initialFilters;
 
 export type StockGroup = {
@@ -65,8 +65,15 @@ export function vintage(v: Beverage | undefined): string {
   return String(v?.details?.vintage ?? "Unknown");
 }
 
+const locationPrefix = "id:";
 export function locationFilter(id: string | null): string {
-  return id === null ? "unplaced" : "id:" + id;
+  return id === null ? "unplaced" : locationPrefix + id;
+}
+export function locationLabel(filter: string, locations: Map<string, string>): string | undefined {
+  if (filter === locationFilter(null)) return "Unplaced";
+  return filter.startsWith(locationPrefix)
+    ? locations.get(filter.slice(locationPrefix.length))
+    : undefined;
 }
 
 // A matching location name alone cannot identify a destination.
@@ -93,8 +100,9 @@ export function locationNames(locations: Data["locations"]): Map<string, string>
 function stockFilter(bottles: Bottle[], filters: Filters) {
   const query = filters.query.trim();
   const exact = query ? bottles.find((b) => b.id === query) : undefined;
-  const matches = searchFor(query);
+  const matches = stockSearch(query);
   return (b: Bottle, beverage: Beverage | undefined, place: string) => {
+    if (filters.beverageId && filters.beverageId !== b.beverageId) return false;
     if (exact && b !== exact) return false;
     if (!visible(b, filters.availability, !!exact)) return false;
     if (filters.location && filters.location !== locationFilter(b.locationId)) return false;
@@ -106,7 +114,7 @@ function stockFilter(bottles: Bottle[], filters: Filters) {
 export function stock(
   data: Data,
   filters: Filters,
-  styles = makerStyles(data.beverages),
+  catalogue = catalogueDisplay(data.beverages),
 ): {
   groups: StockGroup[];
   locations: Map<string, string>;
@@ -130,9 +138,11 @@ export function stock(
     const label = estimates.length > 1 ? null : (estimates[0] ?? "");
     const row: StockGroup = groups.get(key) ?? {
       key,
-      ...(beverage
-        ? stockTitle(beverage, styles)
-        : { name: "Unidentified", maker: "", sortBy: "Unidentified" }),
+      ...(catalogue.get(b.beverageId ?? "") ?? {
+        name: "Unidentified",
+        maker: "",
+        sortBy: "Unidentified",
+      }),
       places: new Map(),
       bottles: [],
       window: label,

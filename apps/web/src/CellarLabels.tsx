@@ -2,7 +2,7 @@ import { matchesTitle, offer } from "./cellar-match.ts";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { fresh, group, title, type Allocation, type Draft } from "./cellar-intake.ts";
+import { fresh, group, type Allocation, type Draft } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { MAX_CAPTURE_FILES } from "./capture-files.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
@@ -148,7 +148,7 @@ export function CellarLabels({
   findMatches,
 }: {
   cellar: Cellar;
-  findMatches: (text: string) => void;
+  findMatches: (text: string, beverageId?: string) => void;
 }): React.ReactElement {
   const {
     workspace: { data },
@@ -217,11 +217,13 @@ export function CellarLabels({
                     {s.uncertainties.length > 0 && (
                       <p>{s.uncertainties.join(" ")} Check another angle before choosing.</p>
                     )}
-                    {candidate && <p>In your catalogue · {title(candidate, cellar.makerStyles)}</p>}
+                    {candidate && (
+                      <p>In your catalogue · {cellar.catalogue.get(candidate.id)?.title}</p>
+                    )}
                     {draft.find ? (
                       <button
                         onClick={() => {
-                          findMatches(candidate ? title(candidate) : s.name);
+                          findMatches(candidate ? "" : s.name, candidate?.id);
                         }}
                       >
                         Search stock
