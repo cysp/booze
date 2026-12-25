@@ -395,7 +395,7 @@ function BottleSheet({
     <dialog
       ref={sheet}
       className="bottle-sheet"
-      aria-labelledby="bottle-name"
+      aria-labelledby="bottle-name bottle-release"
       aria-describedby="bottle-description"
       onCancel={close}
     >
@@ -404,7 +404,7 @@ function BottleSheet({
           Close
         </button>
         <h2 id="bottle-name">{release?.name ?? "Unidentified"}</h2>
-        <small>
+        <small id="bottle-release">
           {[release?.maker, b.volumeMl === null ? "Size unknown" : b.volumeMl + " mL"]
             .filter(Boolean)
             .join(" · ")}

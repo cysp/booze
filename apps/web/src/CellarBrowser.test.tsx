@@ -185,6 +185,54 @@ test("catalogue and stock distinguish releases by brand and producer, without tr
   expect(screen.getByText(/Grove Estate/u)).toBeDefined();
 });
 
+test("a literal separator cannot impersonate the maker and size in a stock button", async () => {
+  const beverages = [
+    { id: "brand", name: "Red", details: { brand: "Hill" }, bottleIds: ["bottle_401"] },
+    { id: "printed", name: "Red Hill ·", details: null, bottleIds: ["bottle_402"] },
+  ];
+  const bottles = workspace.data.bottles.slice(0, 2).map((b, i) => ({
+    ...b,
+    beverageId: i === 0 ? "brand" : "printed",
+  }));
+  const data = { ...workspace.data, beverages, bottles };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  await screen.findByLabelText("Search stock");
+  fireEvent.click(screen.getByRole("button", { name: /Hill · Catalogue brand · 750 mL/u }));
+  expect(screen.getByRole("dialog", { name: "Red Hill · Catalogue brand · 750 mL" })).toBeDefined();
+  expect(screen.getByRole("button", { name: /Catalogue printed · 750 mL/u })).toBeDefined();
+});
+
+test("stock and corrections distinguish a vintage printed in the name from a structured year", async () => {
+  const beverages = [
+    { id: "printed", name: "Red 2021", details: { origin: "Hill" }, bottleIds: ["bottle_401"] },
+    {
+      id: "dated",
+      name: "Red",
+      details: { vintage: 2021, origin: "Vale" },
+      bottleIds: ["bottle_402"],
+    },
+  ];
+  const bottles = workspace.data.bottles.slice(0, 2).map((b, i) => ({
+    ...b,
+    beverageId: i === 0 ? "printed" : "dated",
+  }));
+  const data = { ...workspace.data, beverages, bottles };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  const search = await screen.findByLabelText("Search stock");
+  expect(screen.getByRole("button", { name: /Red 2021.*Hill/u })).toBeDefined();
+  fireEvent.change(search, { target: { value: "bottle_402" } });
+  fireEvent.click(screen.getByRole("button", { name: /Red\s2021.*Vale/u }));
+  expect(screen.getByRole("dialog", { name: /Red\s2021.*Vale · 750 mL/u }).textContent).toContain(
+    "bottle_402",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+  expect(screen.getByLabelText("Correct identity")).toHaveProperty("value", "dated");
+  expect(screen.getByRole("option", { name: "Red 2021 · Hill" })).toHaveProperty(
+    "value",
+    "printed",
+  );
+});
+
 test("opening the same photo review resumes edits, and switching reviews cannot bypass upload recovery", async () => {
   const draft = {
     ...fresh(),
