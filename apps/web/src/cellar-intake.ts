@@ -358,9 +358,52 @@ function resolveBeverage(g: Allocation, names: Map<string, number>, actions: Cel
   }
   return beverageId;
 }
+function appendNotes(
+  actions: CellarAction[],
+  draft: Draft,
+  data: Workspace["data"],
+  identify: boolean,
+  later: boolean,
+) {
+  const { captureId, groups, location, note } = draft;
+  function addNote(text: string, source?: Allocation["source"]) {
+    actions.push({
+      kind: "create",
+      type: "note",
+      fields: { text, ...(captureId === undefined ? {} : { evidence: { captureId, ...source } }) },
+    });
+  }
+  const summary = [note.trim()];
+  if (later) {
+    const catalogue = catalogueDisplay(data.beverages);
+    const place = data.locations.find((l) => l.id === location)?.name;
+    for (const g of groups) {
+      const line = [
+        identify ? g.selected.join(", ") : g.quantity,
+        label(g, catalogue),
+        g.size === "" ? "" : g.size + " mL",
+        place,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      if (groups.length > 1 && g.source) addNote(line, g.source);
+      else summary.push(line);
+    }
+  }
+  const text = summary.filter(Boolean).join("\n");
+  if (text) addNote(text, groups.length === 1 ? groups[0]?.source : undefined);
+  const instruction = draft.instruction?.trim() ?? "";
+  if (instruction && captureId !== undefined) {
+    actions.push({
+      kind: "create",
+      type: "note",
+      fields: { text: instruction, instruction: true, evidence: { captureId } },
+    });
+  }
+}
 export function batch(draft: Draft, workspace: Workspace, later = false): Write {
   const { data, revision } = workspace;
-  const { captureId, groups, location, note } = draft;
+  const { captureId, groups, location } = draft;
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
   const linked = captureId === undefined ? undefined : recordedBottles(data).get(captureId);
   const identify = linked !== undefined;
@@ -368,47 +411,10 @@ export function batch(draft: Draft, workspace: Workspace, later = false): Write 
     throw new Error("A selected bottle is unavailable. Review your selection.");
   const actions: CellarAction[] = [];
   if (!later) appendStock(actions, groups, identify, location);
-  const catalogue = later ? catalogueDisplay(data.beverages) : undefined;
-  const summary = catalogue
-    ? groups
-        .map((g) =>
-          [
-            identify ? g.selected.join(", ") : g.quantity,
-            label(g, catalogue),
-            g.size === "" ? "" : g.size + " mL",
-            data.locations.find((l) => l.id === location)?.name,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        )
-        .join("\n")
-    : "";
-  const text = [note.trim(), summary].filter(Boolean).join("\n");
-  if (text !== "") {
-    const citation = groups.length === 1 ? groups[0]?.source : undefined;
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: {
-        text,
-        ...(captureId === undefined ? {} : { evidence: { captureId, ...citation } }),
-      },
-    });
-  }
-  if (
-    draft.instruction !== undefined &&
-    draft.instruction.trim() !== "" &&
-    captureId !== undefined
-  ) {
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: { text: draft.instruction.trim(), instruction: true, evidence: { captureId } },
-    });
-  }
+  appendNotes(actions, draft, data, identify, later);
   if (actions.length > 32)
     throw new Error(
-      "Use at most 32 changes in a single save, including new beverages and corrections.",
+      "Use at most 32 changes in a single save, including new beverages, notes and instructions.",
     );
   return browserWrite.parse({
     actions,
