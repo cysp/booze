@@ -13,7 +13,7 @@ import {
 } from "./cellar-reading.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { files, fixture, pngs } from "./cellar-media-support.ts";
+import { bottleClaim, files, fixture, pngs } from "./cellar-media-support.ts";
 import {
   decidePhoto,
   stagePhotos,
@@ -52,13 +52,6 @@ const extraction = () => ({
 });
 const recognise = (evidenceIds: string[]) =>
   readingRequest.parse({ evidenceIds, requestId: crypto.randomUUID(), recogniseLabels: true });
-const intake = (readingId: string, captureId?: string) =>
-  browserWrite.parse({
-    requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
-    captureId,
-    actions: [{ kind: "create", type: "bottle", fields: { beverageId: "wine", readingId } }],
-  });
 
 await test("explicit recognition resumes a lost launch and retains immutable ordered readings without stock", async (t) => {
   const { ctx, raw, read } = fixture(t);
@@ -166,8 +159,7 @@ await test("withdrawing one view makes a joint reading historical even without a
   await publishReading(ctx, earlier.readingId, async () => extraction());
   const { readingId } = await requestReading(ctx, launches().workflow, recognise(evidenceIds));
   await publishReading(ctx, readingId, async () => extraction());
-  const cite = async (id: string) =>
-    previewChange({ ...ctx, run: async () => [] }, intake(id, captureId));
+  const cite = async (id: string) => previewChange(ctx, bottleClaim(captureId, id));
   await cite(readingId);
   await decidePhoto(ctx, { photoId, action: "withdraw", readingIds: [readingId] });
   assert.partialDeepStrictEqual(await reviewReading(ctx, readingId), {
@@ -193,7 +185,7 @@ await test("a reading requires its own site's photos from the original capture",
   const check = async (current: boolean) => {
     assert.equal((await read(["readings"])).data.readings?.[0]?.current, current);
     assert.partialDeepStrictEqual(await reviewReading(ctx, readingId), { current });
-    const cite = previewChange({ ...ctx, run: async () => [] }, intake(readingId, captureId));
+    const cite = previewChange(ctx, bottleClaim(captureId, readingId));
     if (current) await cite;
     else await assert.rejects(cite, { message: "unavailable" });
   };
@@ -218,16 +210,7 @@ await test("a replacement reading races identification without invalidating an u
   const { ctx, raw, env, read } = fixture(t);
   const { workflow } = launches();
   const upload = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const writer = { ...ctx, run: async () => [] };
-  const addition = await writeChange(
-    writer,
-    browserWrite.parse({
-      captureId: upload.captureId,
-      expectedRevision: "r1",
-      requestId: crypto.randomUUID(),
-      actions: [{ kind: "create", type: "bottle", fields: {} }],
-    }),
-  );
+  const addition = await writeChange(ctx, bottleClaim(upload.captureId));
   const id = addition.created[0]?.id;
   assert.ok(id !== undefined);
   const begin = async () => {
@@ -249,17 +232,17 @@ await test("a replacement reading races identification without invalidating an u
         },
       ],
     });
-  await assert.rejects(previewChange(writer, identify("two")), {
+  await assert.rejects(previewChange(ctx, identify("two")), {
     message: "unavailable",
   });
   const request = identify(id);
-  const review = await previewChange(writer, request);
+  const review = await previewChange(ctx, request);
   const move = browserWrite.parse({
     expectedRevision: "r2",
     requestId: crypto.randomUUID(),
     actions: [{ kind: "update", type: "bottle", id: "two", fields: { locationId: "empty" } }],
   });
-  const prior = await previewChange(writer, move);
+  const prior = await previewChange(ctx, move);
   const batch = env.DB.batch.bind(env.DB);
   let next = "";
   let calls = 0;
@@ -270,7 +253,7 @@ await test("a replacement reading races identification without invalidating an u
     return batch(statements);
   });
   await assert.rejects(
-    writeChange(writer, { ...request, expectedEffects: review.result.effectsKey }),
+    writeChange(ctx, { ...request, expectedEffects: review.result.effectsKey }),
     { message: "stale" },
   );
   assert.notEqual(next, "");
@@ -278,9 +261,9 @@ await test("a replacement reading races identification without invalidating an u
     raw.prepare("SELECT beverage_id FROM cellar_bottles WHERE id=?").get(id)?.["beverage_id"],
     null,
   );
-  await assert.rejects(writeChange(writer, request), { message: "unavailable" });
-  await writeChange(writer, { ...move, expectedEffects: prior.result.effectsKey });
-  const result = await writeChange(writer, { ...identify(id, next), expectedRevision: "r3" });
+  await assert.rejects(writeChange(ctx, request), { message: "unavailable" });
+  await writeChange(ctx, { ...move, expectedEffects: prior.result.effectsKey });
+  const result = await writeChange(ctx, { ...identify(id, next), expectedRevision: "r3" });
   const snapshot = await read(["history", "readings"]);
   const change = snapshot.data.history?.find((h) => h.id === result.operationId)?.changes[0];
   assert.equal(change?.type === "bottle" && change.readingId, next);
@@ -299,8 +282,7 @@ await test("intake can cite only a ready reading of the same submission", async 
   const a = await stagePhotos(ctx, crypto.randomUUID(), files);
   const b = await stagePhotos(ctx, crypto.randomUUID(), files);
   const { readingId } = await requestReading(ctx, workflow, recognise(a.evidenceIds));
-  const add = async (captureId?: string) =>
-    writeChange({ ...ctx, run: async () => [] }, intake(readingId, captureId));
+  const add = async (captureId?: string) => writeChange(ctx, bottleClaim(captureId, readingId));
   await assert.rejects(add(a.captureId), { message: "unavailable" });
   await publishReading(ctx, readingId, async () => extraction());
   await assert.rejects(add(b.captureId), { message: "unavailable" });
@@ -324,14 +306,8 @@ await test("Find expires with no scan history, while deliberate retention preser
   const dismissed = await find();
   const keep = await find();
   assert.deepEqual((await read(["evidence", "readings"])).data, { evidence: [], readings: [] });
-  const writer = { ...ctx, run: async () => [] };
-  const claim = browserWrite.parse({
-    requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
-    captureId: keep.captureId,
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
-  });
-  await assert.rejects(writeChange(writer, claim), { message: "unavailable" });
+  const claim = bottleClaim(keep.captureId);
+  await assert.rejects(writeChange(ctx, claim), { message: "unavailable" });
   await retainLookup(ctx, keep.captureId);
   await retainLookup(ctx, keep.captureId);
   await expireUploads(ctx, "2099-01-01");
@@ -348,7 +324,7 @@ await test("Find expires with no scan history, while deliberate retention preser
   );
   await assert.rejects(reviewReading(ctx, dismissed.readingId), { message: "unavailable" });
   await assert.rejects(retainLookup(ctx, dismissed.captureId), { message: "unavailable" });
-  assert.equal((await writeChange(writer, claim)).changed, 1);
+  assert.equal((await writeChange(ctx, claim)).changed, 1);
   assert.equal(started.size, 2);
 });
 
@@ -499,7 +475,6 @@ await test("mixed subjects never count stock and a correction stays with its ori
     evidenceIds: upload.evidenceIds,
     result: answer,
   });
-  const writer = { ...ctx, run: async () => assert.fail("No program") };
   const review = (x: number) =>
     browserWrite.parse({
       expectedRevision: "r1",
@@ -515,8 +490,8 @@ await test("mixed subjects never count stock and a correction stays with its ori
         },
       ],
     });
-  await assert.rejects(writeChange(writer, review(21)), { message: "unavailable" });
-  const creation = await writeChange(writer, review(20));
+  await assert.rejects(writeChange(ctx, review(21)), { message: "unavailable" });
+  const creation = await writeChange(ctx, review(20));
   const stock = (x: number) =>
     browserWrite.parse({
       expectedRevision: "r2",
@@ -531,10 +506,10 @@ await test("mixed subjects never count stock and a correction stays with its ori
         },
       ],
     });
-  await assert.rejects(writeChange(writer, stock(21)), { message: "unavailable" });
+  await assert.rejects(writeChange(ctx, stock(21)), { message: "unavailable" });
   const n = () => raw.prepare("select count(*) n from cellar_bottles").get()?.["n"];
   const initial = n();
-  await writeChange(writer, stock(20));
+  await writeChange(ctx, stock(20));
   const replacement = await start(upload.evidenceIds.toReversed());
   await publish(
     replacement,
@@ -551,7 +526,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
 
   const revise = async (expectedRevision: string, fields: object) =>
     writeChange(
-      writer,
+      ctx,
       browserWrite.parse({
         expectedRevision,
         requestId: crypto.randomUUID(),
@@ -589,14 +564,8 @@ await test("withdrawal preserves joint readings, deliberate erasure checks the r
   const { readingId } = await requestReading(ctx, workflow, recognise(evidenceIds));
   await publishReading(ctx, readingId, async () => extraction());
   const pending = await requestReading(ctx, workflow, recognise(evidenceIds));
-  const writer = { ...ctx, run: async () => [] };
-  const input = browserWrite.parse({
-    captureId,
-    expectedRevision: "r1",
-    requestId: crypto.randomUUID(),
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
-  });
-  const receipt = await writeChange(writer, input);
+  const input = bottleClaim(captureId);
+  const receipt = await writeChange(ctx, input);
   await assert.rejects(
     decidePhoto(ctx, { photoId, action: "removeWithReadings", readingIds: [readingId] }),
     { message: "reviewChanged" },
@@ -627,8 +596,8 @@ await test("withdrawal preserves joint readings, deliberate erasure checks the r
   assert.equal((await read(["evidence"])).data.evidence?.[0]?.removal, "removed");
   await decidePhoto(ctx, { ...reviewed, photoId: second, action: "remove" });
   assert.equal(storage.objects.size, 0);
-  assert.deepEqual(await writeChange(writer, input), receipt);
-  await assert.rejects(writeChange(writer, { ...input, requestId: crypto.randomUUID() }), {
+  assert.deepEqual(await writeChange(ctx, input), receipt);
+  await assert.rejects(writeChange(ctx, { ...input, requestId: crypto.randomUUID() }), {
     message: "captureClaimed",
   });
 });

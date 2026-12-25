@@ -318,11 +318,8 @@ await test("a program cannot replace host metadata or read unselected datasets",
   assert.deepEqual(result, reply({}, forged));
 });
 
-await test("the guest suppresses console output before loading the query", async (t) => {
-  const log = t.mock.fn();
-  const probe = "console.log('marker')";
-  runInNewContext(probe, { console: { log } });
-  assert.equal(log.mock.callCount(), 1);
+await test("the guest suppresses console output before loading the query", async () => {
+  const messages: string[] = [];
   const env: ProgramBindings = {
     PROGRAMS: { limit: async () => ({ success: true }) },
     CELLAR_LOADER: {
@@ -332,13 +329,15 @@ await test("the guest suppresses console output before loading the query", async
         const quiet = modules["quiet.js"];
         assert.ok(typeof main === "string" && typeof quiet === "string");
         assert.match(main, /^\s*import "\.\/quiet\.js";/u);
-        runInNewContext(quiet + "\n" + probe, { console: { log } });
-        assert.equal(log.mock.callCount(), 1);
+        runInNewContext(`console.log("control");\n${quiet}\nconsole.log("guest");`, {
+          console: { log: (message: string) => messages.push(message) },
+        });
         throw new Error("checked guest setup");
       },
     },
   };
   await assert.rejects(runProgram(env, "() => null", {}), /checked guest setup/u);
+  assert.deepEqual(messages, ["control"]);
 });
 
 await test("source size and rate denial prevent loading even a fresh program", async (t) => {
