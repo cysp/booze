@@ -256,7 +256,12 @@ function IntakeSummary({
   function count(g: Allocation) {
     return identify ? g.selected.length : Number(g.quantity);
   }
-  const blocked = needsReview || unavailable || cellar.stale || draft.upload !== undefined;
+  const blocked =
+    needsReview ||
+    unavailable ||
+    cellar.stale ||
+    cellar.refreshRequired ||
+    draft.upload !== undefined;
   const total = draft.groups.reduce((sum, g) => sum + count(g), 0);
   function save(later: boolean) {
     try {

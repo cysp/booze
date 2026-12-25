@@ -30,12 +30,19 @@ export type ReadingReview = {
   reading: Review | undefined;
   needsCitationReview: (group: Allocation) => boolean;
   disconnected: boolean;
+  loading: boolean;
   reconnect: () => void;
 };
-export function useReading({ draft, request, workspace }: Cellar): ReadingReview {
-  const { readingId } = draft;
-  const [detail, setDetail] = useState<{ workspace: Cellar["workspace"]; reading: Review }>();
-  const [problem, setProblem] = useState<string>();
+function pending(reading?: Review) {
+  return reading?.current === true && !reading.result && !reading.failed;
+}
+export function useReading({ draft, request, workspace, refreshRequired }: Cellar): ReadingReview {
+  const readingId = refreshRequired ? undefined : draft.readingId;
+  const [detail, setDetail] = useState<{
+    workspace: Cellar["workspace"];
+    id: string;
+    reading?: Review;
+  }>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -49,14 +56,13 @@ export function useReading({ draft, request, workspace }: Cellar): ReadingReview
         if (!response.ok) throw new Error("Reading unavailable");
         const data = review.parse(await response.json());
         if (controller.signal.aborted || data.readingId !== id) return;
-        setProblem(undefined);
-        setDetail({ workspace, reading: data });
-        if (data.current && !data.result && !data.failed)
+        setDetail({ workspace, id, reading: data });
+        if (pending(data))
           timer = window.setTimeout(() => {
             void poll(id);
           }, 1200);
       } catch {
-        if (!controller.signal.aborted) setProblem(id);
+        if (!controller.signal.aborted) setDetail({ workspace, id });
       }
     }
     if (readingId !== undefined) void poll(readingId);
@@ -65,18 +71,17 @@ export function useReading({ draft, request, workspace }: Cellar): ReadingReview
       window.clearTimeout(timer);
     };
   }, [readingId, request, attempt, workspace]);
-  const reading =
-    detail?.workspace === workspace && detail.reading.readingId === readingId
-      ? detail.reading
-      : undefined;
+  const current = detail?.workspace === workspace && detail.id === readingId ? detail : undefined;
+  const reading = current?.reading;
   return {
     reading,
     needsCitationReview: (g: Allocation) =>
       !!g.source &&
       (g.source.readingId !== reading?.readingId || !reading.current || !reading.result),
-    disconnected: problem !== undefined && problem === readingId,
+    disconnected: !!current && !reading,
+    loading: readingId !== undefined && (!current || pending(reading)),
     reconnect: () => {
-      setProblem(undefined);
+      setDetail(undefined);
       setAttempt((n) => n + 1);
     },
   };
@@ -155,7 +160,7 @@ function Capture({ cellar }: { cellar: Cellar }) {
 
 export function CellarLabels({
   cellar,
-  review: { reading, disconnected, reconnect },
+  review: status,
   findMatches,
 }: {
   cellar: Cellar;
@@ -166,7 +171,9 @@ export function CellarLabels({
     workspace: { data },
     draft,
     edit,
+    refreshRequired,
   } = cellar;
+  const { reading, disconnected, loading, reconnect } = status;
   const result = reading?.current === true ? reading.result : undefined;
   const notes = data.annotations.filter(
     (a) => a.current && a.kind === "note" && a.body.evidence?.captureId === draft.captureId,
@@ -180,7 +187,7 @@ export function CellarLabels({
   }
   return (
     <section className="labels" aria-label="Label photos">
-      <Capture cellar={cellar} />
+      {!refreshRequired && <Capture cellar={cellar} />}
       {draft.evidenceIds.length > 0 && (
         <>
           <div className="images">
@@ -197,11 +204,7 @@ export function CellarLabels({
           {reading?.failed === true && (
             <p role="alert">Reading failed. The photos are still available.</p>
           )}
-          {!disconnected &&
-            draft.readingId !== undefined &&
-            reading?.current !== false &&
-            !result &&
-            reading?.failed !== true && <p role="status">Reading label… You can keep working.</p>}
+          {loading && <p role="status">Reading label… You can keep working.</p>}
           {result && (
             <div className="reading">
               <h2>On the label</h2>
@@ -282,9 +285,7 @@ export function CellarLabels({
                 </p>
               ),
           )}
-          {!draft.upload && (
-            <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
-          )}
+          {!refreshRequired && !draft.upload && <ReviewActions cellar={cellar} review={status} />}
         </>
       )}
     </section>
@@ -293,15 +294,12 @@ export function CellarLabels({
 
 function ReviewActions({
   cellar,
-  reading,
-  disconnected,
+  review: { reading, disconnected, loading },
 }: {
   cellar: Cellar;
-  reading: Review | undefined;
-  disconnected: boolean;
+  review: ReadingReview;
 }) {
   const { draft, decide, edit, photos } = cellar;
-  const result = reading?.result;
   return (
     <div className="actions">
       {draft.find && (
@@ -313,21 +311,19 @@ function ReviewActions({
           Keep these photos
         </button>
       )}
-      {!disconnected &&
-        reading?.current !== false &&
-        (draft.readingId === undefined || reading?.failed === true || result !== undefined) && (
-          <button
-            onClick={() => {
-              void photos({
-                ...draft,
-                readingId: undefined,
-                launch: draft.launch ?? crypto.randomUUID(),
-              });
-            }}
-          >
-            {reading?.failed === true || !result ? "Retry recognition" : "Read again"}
-          </button>
-        )}
+      {!loading && !disconnected && reading?.current !== false && (
+        <button
+          onClick={() => {
+            void photos({
+              ...draft,
+              readingId: undefined,
+              launch: draft.launch ?? crypto.randomUUID(),
+            });
+          }}
+        >
+          {reading?.result ? "Read again" : "Retry recognition"}
+        </button>
+      )}
       <button
         onClick={() => {
           edit(

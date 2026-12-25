@@ -577,7 +577,8 @@ async function conflictingEdit(page: Page, rows: Rows, label: Photo) {
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
   await button(page, "Choose existing").click();
   await page.getByLabel("Quantity").fill("3");
-  await page.getByLabel("Correction or review note").fill("My local correction");
+  const correction = page.getByLabel("Correction or review note");
+  await correction.fill("My local correction");
   const other = await page.context().newPage();
   await other.goto("/");
   await button(other, "Photos").click();
@@ -605,10 +606,14 @@ async function conflictingEdit(page: Page, rows: Rows, label: Photo) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await expect(page.locator(".status")).toContainText("cellar changed");
     await expect(button(page, "Add 3 bottles")).toBeDisabled();
+    await expect(button(page, "Save for later")).toBeDisabled();
+    await expect(button(page, "Choose existing")).toHaveCount(0);
+    await expect(correction).toBeEditable();
+    if (attempt === 0) await correction.fill("Updated local correction");
     await button(page, "Refresh cellar").click();
   }
   await expect(page.getByText(/Correction from another client/u)).toBeVisible();
-  await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
+  await expect(correction).toHaveValue("Updated local correction");
   await expect(button(page, "Add 3 bottles")).toBeDisabled();
   assert.deepEqual(rows("select id from cellar_bottles order by id"), before);
   await button(page, "I reviewed the latest cellar").click();
@@ -622,7 +627,7 @@ async function conflictingEdit(page: Page, rows: Rows, label: Photo) {
   await expect(page.locator(".status")).toHaveText("Added 3 bottles.");
   assert.deepEqual(
     rows(`select count(*) n from cellar_annotations a, cellar_operations o, json_each(o.effects_json) e
-      where a.body_json->>'text'='My local correction' and e.value->>'type'='bottle'
+      where a.body_json->>'text'='Updated local correction' and e.value->>'type'='bottle'
       and o.capture_id=a.body_json->>'$.evidence.captureId'
       and e.value->>'readingId'=a.body_json->>'$.evidence.readingId'
       and e.value->'region'=a.body_json->'$.evidence.region'`),

@@ -58,7 +58,6 @@ type Screen = (typeof screens)[number];
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit, ids, message } = cellar;
-  const blocked = busy || cellar.refreshRequired;
   const [screen, setScreen] = useState<Screen>(() =>
     pending || hasDraft(draft) ? "Add bottles" : "Stock",
   );
@@ -172,7 +171,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             key={s}
             className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={blocked || !!pending}
+            disabled={busy || !!pending || cellar.refreshRequired}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
@@ -225,7 +224,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           </button>
         </section>
       ) : (
-        <fieldset className="body" disabled={blocked}>
+        <fieldset className="body" disabled={busy}>
           {cellar.stale && (
             <p role="alert">
               The cellar changed. Review the latest details before saving this addition.
