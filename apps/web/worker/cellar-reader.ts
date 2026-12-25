@@ -210,6 +210,8 @@ function projection(
             sql`(select json_group_array(json_remove(case when json_extract(value,'$.type')='bottle'
          then json_set(value,'$.after.reserved',json(case when json_type(value,'$.after.reservedFor')='text' then 'true' else 'false' end),
           '$.before.reserved',json(case when json_type(value,'$.before.reservedFor')='text' then 'true' else 'false' end))
+         when json_extract(value,'$.after.kind')='note' and json_type(value,'$.after.body.evidence')='object'
+         then json_insert(value,'$.evidence',json_extract(value,'$.after.body.evidence'))
          else value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
          '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason')) from json_each(effects_json))`
               .mapWith(parseJson)

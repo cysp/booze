@@ -516,7 +516,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
       ],
     });
   await assert.rejects(writeChange(writer, review(21)), { message: "unavailable" });
-  await writeChange(writer, review(20));
+  const creation = await writeChange(writer, review(20));
   const stock = (x: number) =>
     browserWrite.parse({
       expectedRevision: "r2",
@@ -548,6 +548,27 @@ await test("mixed subjects never count stock and a correction stays with its ori
   const note = data.annotations?.find((r) => r.kind === "note" && r.body.text === "North is 2019");
   assert.ok(note?.kind === "note");
   assert.deepEqual(note.body.evidence, { captureId: upload.captureId, readingId, region });
+
+  const revise = async (expectedRevision: string, fields: object) =>
+    writeChange(
+      writer,
+      browserWrite.parse({
+        expectedRevision,
+        requestId: crypto.randomUUID(),
+        actions: [{ kind: "update", type: "note", id: note.id, fields }],
+      }),
+    );
+  const edit = await revise("r3", { text: "PRIVATE edit", corrects: creation.operationId });
+  await revise("r4", { withdraw: { reason: "PRIVATE reason", corrects: edit.operationId } });
+  const {
+    data: { history },
+  } = await read(["history"]);
+  const events = history?.flatMap((op) => op.changes.filter((c) => c.id === note.id));
+  assert.deepEqual(
+    events?.map((c) => c.type === "annotation" && c.evidence),
+    [note.body.evidence, note.body.evidence, note.body.evidence],
+  );
+  assert.doesNotMatch(JSON.stringify(history), /North is 2019|PRIVATE/u);
   const addition = data.history?.at(-1)?.changes.at(-1);
   assert.ok(addition?.type === "bottle");
   assert.deepEqual(addition.region, region);
