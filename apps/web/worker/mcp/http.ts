@@ -32,7 +32,7 @@ function mcpConfig(url: URL, env: ClerkConfig) {
 }
 
 export function createMcpRoutes<Env extends ClerkConfig>(
-  open: (env: Env, subject: string, url: URL) => Promise<McpServer>,
+  open: (env: Env, subject: string) => Promise<McpServer>,
 ): Hono<{ Bindings: Env }> {
   const routes = new Hono<{ Bindings: Env }>();
   routes
@@ -55,7 +55,7 @@ export function createMcpRoutes<Env extends ClerkConfig>(
       const subject = await authenticateMcpUser(context.req.raw, context.env, requestUrl);
       if (subject === null) return unauthorizedMcpResponse(requestUrl);
 
-      const server = await open(context.env, subject, requestUrl);
+      const server = await open(context.env, subject);
       const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
       });

@@ -44,11 +44,8 @@ const textEvidenceFieldSchema = z.object({
   evidence: z.array(z.string()).max(32),
   notes: z.array(z.string()),
 });
-const textArrayEvidenceFieldSchema = z.object({
+const textArrayEvidenceFieldSchema = textEvidenceFieldSchema.extend({
   value: z.array(z.string()).max(32),
-  confidence: z.number().min(0).max(1),
-  evidence: z.array(z.string()).max(32),
-  notes: z.array(z.string()),
 });
 export const extractorResultSchema = z.object({
   model_role: z.enum(["extractor"]),
@@ -220,9 +217,6 @@ function parseAiCompletionContent(response: unknown): unknown {
 }
 
 function textFromAiContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return content;
-  }
   if (!Array.isArray(content)) {
     return content;
   }
