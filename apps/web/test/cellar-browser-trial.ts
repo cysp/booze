@@ -14,6 +14,7 @@ async function accessible(page: Page) {
   assert.deepEqual(issues, []);
   assert.equal(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
 }
+type Photo = { name: string; mimeType: string; buffer: Buffer };
 type Rows = (query: string) => unknown[];
 export async function exerciseBrowser(
   port: number,
@@ -122,7 +123,7 @@ export async function exerciseBrowser(
       buffer: await page.locator("h1").screenshot(),
     };
     await field("Quantity").fill("6");
-    const initialId = await dropUploadReply(page, label);
+    const initialId = await dropUploadReply(page, [label]);
     const originals = () =>
       rows(
         "select id from cellar_evidence where source='photo' and ready_at is not null order by id",
@@ -177,7 +178,7 @@ export async function exerciseBrowser(
     const recovery = await context.newPage();
     await recovery.goto("/");
     await button(recovery, "Add bottles").click();
-    const recoveredId = await dropUploadReply(recovery, label);
+    const recoveredId = await dropUploadReply(recovery, [label]);
     const published = originals();
     await recovery.clock.setFixedTime(Date.now() + 25 * 60 * 60 * 1000);
     await recovery.reload();
@@ -222,10 +223,7 @@ async function clickFind(page: Page) {
   await expect(page.getByLabel("Read label")).toHaveAttribute("capture", "environment");
   await button(page, "Back to adding").click();
 }
-async function dropUploadReply(
-  page: Page,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+async function dropUploadReply(page: Page, photos: Photo[], picker = "Choose photos") {
   let id: string | undefined;
   await page.route(
     "**/api/cellar/media",
@@ -233,22 +231,19 @@ async function dropUploadReply(
       assert.match(route.request().headers()["content-type"] ?? "", /^multipart\/form-data/u);
       const response = await route.fetch();
       assert.equal(response.status(), 200, await response.text());
-      id = z.object({ evidenceIds: z.tuple([z.uuid()]) }).parse(await response.json())
-        .evidenceIds[0];
+      id = z
+        .object({ evidenceIds: z.array(z.uuid()).length(photos.length) })
+        .parse(await response.json()).evidenceIds[0];
       await route.abort();
     },
     { times: 1 },
   );
-  await page.getByLabel("Choose photos").setInputFiles(label);
+  await page.getByLabel(picker).setInputFiles(photos);
   await expect(button(page, "Retry upload")).toBeEnabled();
   assert.ok(id !== undefined);
   return id;
 }
-async function reviewStock(
-  page: Page,
-  rows: Rows,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+async function reviewStock(page: Page, rows: Rows, label: Photo) {
   await button(page, "Photos").click();
   await button(page, "Identify 6 recorded").click();
   await button(page, "Choose existing").click();
@@ -287,6 +282,19 @@ async function mixed(page: Page, rows: Rows) {
   await button(page, "Review as new").click();
   await quantities.nth(1).fill("3");
   await page.getByLabel("Description").fill("Estate Red 2019");
+  await retryReading(page, rows);
+  const add = button(page, "Add 7 bottles");
+  await expect(add).toBeDisabled();
+  await expect(button(page, "Save for later")).toBeDisabled();
+  const identity = page.getByRole("combobox", { name: "Identity" }).first();
+  await identity.selectOption("");
+  await expect(page.getByText(/Choose an identity to cite/u)).toBeVisible();
+  await expect(add).toBeDisabled();
+  await identity.selectOption({ label: "Producer Reserve 2020" });
+  await button(page, "Continue without citation").first().click();
+  await expect(add).toBeDisabled();
+  await page.getByRole("button", { name: /Cite Estate Red.*47%.*94%/u }).click();
+  await expect(add).toBeEnabled();
   await button(page, "Add another group").click();
   await page.getByRole("combobox", { name: "Identity" }).nth(2).selectOption("new");
   await page.getByLabel("Description").nth(1).fill("Tea");
@@ -296,6 +304,16 @@ async function mixed(page: Page, rows: Rows) {
   await page.getByLabel("Correction or review note").fill("Back label confirms 2019");
   await button(page, "Add 12 bottles").click();
   await expect(page.locator(".status")).toHaveText("Added 12 bottles.");
+  assert.deepEqual(
+    rows(`select e.value->>'$.region.width' width, count(*) n, count(e.value->>'readingId') cited
+      from cellar_operations o, json_each(o.effects_json) e
+      where o.revision=(select max(revision) from cellar_operations)
+        and e.value->>'type'='bottle' group by width order by width`),
+    [
+      { width: null, n: 9, cited: 0 },
+      { width: 47, n: 3, cited: 3 },
+    ],
+  );
   assert.deepEqual(
     rows(
       "select v.name,count(*) n from cellar_bottles b left join cellar_beverages v on b.beverage_id=v.id group by v.name order by v.name",
@@ -392,11 +410,7 @@ async function maintain(page: Page, rows: Rows) {
   await expect(review.getByText(/File removed/u)).toBeVisible();
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 }]);
 }
-async function interrupted(
-  page: Page,
-  rows: Rows,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+async function interrupted(page: Page, rows: Rows, label: Photo) {
   await button(page, "Add bottles").click();
   await page.context().setOffline(true);
   await page.getByLabel("Choose photos").setInputFiles(label);
@@ -404,7 +418,14 @@ async function interrupted(
   await page.context().setOffline(false);
   await page.reload();
   await button(page, "Retry upload").click();
-  await expect(button(page, "Choose existing")).toBeVisible();
+  await button(page, "Choose existing").click();
+  const four = [label, label, label, label];
+  await page.getByLabel("Retake").setInputFiles([...four, label]);
+  await expect(page.locator(".status")).toContainText("Use up to four views");
+  await dropUploadReply(page, four, "Retake");
+  await button(page, "Cancel upload").click();
+  await page.reload();
+  await expect(page.getByText(/From view 1/u)).toBeVisible();
   await page.getByLabel("Correction or review note").fill("Check vintage again");
   await page.getByText("Investigate later").click();
   await page.getByLabel("Standing instruction for Codex").fill("Check just the edition");
@@ -451,11 +472,7 @@ async function interrupted(
     { n: 1 },
   ]);
 }
-async function delayed(
-  page: Page,
-  rows: Rows,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+async function delayed(page: Page, rows: Rows, label: Photo) {
   await page.goto("/");
   await button(page, "Add bottles").click();
   const hold = Promise.withResolvers<boolean>();
@@ -495,6 +512,24 @@ async function delayed(
     [{ n: 3 }],
   );
   await accessible(page);
+  await retryReading(page, rows, label);
+  await button(page, "Next bottle").click();
+  await expect(search).toHaveValue("");
+  await conflictingEdit(page, rows, label);
+  await page.setExtraHTTPHeaders({ "x-dev-user": "stranger" });
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("Cellar unavailable");
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+}
+const openMixedReview = async (tab: Page) =>
+  tab
+    .locator(".review")
+    .filter({ hasText: "View 2" })
+    .filter({ hasText: "No stock recorded" })
+    .getByRole("button", { name: "Review addition" })
+    .click();
+
+async function retryReading(page: Page, rows: Rows, label?: Photo) {
   const recorded = () => rows("select id from cellar_evidence where source='reading' order by id");
   const before = recorded().length;
   await page.route(
@@ -506,13 +541,18 @@ async function delayed(
         await route.abort();
       } else await route.continue();
     },
-    { times: 2 },
+    { times: label ? 2 : 1 },
   );
-  await page.getByLabel("Choose photos").setInputFiles(label);
+  if (label) await page.getByLabel("Choose photos").setInputFiles(label);
+  else await button(page, "Read again").click();
   await expect(page.locator(".status")).toContainText("Could not confirm");
   const saved = recorded();
   assert.equal(saved.length, before + 1);
   await page.reload();
+  if (!label) {
+    await button(page, "Photos").click();
+    await openMixedReview(page);
+  }
   await page.route(
     "**/media?readingId=*",
     async (route) => {
@@ -524,19 +564,9 @@ async function delayed(
   await button(page, "Reconnect to reading").click();
   await expect(button(page, "Choose existing")).toBeVisible();
   assert.deepEqual(recorded(), saved);
-  await button(page, "Next bottle").click();
-  await expect(search).toHaveValue("");
-  await conflictingEdit(page, rows, label);
-  await page.setExtraHTTPHeaders({ "x-dev-user": "stranger" });
-  await page.reload();
-  await expect(page.getByRole("status")).toContainText("Cellar unavailable");
-  await expect(page.getByRole("textbox")).toHaveCount(0);
 }
-async function conflictingEdit(
-  page: Page,
-  rows: Rows,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+
+async function conflictingEdit(page: Page, rows: Rows, label: Photo) {
   const before = rows("select id from cellar_bottles order by id");
   const second = {
     name: "other.png",
@@ -545,27 +575,59 @@ async function conflictingEdit(
   };
   await page.getByLabel("Choose photos").setInputFiles([second, label]);
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
+  await button(page, "Choose existing").click();
   await page.getByLabel("Quantity").fill("3");
   await page.getByLabel("Correction or review note").fill("My local correction");
   const other = await page.context().newPage();
   await other.goto("/");
   await button(other, "Photos").click();
+  await openMixedReview(other);
+  await button(other, "Read again").click();
+  await button(other, "Choose existing").click();
+  await button(other, "Compare catalogue").click();
   await other
-    .locator(".review")
-    .filter({ hasText: "View 2" })
-    .filter({ hasText: "No stock recorded" })
-    .getByRole("button", { name: "Review addition" })
-    .click();
+    .getByRole("combobox", { name: "Identity" })
+    .nth(1)
+    .selectOption({ label: "Estate Red 2019" });
   await other.getByLabel("Correction or review note").fill("Correction from another client");
   await button(other, "Save for later").click();
   await expect(other.locator(".status")).toHaveText("Saved.");
   await other.close();
+  assert.deepEqual(
+    rows(`select body_json->>'$.evidence.region.image_index' view from cellar_annotations
+      where body_json->>'$.evidence.captureId'=(select body_json->>'$.evidence.captureId'
+        from cellar_annotations where body_json->>'text'='Correction from another client')
+      order by view`),
+    [{ view: null }, { view: 1 }, { view: 2 }],
+  );
+  await page.route("**/api/cellar?workspace=1", async (route) => route.abort(), { times: 2 });
   await button(page, "Add 3 bottles").click();
-  await expect(page.locator(".status")).toContainText("cellar changed");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await expect(page.locator(".status")).toContainText("cellar changed");
+    await expect(button(page, "Add 3 bottles")).toBeDisabled();
+    await button(page, "Refresh cellar").click();
+  }
   await expect(page.getByText(/Correction from another client/u)).toBeVisible();
   await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
   await expect(button(page, "Add 3 bottles")).toBeDisabled();
   assert.deepEqual(rows("select id from cellar_bottles order by id"), before);
+  await button(page, "I reviewed the latest cellar").click();
+  await expect(page.getByText(/no longer current/u)).toBeVisible();
+  await expect(button(page, "Add 3 bottles")).toBeDisabled();
+  await button(page, "Photos").click();
+  await openMixedReview(page);
+  await expect(button(page, "Add 3 bottles")).toBeDisabled();
+  await page.getByRole("button", { name: /Cite Producer Reserve/u }).click();
+  await button(page, "Add 3 bottles").click();
+  await expect(page.locator(".status")).toHaveText("Added 3 bottles.");
+  assert.deepEqual(
+    rows(`select count(*) n from cellar_annotations a, cellar_operations o, json_each(o.effects_json) e
+      where a.body_json->>'text'='My local correction' and e.value->>'type'='bottle'
+      and o.capture_id=a.body_json->>'$.evidence.captureId'
+      and e.value->>'readingId'=a.body_json->>'$.evidence.readingId'
+      and e.value->'region'=a.body_json->'$.evidence.region'`),
+    [{ n: 3 }],
+  );
 }
 
 // Measure the local interaction path only. The fixture always says Producer

@@ -53,6 +53,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const [session, setSession] = useState(() => restore(initial, key));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
   const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
+  const [refreshError, setRefreshError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   // An earlier request can finish after sign-in recovery remounts this workspace.
@@ -72,13 +73,6 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     const next = { ...value, outcome };
     sessionStorage.setItem(key, JSON.stringify(next));
     setSession(next);
-  }
-  function recordOutcome(next: Session, summary: string, bottleIds: string[]) {
-    // Sign-in can fail on the refresh after a definitive reply. Keep the
-    // result with the owner-scoped draft until the next interaction.
-    persist(next, { message: summary, ids: bottleIds });
-    setMessage(summary);
-    setIds(bottleIds);
   }
   function edit(next: Draft) {
     if (!lock.current && !pending) persist({ ...session, draft: next });
@@ -102,6 +96,25 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     const next = await inventory(request);
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     setWorkspace(next);
+    setRefreshError(undefined);
+  }
+  async function recordOutcome(
+    next: Session,
+    summary: string,
+    bottleIds: string[],
+    rejectedDraft = false,
+  ) {
+    // Sign-in can fail on the refresh after a definitive reply. Keep the
+    // result with the owner-scoped draft until the next interaction.
+    persist(next, { message: summary, ids: bottleIds });
+    setMessage(summary);
+    setIds(bottleIds);
+    try {
+      await reload();
+    } catch {
+      if (rejectedDraft) setRefreshError(summary + " Refresh failed.");
+      else setMessage(summary + " Reload to refresh the cellar.");
+    }
   }
   async function submit(write: Write, reset: boolean) {
     if (pending && pending.write !== write) return;
@@ -112,7 +125,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         const result = rejection.safeParse(await response.json());
         if (!result.success || response.status >= 500) throw new Error("Unknown result");
         const { error, winner } = result.data;
-        recordOutcome(
+        await recordOutcome(
           { ...session, pending: undefined },
           winner
             ? "Already added elsewhere. Recorded " +
@@ -124,8 +137,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
               ? "The cellar changed. Review your selection again."
               : "Nothing saved. Check your selection and evidence.",
           winner?.bottleIds ?? [],
+          reset,
         );
-        await reload();
         return;
       }
       const ack = receipt.parse(await response.json());
@@ -136,7 +149,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           : ack.changed === 0
             ? "No changes."
             : "Saved.";
-      recordOutcome(
+      await recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
           draft: reset ? fresh(draft.location) : draft,
@@ -144,12 +157,6 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         result,
         bottles,
       );
-
-      try {
-        await reload();
-      } catch {
-        setMessage(result + " Reload to refresh the cellar.");
-      }
     });
   }
   async function photos(next: Draft, files?: File[]) {
@@ -238,8 +245,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     draft,
     pending,
     busy,
+    refreshRequired: refreshError !== undefined,
     ids,
-    message,
+    message: refreshError ?? message,
     edit,
     review,
     photos,
@@ -257,6 +265,7 @@ export type Cellar = {
   draft: Draft;
   pending: Session["pending"];
   busy: boolean;
+  refreshRequired: boolean;
   ids: string[];
   message: string;
   stale: boolean;

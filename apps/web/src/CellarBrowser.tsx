@@ -58,6 +58,7 @@ type Screen = (typeof screens)[number];
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit, ids, message } = cellar;
+  const blocked = busy || cellar.refreshRequired;
   const [screen, setScreen] = useState<Screen>(() =>
     pending || hasDraft(draft) ? "Add bottles" : "Stock",
   );
@@ -114,7 +115,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     else start({ ...fresh(draft.location), find: true });
   }
   function headingAction() {
-    if (pending) return null;
+    if (pending || cellar.refreshRequired) return null;
     if (screen === "Stock")
       return (
         <button className="find-stock" disabled={busy} onClick={find}>
@@ -171,7 +172,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             key={s}
             className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={busy || !!pending}
+            disabled={blocked || !!pending}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
@@ -200,6 +201,16 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           ))}
         </details>
       )}
+      {cellar.refreshRequired && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            void cellar.refresh();
+          }}
+        >
+          Refresh cellar
+        </button>
+      )}
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -214,7 +225,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           </button>
         </section>
       ) : (
-        <fieldset className="body" disabled={busy}>
+        <fieldset className="body" disabled={blocked}>
           {cellar.stale && (
             <p role="alert">
               The cellar changed. Review the latest details before saving this addition.

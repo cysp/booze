@@ -29,7 +29,10 @@ export class TrialReading extends CellarReadingWorkflow {
                 {
                   name: "Estate Red",
                   uncertainties: ["Year obscured"],
-                  regions: [{ image_index: 2, x: 51, y: 2, width: 47, height: 94 }],
+                  regions: [
+                    { image_index: 2, x: 51, y: 2, width: 30, height: 40 },
+                    { image_index: 2, x: 51, y: 2, width: 47, height: 94 },
+                  ],
                 },
               ]
             : []),
