@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
+import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
 import { batch, distinguish, fresh, group, type Workspace } from "./cellar-intake.ts";
 
@@ -85,6 +86,41 @@ test("stock shows distinct title fields and actual numbers, with full IDs still 
   expect(screen.getByText("3 bottles")).toBeDefined();
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "bottle_402" } });
   expect(screen.getByText("1 bottle")).toBeDefined();
+});
+
+test("bottle history resolves destinations at the move and retains unknown location IDs", async () => {
+  const id = "bottle_401";
+  const operations = history.parse(
+    [
+      [{ type: "bottle", id, before: null, after: { locationId: "lost" } }],
+      [
+        { type: "bottle", id, before: { locationId: "lost" }, after: { locationId: "bar" } },
+        { type: "location", id: "bar", before: null, after: { name: "Rack" } },
+      ],
+      [{ type: "location", id: "bar", before: { name: "Rack" }, after: { name: "Bar" } }],
+    ].map((changes, i) => ({
+      id: String(i),
+      revision: "r" + i,
+      recordedAt: "2026-01-0" + (i + 1) + "T00:00:00Z",
+      changes,
+    })),
+  );
+  render(
+    <CellarBrowser
+      request={async (url) =>
+        Response.json(
+          typeof url === "string" && url.endsWith("?bottleId=" + id)
+            ? { entries: bottleHistory(operations, id) }
+            : workspace,
+        )
+      }
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show history" }));
+  expect(await screen.findByText(/Moved to Rack/u)).toBeDefined();
+  expect(screen.getByText(/Added to stock · Unknown location \(lost\)/u)).toBeDefined();
 });
 
 test("intake distinguishes otherwise identical choices without truncating their saved IDs", async () => {

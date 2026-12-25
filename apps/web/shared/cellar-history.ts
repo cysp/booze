@@ -68,25 +68,32 @@ export const history = z.array(
   }),
 );
 
+function nameAt(names: Map<string, string>, key: string | null | undefined) {
+  return typeof key === "string" ? (names.get(key) ?? null) : null;
+}
+
 // Resolve the old and new assignments on opposite sides of the whole operation.
 // With incomplete history retain IDs and leave unknown names unset.
 export function bottleHistory(operations: z.infer<typeof history>, bottleId: string): object[] {
   const names = new Map<string, string>();
+  const locations = new Map<string, string>();
   const entries: object[] = [];
   for (const { changes, ...operation } of operations) {
     const stock = changes.find((c) => c.type === "bottle" && c.id === bottleId);
     const previous = stock?.type === "bottle" ? stock.before?.beverageId : null;
-    const oldName = typeof previous === "string" ? (names.get(previous) ?? null) : null;
-    for (const change of changes)
+    const oldName = nameAt(names, previous);
+    for (const change of changes) {
       if (change.type === "beverage" && change.after) names.set(change.id, change.after.name);
+      if (change.type === "location") locations.set(change.id, change.after.name);
+    }
     for (const change of changes) {
       if (change.type === "bottle" && change.id === bottleId) {
-        const next = change.after.beverageId;
         entries.push({
           ...operation,
           change,
           oldName,
-          newName: typeof next === "string" ? (names.get(next) ?? null) : null,
+          newName: nameAt(names, change.after.beverageId),
+          locationName: nameAt(locations, change.after.locationId),
         });
       }
       if (change.type === "beverage" && change.bottleIds.includes(bottleId)) {
