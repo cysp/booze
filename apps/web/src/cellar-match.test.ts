@@ -65,3 +65,11 @@ test("a duplicate designation alone does not qualify a plain name for a repeat o
     ),
   ).toBeUndefined();
 });
+
+test("typed discovery rules cannot identify a label with omitted accents or reordered terms", () => {
+  const release = { ...wine, name: "Farm Rosé" };
+  for (const text of ["Farm Rose 2020", "Rosé Farm 2020"]) {
+    expect(choose(text, [text], [release])).toBeUndefined();
+  }
+  expect(choose("Farm Rosé 2020", ["Farm Rosé 2020"], [release])).toBe("wine");
+});

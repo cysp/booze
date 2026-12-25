@@ -1,23 +1,30 @@
-import { matchesTitle } from "./cellar-match.ts";
-import { batch, bottleSummary, group, label, title, type Allocation } from "./cellar-intake.ts";
+import { searchFor } from "./cellar-search.ts";
+import { locationNames } from "./cellar-stock.ts";
+import {
+  distinguish,
+  batch,
+  bottleSummary,
+  group,
+  label,
+  title,
+  type Allocation,
+} from "./cellar-intake.ts";
 import type { Cellar } from "./useCellar.ts";
 import { CellarLabels } from "./CellarLabels.tsx";
 
-function recordedChoices(ids: string[], { workspace: { data }, makerStyles }: Cellar) {
-  const counts = new Map<string, number>();
+function recordedChoices(
+  ids: string[],
+  { workspace: { data }, makerStyles }: Cellar,
+  locations: Map<string, string>,
+) {
   const choices = ids.map((id) => {
     const b = data.bottles.find((row) => row.id === id);
     const v = data.beverages.find((row) => row.id === b?.beverageId);
-    const place = data.locations.find((l) => l.id === b?.locationId)?.name ?? "Unplaced";
+    const place = locations.get(b?.locationId ?? "") ?? "Unplaced";
     const text = [v ? title(v, makerStyles) : "Unidentified", bottleSummary(b, place)].join(" · ");
-    const index = (counts.get(text) ?? 0) + 1;
-    counts.set(text, index);
-    return { id, text, index };
+    return { id, text };
   });
-  return choices.map(({ id, text, index }) => {
-    const total = counts.get(text) ?? 1;
-    return { id, text: total > 1 ? `${text} · ${index} of ${total}` : text };
-  });
+  return distinguish(choices);
 }
 
 function Group({
@@ -42,7 +49,8 @@ function Group({
       groups: draft.groups.map((row, i) => (i === index ? { ...row, ...patch } : row)),
     });
   }
-  const matches = data.beverages.filter((v) => v.id === g.beverage || matchesTitle(v, g.search));
+  const search = searchFor(g.search);
+  const matches = data.beverages.filter((v) => v.id === g.beverage || search(v));
   return (
     <fieldset className="group">
       <legend>{draft.groups.length > 1 ? "Group " + (index + 1) : "Beverage"}</legend>
@@ -165,7 +173,8 @@ export function CellarIntake({
   const { draft, edit, workspace, submit, setMessage } = cellar;
   const { data } = workspace;
   const linked = data.evidence.find((e) => e.captureId === draft.captureId)?.bottleIds ?? [];
-  const choices = recordedChoices(linked, cellar);
+  const locations = locationNames(data.locations);
+  const choices = recordedChoices(linked, cellar, locations);
   const identify = linked.length > 0;
   function count(g: Allocation) {
     return identify ? g.selected.length : Number(g.quantity);
@@ -245,7 +254,7 @@ export function CellarIntake({
                 <option value="">Unplaced</option>
                 {data.locations.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.name}
+                    {locations.get(l.id)}
                   </option>
                 ))}
               </select>

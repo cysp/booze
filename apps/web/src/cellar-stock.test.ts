@@ -47,7 +47,7 @@ const data: Workspace["data"] = {
 };
 test("groups across locations by catalogue ID, size and status, keeping unidentified bottles individual", () => {
   const { groups, count } = stock(data, { ...initialFilters, availability: "all" });
-  expect(count).toBe(12);
+  expect(count).toBe(11);
   expect(groups.map((row) => row.bottles.map((b) => b.id))).toEqual([
     ["twelve"],
     ["one", "two", "six"],
@@ -55,7 +55,6 @@ test("groups across locations by catalogue ID, size and status, keeping unidenti
     ["five"],
     ["nine"],
     ["ten"],
-    ["eleven"],
     ["seven"],
     ["eight"],
   ]);
@@ -80,9 +79,11 @@ test("filters physical bottles before counting, separating unknown vintage from 
     "five",
   ]);
   expect(ids({ availability: "reserved" })).toEqual(["one"]);
-  expect(ids({ availability: "past" })).toEqual(["nine", "ten", "eleven"]);
+  expect(ids({ availability: "past" })).toEqual(["nine", "ten"]);
   expect(ids({ vintage: "Unknown" })).toEqual(["seven", "eight"]);
   expect(ids({ vintage: "NV", location: "unplaced" })).toEqual(["twelve"]);
+  expect(ids({ query: "eleven" })).toEqual(["eleven"]);
+  expect(ids({ availability: "all", query: "ele" })).toEqual([]);
   expect(ids({ query: "Front" })).toEqual(["two"]);
 });
 test("only current estimates for the right subject can describe a group", () => {
@@ -179,4 +180,59 @@ test("orders by producer then release, retaining a vintage just once", () => {
     "Port",
     "Ale",
   ]);
+});
+
+test("finds terms in any order on one bottle, restricting years to releases and IDs to exact lookup", () => {
+  const beverages: Beverage[] = [
+    {
+      id: "release",
+      name: "Rosé",
+      bottleIds: [],
+      details: {
+        brand: "L'Étoile",
+        origin: "Rhône",
+        composition: [{ variety: "Pinot Noir" }],
+        vintage: 2021,
+      },
+    },
+    { id: "other", name: "Pinot Noir 2020", bottleIds: [], details: null },
+  ];
+  const bottles = [
+    bottle("bottle_951", { locationId: "bar", position: "Front", details: { lot: "ABC" } }),
+    bottle("bottle_952", { locationId: "rack", position: "Rear", reserved: true }),
+    bottle("bottle_953", {
+      locationId: "bar",
+      beverageId: "other",
+      bottleNumber: "2021",
+      position: "2021",
+      opened: true,
+    }),
+  ];
+  const locations = [
+    { id: "bar", name: "Bar" },
+    { id: "rack", name: "Rack" },
+  ];
+  const search = (query: string) =>
+    stock({ ...data, beverages, bottles, locations }, { ...initialFilters, query }).groups.flatMap(
+      (g) => g.bottles.map((b) => b.id),
+    );
+  expect(search("pinot bar")).toEqual(["bottle_951", "bottle_953"]);
+  expect(search("  BAR 2021 piNot ")).toEqual(["bottle_951"]);
+  expect(search("rhone Rose\u0301 ETOILE front")).toEqual(["bottle_951"]);
+  expect(search("rose unreserved abc")).toEqual(["bottle_951"]);
+  expect(search("pinot 2020 opened")).toEqual(["bottle_953"]);
+  expect(search("bar rear")).toEqual([]);
+  expect(search("bottle_95")).toEqual([]);
+  expect(search("bottle_952")).toEqual(["bottle_952"]);
+});
+
+test("generated location suffixes cannot impersonate an existing location name", () => {
+  const locations = [
+    ...data.locations,
+    { id: "numbered", name: "Top (1)" },
+    { id: "literal", name: "Unplaced" },
+  ];
+  const labels = stock({ ...data, locations }, initialFilters).locations;
+  expect(labels.get("numbered")).toBe("Top (1)");
+  expect(new Set([...labels.values(), "Unplaced"]).size).toBe(locations.length + 1);
 });

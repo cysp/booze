@@ -170,6 +170,22 @@ export function stockTitle(
     sortBy: clean(producer ?? name).toLowerCase(),
   };
 }
+// Ordinals distinguish otherwise identical display labels within the current list only.
+export function distinguish(
+  choices: { id: string; text: string }[],
+): { id: string; text: string }[] {
+  const counts = new Map<string, number>();
+  const indexed = choices.map(({ id, text }) => {
+    const index = (counts.get(text) ?? 0) + 1;
+    counts.set(text, index);
+    return { id, text, index };
+  });
+  return indexed.map(({ id, text, index }) => {
+    const total = counts.get(text) ?? 1;
+    return { id, text: total > 1 ? `${text} · ${index} of ${total}` : text };
+  });
+}
+
 export function bottleSummary(b: Bottle | undefined, place: string): string {
   if (!b) return place;
   return [

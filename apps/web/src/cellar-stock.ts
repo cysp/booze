@@ -5,7 +5,7 @@ import {
   makerStyles,
   stockTitle,
 } from "./cellar-intake.ts";
-import { matchesTitle } from "./cellar-match.ts";
+import { searchFor } from "./cellar-search.ts";
 
 type Data = Workspace["data"];
 export const initialFilters = { query: "", location: "", vintage: "", availability: "" };
@@ -52,7 +52,9 @@ function windowIndex(assessments: Data["assessments"]) {
   ];
 }
 
-function visible(b: Bottle, availability: string) {
+function visible(b: Bottle, availability: string, exact: boolean) {
+  if (exact && availability === "") return true;
+  if (b.status === "void") return exact && (availability === "all" || availability === "past");
   if (availability === "all") return true;
   if (availability === "past") return b.status !== "inStock";
   if (b.status !== "inStock") return false;
@@ -63,40 +65,42 @@ export function vintage(v: Beverage | undefined): string {
   return String(v?.details?.vintage ?? "Unknown");
 }
 
-function matches(b: Bottle, beverage: Beverage | undefined, place: string, filters: Filters) {
-  if (!visible(b, filters.availability)) return false;
-  if (
-    filters.location &&
-    filters.location !== (b.locationId === null ? "unplaced" : "id:" + b.locationId)
-  )
-    return false;
-  if (filters.vintage && filters.vintage !== vintage(beverage)) return false;
-  return matchesTitle(
-    beverage,
-    filters.query,
-    [
-      place,
-      b.position,
-      b.id,
-      b.bottleNumber,
-      b.reserved ? "reserved" : "",
-      b.opened === true ? "opened" : "",
-    ].join(" "),
-  );
+export function locationFilter(id: string | null): string {
+  return id === null ? "unplaced" : "id:" + id;
 }
 
 // A matching location name alone cannot identify a destination.
-function locationNames(locations: Data["locations"]) {
+export function locationNames(locations: Data["locations"]): Map<string, string> {
   const labels = new Map<string, string>();
-  for (const [name, duplicates] of Map.groupBy(locations, (l) => l.name)) {
-    for (const [i, l] of duplicates.entries()) {
-      labels.set(
-        l.id,
-        duplicates.length === 1 && name !== "Unplaced" ? name : name + " (" + (i + 1) + ")",
-      );
+  const names = Map.groupBy(locations, (l) => l.name);
+  for (const [name, duplicates] of names) {
+    let suffix = 1;
+    for (const location of duplicates) {
+      let label = name;
+      if (duplicates.length > 1 || name === "Unplaced") {
+        // A name like "Rack (1)" may already have been entered by the owner.
+        do {
+          label = name + " (" + suffix + ")";
+          suffix += 1;
+        } while (names.has(label));
+      }
+      labels.set(location.id, label);
     }
   }
   return labels;
+}
+
+function stockFilter(bottles: Bottle[], filters: Filters) {
+  const query = filters.query.trim();
+  const exact = query ? bottles.find((b) => b.id === query) : undefined;
+  const matches = searchFor(query);
+  return (b: Bottle, beverage: Beverage | undefined, place: string) => {
+    if (exact && b !== exact) return false;
+    if (!visible(b, filters.availability, !!exact)) return false;
+    if (filters.location && filters.location !== locationFilter(b.locationId)) return false;
+    if (filters.vintage && filters.vintage !== vintage(beverage)) return false;
+    return !!exact || matches(beverage, b, place);
+  };
 }
 
 export function stock(
@@ -113,11 +117,12 @@ export function stock(
   const locations = locationNames(data.locations);
   const groups = new Map<string, StockGroup>();
   const windows = windowIndex(data.assessments);
+  const matches = stockFilter(data.bottles, filters);
   let count = 0;
   for (const b of data.bottles) {
     const beverage = beverages.get(b.beverageId ?? "");
     const place = locations.get(b.locationId ?? "") ?? "Unplaced";
-    if (!matches(b, beverage, place, filters)) continue;
+    if (!matches(b, beverage, place)) continue;
 
     // Only an actual catalogue link establishes a shared identity. Null volume is its own size.
     const key = JSON.stringify([beverage?.id, beverage ? null : b.id, b.volumeMl, b.status]);
