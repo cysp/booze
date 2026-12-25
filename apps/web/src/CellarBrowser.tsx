@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
-import { initialFilters } from "./cellar-stock.ts";
+import { initialFilters, locationFilter } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
 import { Photo } from "./CellarLabels.tsx";
@@ -221,7 +221,15 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             <Stock cellar={cellar} start={start} filters={filters} setFilters={setFilters} />
           )}
           {screen === "Photos" && <Reviews cellar={cellar} start={start} />}
-          {screen === "Locations" && <Places cellar={cellar} />}
+          {screen === "Locations" && (
+            <Places
+              cellar={cellar}
+              browse={(id) => {
+                setFilters({ ...initialFilters, location: locationFilter(id) });
+                setScreen("Stock");
+              }}
+            />
+          )}
           {canClear && (
             <button
               onClick={() => {

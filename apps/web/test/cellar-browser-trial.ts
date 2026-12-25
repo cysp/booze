@@ -56,6 +56,9 @@ export async function exerciseBrowser(
     await expect(page.locator("h1")).toBeFocused();
     await field("New location").fill("Garage");
     await click("Create location");
+    await expect(button(page, "Garage 0 bottles")).toBeVisible();
+    await accessible(page);
+    await click("Rename Garage");
     await expect(field("Location name")).toHaveValue("Garage");
     await field("Location name").fill("Rack A");
     await click("Rename");
@@ -95,7 +98,7 @@ export async function exerciseBrowser(
       await click("Stock");
       await page.getByRole("button", { name: /Producer Reserve 2020/u }).click();
       await expect(button(page, "Add more")).toHaveCount(0);
-      await page.getByRole("combobox", { name: "Choose a bottle" }).selectOption({ index: 2 });
+      await click("Rack A · Bottle · 2 of 2");
       await click("Add more");
     };
     await repeat();
@@ -319,9 +322,11 @@ async function maintain(page: Page, rows: Rows) {
   await page.getByLabel("Search stock").fill("Tea");
   await page.getByRole("button", { name: /Tea/u }).click();
   await accessible(page);
-  const selector = page.getByRole("combobox", { name: "Choose a bottle" });
-  await selector.selectOption({ index: 2 });
-  const chosen = await selector.inputValue();
+  const second = button(page, "Rack A · Bottle · 2 of 2");
+  const chosen = await second.getAttribute("value");
+  assert.ok(chosen !== null);
+  await second.focus();
+  await page.keyboard.press("Enter");
   const identity = page.getByRole("combobox", { name: "Correct identity" });
   await identity.selectOption({ label: "Producer Reserve 2020" });
   await expect(page.getByText("Change to Producer Reserve 2020")).toBeVisible();
@@ -342,7 +347,9 @@ async function maintain(page: Page, rows: Rows) {
   await expect(page.getByRole("button", { name: /Tea/u })).toContainText(
     "Rack A × 1 · Unplaced × 1",
   );
-  await expect(selector).toHaveValue(chosen);
+  const moved = button(page, "Unplaced · Bottle");
+  await expect(moved).toHaveAttribute("value", chosen);
+  await expect(moved).toHaveAttribute("aria-expanded", "true");
   await button(page, "Show history").click();
   await expect(page.getByRole("listitem")).toHaveCount(4);
   await expect(page.getByRole("listitem").last()).toContainText("Location cleared");

@@ -531,3 +531,82 @@ nav,
     grid-column: 1 / -1;
   }
 }
+
+.place-row,
+.personal .browse-place,
+.personal .bottle-choice,
+.picker-place {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.personal .browse-place,
+.personal .edit-place,
+.personal .bottle-choice {
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+.personal .browse-place {
+  flex: 1;
+  padding: 16px 14px;
+}
+.browse-place strong {
+  font-weight: 670;
+  flex: 1;
+}
+.browse-place span,
+.picker-place {
+  color: var(--quiet);
+  font-size: 0.9rem;
+}
+.personal .edit-place {
+  border-left: 1px solid var(--rule);
+  border-radius: 0;
+  min-width: 44px;
+}
+.browse-place svg,
+.edit-place svg,
+.bottle-choice svg,
+.picker-place svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.place-row {
+  gap: 0;
+}
+.place-row .browse-place:only-child {
+  padding-right: 59px;
+}
+.place-row + .actions {
+  padding: 0 14px 16px;
+}
+.bottle-picker,
+.bottle-actions {
+  display: grid;
+  gap: 12px;
+}
+.picker-place {
+  font-weight: 650;
+  margin: 4px 0;
+  gap: 6px;
+}
+.personal .bottle-choice {
+  width: 100%;
+  justify-content: space-between;
+  border-top: 1px solid var(--rule);
+  border-radius: 0;
+}
+.personal .bottle-choice[aria-expanded="true"],
+.personal .bottle-choice:hover,
+.personal .browse-place:hover,
+.personal .edit-place:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+}
+.bottle-choice[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.bottle-actions {
+  padding-block: 12px;
+}
