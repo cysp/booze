@@ -170,6 +170,39 @@ export function stockTitle(
     sortBy: clean(producer ?? name).toLowerCase(),
   };
 }
+
+// Resolve collisions against the entire catalogue, never a filtered subset.
+export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
+  const styles = makerStyles(beverages);
+  const entries = beverages.map((v) => ({ v, title: title(v, styles), ...stockTitle(v, styles) }));
+  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
+    if (matches.length === 1) continue;
+    for (const entry of matches) {
+      const details = entry.v.details;
+      const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
+        .filter(Boolean)
+        .join(" · ");
+      if (extra) {
+        entry.title += " · " + extra;
+        entry.maker = [entry.maker, extra].filter(Boolean).join(" · ");
+      }
+    }
+  }
+  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
+    if (matches.length === 1) continue;
+    for (const entry of matches) {
+      const key = "Catalogue " + entry.v.id;
+      entry.title += " · " + key;
+      entry.maker = [entry.maker, key].filter(Boolean).join(" · ");
+    }
+  }
+  return new Map(entries.map(({ v, ...display }) => [v.id, display]));
+}
+export type CatalogueDisplay = ReadonlyMap<
+  string,
+  { title: string; name: string; maker: string; sortBy: string }
+>;
+
 // Ordinals distinguish otherwise identical display labels within the current list only.
 export function distinguish(
   choices: { id: string; text: string }[],
@@ -182,35 +215,70 @@ export function distinguish(
   });
   return indexed.map(({ id, text, index }) => {
     const total = counts.get(text) ?? 1;
-    return { id, text: total > 1 ? `${text} · ${index} of ${total}` : text };
+    if (total === 1) return { id, text };
+    const ordinal = `${index} of ${total}`;
+    let unique = `${text} · ${ordinal}`;
+    let suffix = 1;
+    while (counts.has(unique)) {
+      unique = `${text} · ${ordinal} (${suffix})`;
+      suffix += 1;
+    }
+    counts.set(unique, 1);
+    return { id, text: unique };
   });
 }
 
-export function bottleSummary(b: Bottle | undefined, place: string): string {
-  if (!b) return place;
+export function markings(b: Bottle): string {
+  return [
+    b.position !== null && "Position " + b.position,
+    b.bottleNumber !== null &&
+      (/^no\.?\s|^#/iu.test(b.bottleNumber) ? b.bottleNumber : "No. " + b.bottleNumber),
+    b.details?.lot !== undefined && "Lot " + b.details.lot,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function bottleSummary(b: Bottle, place?: string): string {
   return [
     place,
-    b.position,
-    b.bottleNumber,
-    b.volumeMl === null ? "" : b.volumeMl + " mL",
-    b.reserved ? "Reserved" : "",
+    markings(b),
+    place !== undefined && b.volumeMl !== null && b.volumeMl + " mL",
+    b.opened === true && "Opened",
+    b.reserved && "Reserved",
     b.status === "inStock" ? "" : b.status,
   ]
     .filter(Boolean)
     .join(" · ");
 }
-export function label(g: Allocation, data: Workspace["data"], styles?: MakerStyles): string {
+
+// An empty list is a claimed capture with no eligible targets. Only an
+// unclaimed capture can create new stock.
+export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> {
+  const records = new Map<string, Bottle[]>();
+  const bottles = new Map(data.bottles.map((b) => [b.id, b]));
+  for (const { captureId, bottleIds } of data.evidence) {
+    if (bottleIds.length === 0 || records.has(captureId)) continue;
+    const targets: Bottle[] = [];
+    for (const id of bottleIds) {
+      const b = bottles.get(id);
+      if (b && b.status !== "void") targets.push(b);
+    }
+    records.set(captureId, targets);
+  }
+  return records;
+}
+
+export function label(g: Allocation, catalogue: CatalogueDisplay): string {
   if (g.beverage === "new") return g.name.trim() || "New beverage";
-  const v = data.beverages.find((r) => r.id === g.beverage);
-  return v ? title(v, styles) : "Unidentified";
+  return catalogue.get(g.beverage)?.title ?? (g.beverage ? "Unavailable beverage" : "Unidentified");
 }
 function appendStock(
   actions: CellarAction[],
   groups: Allocation[],
-  linked: string[],
+  identify: boolean,
   location: string,
 ) {
-  const identify = linked.length > 0;
   const chosen = new Set<string>();
   const names = new Map<string, number>();
   for (const g of groups) {
@@ -226,8 +294,7 @@ function appendStock(
     const identity = { beverageId, ...(beverageId === null ? {} : g.source) };
     if (identify) {
       for (const id of g.selected) {
-        if (chosen.has(id) || !linked.includes(id))
-          throw new Error("Each bottle must belong to one group.");
+        if (chosen.has(id)) throw new Error("Each bottle must belong to one group.");
         chosen.add(id);
         actions.push({ kind: "update", type: "bottle", id, fields: identity });
       }
@@ -264,16 +331,19 @@ export function batch(draft: Draft, workspace: Workspace, later = false): Write 
   const { data, revision } = workspace;
   const { captureId, groups, location, note } = draft;
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
-  const linked = data.evidence.find((e) => e.captureId === captureId)?.bottleIds ?? [];
-  const identify = linked.length > 0;
+  const linked = captureId === undefined ? undefined : recordedBottles(data).get(captureId);
+  const identify = linked !== undefined;
+  if (groups.some((g) => g.selected.some((id) => linked?.some((b) => b.id === id) !== true)))
+    throw new Error("A selected bottle is unavailable. Review your selection.");
   const actions: CellarAction[] = [];
-  if (!later) appendStock(actions, groups, linked, location);
-  const summary = later
+  if (!later) appendStock(actions, groups, identify, location);
+  const catalogue = later ? catalogueDisplay(data.beverages) : undefined;
+  const summary = catalogue
     ? groups
         .map((g) =>
           [
             identify ? g.selected.join(", ") : g.quantity,
-            label(g, data),
+            label(g, catalogue),
             g.size === "" ? "" : g.size + " mL",
             data.locations.find((l) => l.id === location)?.name,
           ]

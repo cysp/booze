@@ -327,34 +327,54 @@ async function maintain(page: Page, rows: Rows) {
   assert.ok(chosen !== null);
   await second.focus();
   await page.keyboard.press("Enter");
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toContainText("Rack A · Bottle · 2 of 2");
+  await accessible(page);
+  await page.keyboard.press("Escape");
+  await expect(second).toBeFocused();
+  await second.click();
+  await button(page, "Correct identity").click();
   const identity = page.getByRole("combobox", { name: "Correct identity" });
   await identity.selectOption({ label: "Producer Reserve 2020" });
   await expect(page.getByText("Change to Producer Reserve 2020")).toBeVisible();
   await identity.selectOption({ label: "Tea" });
   await expect(button(page, "Save identity")).toBeDisabled();
-  await page.getByLabel("Reserve for").first().fill("Dinner");
+  await identity.selectOption({ label: "Producer Reserve 2020" });
+  await expect(button(page, "Drink")).toHaveCount(0);
+  await button(page, "Cancel").click();
   await button(page, "Reserve").click();
+  await page.getByLabel("Reserve for").fill("Dinner");
+  await button(page, "Confirm reservation").click();
   await expect(button(page, "Release reservation")).toBeEnabled();
   await expect(button(page, "Drink")).toBeDisabled();
   assert.deepEqual(rows("select id from cellar_bottles where reserved_for is not null"), [
     { id: chosen },
   ]);
   await button(page, "Release reservation").click();
+  await button(page, "Confirm release").click();
   await expect(button(page, "Reserve")).toBeVisible();
-  await page.getByRole("combobox", { name: "Destination" }).selectOption("");
   await button(page, "Move").click();
+  await page.getByRole("combobox", { name: "Destination" }).selectOption("");
+  await button(page, "Confirm move").click();
   await expect(page.locator(".status")).toHaveText("Saved.");
+  await expect(sheet).toContainText("Unplaced · Bottle");
+  await button(page, "Close").click();
   await expect(page.getByRole("button", { name: /Tea/u })).toContainText(
     "Rack A × 1 · Unplaced × 1",
   );
   const moved = button(page, "Unplaced · Bottle");
   await expect(moved).toHaveAttribute("value", chosen);
-  await expect(moved).toHaveAttribute("aria-expanded", "true");
+  await moved.click();
   await button(page, "Show history").click();
   await expect(page.getByRole("listitem")).toHaveCount(4);
   await expect(page.getByRole("listitem").last()).toContainText("Location cleared");
   await button(page, "Drink").click();
+  await expect(sheet.getByRole("heading", { name: "Tea", exact: true })).toBeInViewport();
+  await expect(sheet.getByText("Unplaced · Bottle")).toBeInViewport();
+  await expect(button(page, "Confirm consumed")).toBeInViewport();
+  await accessible(page);
   await button(page, "Confirm consumed").click();
+  await expect(sheet).toHaveCount(0);
   await expect(page.locator(".status")).toHaveText("Saved.");
   assert.deepEqual(
     rows("select id from cellar_bottles where status='consumed' and reserved_for is null"),

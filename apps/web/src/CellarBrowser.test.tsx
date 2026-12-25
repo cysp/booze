@@ -1,7 +1,17 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeAll, expect, test } from "vitest";
 import { CellarBrowser } from "./CellarBrowser.tsx";
-import { fresh, type Workspace } from "./cellar-intake.ts";
+import { batch, distinguish, fresh, group, type Workspace } from "./cellar-intake.ts";
+
+// jsdom has no native modal lifecycle. The browser trial exercises focus, Escape and the backdrop.
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
 
 const captureId = crypto.randomUUID();
 const bottleIds = ["bottle_401", "bottle_402", "bottle_403"];
@@ -63,7 +73,9 @@ test("stock shows distinct title fields and actual numbers, with full IDs still 
   expect(screen.getByText("1 reserved")).toBeDefined();
   expect(screen.queryByText(/bottle_4/u)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
-  expect(screen.getByRole("button", { name: "Bar · Back · No. 17 · Reserved" })).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" }),
+  ).toBeDefined();
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Search stock"), {
     target: { value: "Rosé Reserve 2019" },
@@ -90,7 +102,7 @@ test("intake distinguishes otherwise identical choices without truncating their 
   ).toBeDefined();
   expect(
     screen.getByRole("checkbox", {
-      name: "Rosé · 2019 · Reserve · Bar · Back · No. 17 · 750 mL · Reserved",
+      name: "Rosé · 2019 · Reserve · Bar · Position Back · No. 17 · 750 mL · Reserved",
     }),
   ).toBeDefined();
   fireEvent.click(second);
@@ -178,7 +190,7 @@ test("Stock filters count the matching bottles and show only retained images lin
   await screen.findByRole("heading", { name: "Stock" });
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
   expect(screen.getAllByRole("img")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Bar · Back · No. 17 · Reserved" }));
+  fireEvent.click(screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" }));
   expect(screen.getByRole("img").getAttribute("src")).toBe(
     "/api/cellar/media?size=preview&evidenceId=" + photo.id,
   );
@@ -186,12 +198,13 @@ test("Stock filters count the matching bottles and show only retained images lin
     "/api/cellar/media?size=original&evidenceId=" + photo.id,
   );
   expect(screen.getByText(/Shared photos/u)).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.change(screen.getByRole("combobox", { name: "Availability" }), {
     target: { value: "reserved" },
   });
   expect(screen.getByText("1 bottle")).toBeDefined();
-  expect(screen.getByText("Bar · Back · No. 17")).toBeDefined();
+  expect(screen.getByText("Bar · Position Back · No. 17")).toBeDefined();
   expect(screen.queryByRole("img")).toBeNull();
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
     target: { value: "unplaced" },
@@ -248,7 +261,9 @@ test("one release shows a location breakdown and chooses an exact bottle from th
   const shelf = screen.getByRole("button", { name: "Shelf · Bottle" });
   expect(shelf).toHaveProperty("value", "stock0");
   fireEvent.click(shelf);
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
   expect(screen.getByRole("combobox", { name: "Destination" })).toHaveProperty("value", "shelf");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
     target: { value: "id:box" },
@@ -354,8 +369,195 @@ test("changing bottle discards a consumption confirmation even when the labels a
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
   fireEvent.click(screen.getByRole("button", { name: "Drink" }));
   expect(screen.getByRole("button", { name: "Confirm consumed" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 2 of 2" }));
   expect(screen.queryByRole("button", { name: "Confirm consumed" })).toBeNull();
   expect(screen.getByText("Bottle ID · bottle_402")).toBeDefined();
   expect(screen.queryByText("Bottle ID · bottle_401")).toBeNull();
+});
+
+test("a recognised photo opens its exact release even when the producer includes a year", async () => {
+  const readingId = crypto.randomUUID();
+  const evidenceIds = workspace.data.evidence.map((e) => e.id);
+  const draft = { ...fresh(), captureId, evidenceIds, readingId, find: true };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const name = "Shiraz 2020";
+  const reading = {
+    readingId,
+    current: true,
+    failed: false,
+    result: {
+      warnings: [],
+      canonical_label_text_lines: [name],
+      raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+      subjects: [
+        {
+          name,
+          uncertainties: [],
+          regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
+        },
+      ],
+    },
+  };
+  const data = {
+    ...workspace.data,
+    bottles: workspace.data.bottles.map((b, i) => (i === 0 ? { ...b, beverageId: "sibling" } : b)),
+    beverages: [
+      {
+        id: "sibling",
+        name: "Shiraz Reserve",
+        details: { vintage: 2020 },
+        bottleIds: ["bottle_401"],
+      },
+      {
+        id: "wine",
+        name: "Shiraz",
+        details: { vintage: 2020, parties: [{ role: "producer", name: "Estate 1877" }] },
+        bottleIds: bottleIds.slice(1),
+      },
+    ],
+  };
+  render(
+    <CellarBrowser
+      request={async (url) =>
+        Response.json(
+          typeof url === "string" && url.includes("readingId=") ? reading : { ...workspace, data },
+        )
+      }
+    />,
+  );
+  await screen.findByText("In your catalogue · Estate 1877 · Shiraz · 2020");
+  fireEvent.click(screen.getByRole("button", { name: "Search stock" }));
+  expect(screen.getByRole("heading", { name: "2 bottles" })).toBeDefined();
+  expect(screen.getByRole("button", { name: /Shiraz/u })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Clear photo match" }));
+  expect(screen.getByRole("heading", { name: "3 bottles" })).toBeDefined();
+});
+
+test("a claimed photo never offers voided bottles for identification or re-addition", async () => {
+  const draft = { ...fresh(), captureId, evidenceIds: workspace.data.evidence.map((e) => e.id) };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const bottles = workspace.data.bottles.map((b) => ({
+    ...b,
+    status: "void" as const,
+    locationId: null,
+  }));
+  const data = { ...workspace.data, bottles };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  await screen.findByRole("heading", { name: "Add bottles" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByLabelText("Quantity")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Add \d/u })).toBeNull();
+  expect(screen.getByText(/No bottles available to identify/u)).toBeDefined();
+  expect(() => batch(draft, { ...workspace, data })).toThrow(/Select the exact bottles/u);
+  fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  await screen.findByText(/No bottles available to identify/u);
+  expect(screen.queryByRole("button", { name: /Identify|Review addition/u })).toBeNull();
+});
+
+test("a restored photo draft cannot write a voided bottle, even on a mixed capture", async () => {
+  const draft = {
+    ...fresh(),
+    captureId,
+    groups: [{ ...group(), beverage: "wine", selected: ["bottle_401"] }],
+  };
+  const data = {
+    ...workspace.data,
+    bottles: workspace.data.bottles.map((b) =>
+      b.id === "bottle_401" ? { ...b, status: "void" as const, locationId: null } : b,
+    ),
+  };
+  expect(() => batch(draft, { ...workspace, data })).toThrow(/unavailable/u);
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  const clear = await screen.findByRole("button", { name: "Clear unavailable selections" });
+  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Identify 1 bottle" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  fireEvent.click(clear);
+  expect(screen.getByRole("button", { name: "Identify 0 bottles" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  draft.groups = [{ ...group(), beverage: "wine", selected: ["bottle_402"] }];
+  expect(batch(draft, { ...workspace, data }).actions).toMatchObject([
+    { kind: "update", id: "bottle_402" },
+  ]);
+});
+
+test("distinguishes generated ordinals from literal markings", () => {
+  const choices = distinguish(
+    ["Bottle", "Bottle", "Bottle · 1 of 2"].map((text, i) => ({ id: String(i), text })),
+  );
+  expect(new Set(choices.map((c) => c.text)).size).toBe(3);
+});
+
+test("the same markings distinguish a position from a number and show lot and opening in both pickers", async () => {
+  const bottles = workspace.data.bottles.map((b, i) => ({
+    ...b,
+    position: i === 0 ? "17" : null,
+    bottleNumber: i === 1 ? "17" : null,
+    ...(i === 2 ? { details: { lot: "A" }, opened: true } : {}),
+  }));
+  const data = { ...workspace.data, bottles };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  const labels = [/Position 17/u, /No\. 17/u, /Lot A.*Opened.*Reserved/u];
+  for (const name of labels) expect(screen.getByRole("button", { name })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
+  for (const name of labels) expect(screen.getByRole("checkbox", { name })).toBeDefined();
+});
+
+test("retains a distinguishable choice through search and confirms the selected region", async () => {
+  const beverages = [
+    { id: "rhone", origin: "Rhône", variety: "Syrah" },
+    { id: "bordeaux", origin: "Bordeaux", variety: "Merlot" },
+  ].map(({ id, origin, variety }) => ({
+    id,
+    name: "Reserve",
+    details: { vintage: 2021, origin, composition: [{ variety }] },
+    bottleIds: [],
+  }));
+  const data = { ...workspace.data, beverages };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
+  const search = screen.getByLabelText("Search catalogue");
+  fireEvent.change(search, { target: { value: "rhone" } });
+  const identity = screen.getByRole("combobox", { name: "Identity" });
+  fireEvent.change(identity, { target: { value: "rhone" } });
+  fireEvent.change(search, { target: { value: "bordeaux" } });
+  expect(identity).toHaveProperty("value", "rhone");
+  expect(screen.getByRole("option", { name: /Rhône · Syrah/u })).toBeDefined();
+  expect(screen.getByRole("option", { name: /Bordeaux · Merlot/u })).toBeDefined();
+  expect(screen.getByText(/1 × Reserve · 2021 · Rhône/u)).toBeDefined();
+  expect(screen.getByText(/outside.*results/iu)).toBeDefined();
+  const save = screen.getByRole("button", { name: "Add 1 bottle" });
+  expect(save).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "Keep selection" }));
+  expect(save).toHaveProperty("disabled", false);
+  expect(identity).toHaveProperty("value", "rhone");
+  fireEvent.change(search, { target: { value: "bordeaux" } });
+  fireEvent.change(identity, { target: { value: "bordeaux" } });
+  expect(save).toHaveProperty("disabled", false);
+  expect(screen.getByText(/1 × Reserve · 2021 · Bordeaux/u)).toBeDefined();
+});
+
+test("the confirmation names the recorded bottle and excludes unsaved corrections", async () => {
+  render(<CellarBrowser request={request} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 2 of 2" }));
+  expect(screen.getByRole("dialog")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+  fireEvent.change(screen.getByLabelText("Correct identity"), { target: { value: "" } });
+  expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Drink" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("Rosé · Reserve\u00A02019");
+  expect(dialog.textContent).toContain("Bar · Bottle · 2 of 2");
+  expect(dialog.textContent).toContain("Confirm consumed");
+  expect(dialog.textContent).not.toContain("Unidentified");
 });

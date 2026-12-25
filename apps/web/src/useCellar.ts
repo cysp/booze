@@ -8,8 +8,8 @@ import {
 } from "./capture-photo-store.ts";
 import {
   fresh,
-  makerStyles,
-  type MakerStyles,
+  catalogueDisplay,
+  type CatalogueDisplay,
   restore,
   snapshot,
   type Draft,
@@ -46,7 +46,10 @@ const launch = z.object({ readingId: z.uuid() });
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:1:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
-  const styles = useMemo(() => makerStyles(workspace.data.beverages), [workspace.data.beverages]);
+  const catalogue = useMemo(
+    () => catalogueDisplay(workspace.data.beverages),
+    [workspace.data.beverages],
+  );
   const [session, setSession] = useState(() => restore(initial, key));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
   const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
@@ -232,7 +235,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   }
   return {
     workspace,
-    makerStyles: styles,
+    catalogue,
     draft,
     pending,
     busy,
@@ -254,7 +257,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
 }
 export type Cellar = {
   workspace: Workspace;
-  makerStyles: MakerStyles;
+  catalogue: CatalogueDisplay;
   draft: Draft;
   pending: Session["pending"];
   busy: boolean;

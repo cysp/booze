@@ -236,3 +236,23 @@ test("generated location suffixes cannot impersonate an existing location name",
   expect(labels.get("numbered")).toBe("Top (1)");
   expect(new Set([...labels.values(), "Unplaced"]).size).toBe(locations.length + 1);
 });
+
+test("explicit mL terms and status words refer to the bottle even when the name conflicts", () => {
+  const beverages = [
+    { id: "release", name: "Unreserved Rosé", details: { vintage: 2021 }, bottleIds: [] },
+  ];
+  const bottles = [
+    bottle("small", { volumeMl: 500, reserved: true }),
+    bottle("large", { volumeMl: 1500, opened: true }),
+  ];
+  const search = (query: string) =>
+    stock({ ...data, beverages, bottles }, { ...initialFilters, query }).groups.flatMap((g) =>
+      g.bottles.map((b) => b.id),
+    );
+  expect(search("1500 mL rose")).toEqual(["large"]);
+  expect(search("500ml")).toEqual(["small"]);
+  expect(search("1500")).toEqual([]);
+  expect(search("unreserved")).toEqual(["large"]);
+  expect(search("reserved")).toEqual(["small"]);
+  expect(search("opened 2021")).toEqual(["large"]);
+});

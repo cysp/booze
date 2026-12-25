@@ -5,6 +5,30 @@ function fold(text: string) {
   return text.toLowerCase().normalize("NFD").replaceAll(/\p{M}/gu, "");
 }
 
+export function stockSearch(
+  query: string,
+): (v: Beverage | undefined, b: Bottle, place: string) => boolean {
+  const conditions: ((b: Bottle) => boolean)[] = [];
+  const text = fold(query).replaceAll(
+    /(?<![^\s·])(\d+(?:\.\d+)?)\s*ml(?=[\s·]|$)/gu,
+    (_, amount: string) => {
+      const ml = Number(amount);
+      conditions.push((b) => b.volumeMl === ml);
+      return " ";
+    },
+  );
+  const words = [];
+  for (const term of text.split(/[\s·]+/u)) {
+    if (term === "unreserved") conditions.push((b) => b.status === "inStock" && !b.reserved);
+    else if (term === "reserved") conditions.push((b) => b.status === "inStock" && b.reserved);
+    else if (term === "opened") conditions.push((b) => b.opened === true);
+    else words.push(term);
+  }
+  const matches = searchFor(words.join(" "));
+  return (v: Beverage | undefined, b: Bottle, place: string) =>
+    conditions.every((test) => test(b)) && matches(v, b, place);
+}
+
 export function searchFor(
   query: string,
 ): (v: Beverage | undefined, b?: Bottle, place?: string) => boolean {
@@ -49,8 +73,6 @@ export function searchFor(
         b.opened === true ? "opened" : "",
       ].join(" "),
     );
-    return needed.every((term) =>
-      term === "unreserved" ? b.status === "inStock" && !b.reserved : details.includes(term),
-    );
+    return needed.every((term) => details.includes(term));
   };
 }
