@@ -36,9 +36,19 @@ export type ReadingWorkflow = {
   }>;
 };
 const intent = z.object({ evidenceIds: ids, ownerId: z.string() });
-export const latestReading: SQL = sql`not exists(select 1 from cellar_evidence newer
+const latestReading: SQL = sql`not exists(select 1 from cellar_evidence newer
  where newer.site_id=cellar_evidence.site_id and newer.capture_id=cellar_evidence.capture_id
  and newer.source='reading' and newer.sequence>cellar_evidence.sequence)`;
+
+export function currentReading(view: "retained" | "review"): SQL {
+  const source = view === "review" ? sql`p.source in ('photo','lookup')` : sql`p.source='photo'`;
+  return sql`${latestReading} and cellar_evidence.withdrawn_at is null
+    and (select count(*) > 0 and count(*) = json_array_length(cellar_evidence.details_json,'$.evidenceIds')
+      from cellar_evidence p
+      where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+      and ${source} and p.ready_at is not null and p.withdrawn_at is null
+      and p.id in (select value from json_each(cellar_evidence.details_json,'$.evidenceIds')))`;
+}
 
 async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRequest>) {
   const { db, scope } = ctx;
@@ -250,7 +260,7 @@ export async function reviewReading(
     .select({
       detailsJson: evidence.detailsJson,
       captureId: evidence.captureId,
-      current: latestReading.mapWith(Boolean).as("current"),
+      current: currentReading("review").mapWith(Boolean).as("current"),
     })
     .from(evidence)
     .where(

@@ -52,6 +52,13 @@ const extraction = () => ({
 });
 const recognise = (evidenceIds: string[]) =>
   readingRequest.parse({ evidenceIds, requestId: crypto.randomUUID(), recogniseLabels: true });
+const intake = (readingId: string, captureId?: string) =>
+  browserWrite.parse({
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r1",
+    captureId,
+    actions: [{ kind: "create", type: "bottle", fields: { beverageId: "wine", readingId } }],
+  });
 
 await test("explicit recognition resumes a lost launch and retains immutable ordered readings without stock", async (t) => {
   const { ctx, raw, read } = fixture(t);
@@ -68,7 +75,7 @@ await test("explicit recognition resumes a lost launch and retains immutable ord
     message: "retryConflict",
   });
   const pending = await read(["readings"]);
-  assert.equal(pending.data.readings?.[0]?.ready, false);
+  assert.partialDeepStrictEqual(pending.data.readings, [{ current: true, ready: false }]);
   assert.equal(
     await publishReading(ctx, reply.readingId, async (images) => {
       assert.equal(images.length, 2);
@@ -148,6 +155,63 @@ await test("late readings cannot publish over a newer request, after access loss
     }),
     false,
   );
+});
+
+await test("withdrawing one view makes a joint reading historical even without a replacement", async (t) => {
+  const { ctx, read } = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const [photoId, other] = evidenceIds;
+  assert.ok(photoId !== undefined && other !== undefined);
+  const earlier = await requestReading(ctx, launches().workflow, recognise([other]));
+  await publishReading(ctx, earlier.readingId, async () => extraction());
+  const { readingId } = await requestReading(ctx, launches().workflow, recognise(evidenceIds));
+  await publishReading(ctx, readingId, async () => extraction());
+  const cite = async (id: string) =>
+    previewChange({ ...ctx, run: async () => [] }, intake(id, captureId));
+  await cite(readingId);
+  await decidePhoto(ctx, { photoId, action: "withdraw", readingIds: [readingId] });
+  assert.partialDeepStrictEqual(await reviewReading(ctx, readingId), {
+    current: false,
+    result: { canonical_label_text_lines: ["Producer", "Reserve", "2020"] },
+  });
+  assert.partialDeepStrictEqual((await read(["readings"])).data.readings, [
+    { id: earlier.readingId, current: false, ready: true },
+    { id: readingId, current: false, ready: true },
+  ]);
+  assert.partialDeepStrictEqual(await reviewReading(ctx, earlier.readingId), { current: false });
+  await assert.rejects(cite(earlier.readingId), { message: "unavailable" });
+  await assert.rejects(cite(readingId), { message: "unavailable" });
+});
+
+await test("a reading requires its own site's photos from the original capture", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const [photoId] = evidenceIds;
+  assert.ok(photoId !== undefined);
+  const { readingId } = await requestReading(ctx, launches().workflow, recognise(evidenceIds));
+  await publishReading(ctx, readingId, async () => extraction());
+  const check = async (current: boolean) => {
+    assert.equal((await read(["readings"])).data.readings?.[0]?.current, current);
+    assert.partialDeepStrictEqual(await reviewReading(ctx, readingId), { current });
+    const cite = previewChange({ ...ctx, run: async () => [] }, intake(readingId, captureId));
+    if (current) await cite;
+    else await assert.rejects(cite, { message: "unavailable" });
+  };
+  raw
+    .prepare(
+      "insert into cellar_evidence(site_id,id,capture_id,source,ready_at,withdrawn_at) values('other',?,?,'photo',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+    )
+    .run(photoId, captureId);
+  await check(true);
+  raw
+    .prepare("update cellar_evidence set withdrawn_at=null where site_id='other' and id=?")
+    .run(photoId);
+  raw
+    .prepare("update cellar_evidence set capture_id='elsewhere' where site_id='personal' and id=?")
+    .run(photoId);
+  await check(false);
+  raw.prepare("delete from cellar_evidence where site_id='personal' and id=?").run(photoId);
+  await check(false);
 });
 
 await test("a replacement reading races identification without invalidating an unrelated move", async (t) => {
@@ -236,15 +300,7 @@ await test("intake can cite only a ready reading of the same submission", async 
   const b = await stagePhotos(ctx, crypto.randomUUID(), files);
   const { readingId } = await requestReading(ctx, workflow, recognise(a.evidenceIds));
   const add = async (captureId?: string) =>
-    writeChange(
-      { ...ctx, run: async () => [] },
-      browserWrite.parse({
-        expectedRevision: "r1",
-        requestId: crypto.randomUUID(),
-        captureId,
-        actions: [{ kind: "create", type: "bottle", fields: { beverageId: "wine", readingId } }],
-      }),
-    );
+    writeChange({ ...ctx, run: async () => [] }, intake(readingId, captureId));
   await assert.rejects(add(a.captureId), { message: "unavailable" });
   await publishReading(ctx, readingId, async () => extraction());
   await assert.rejects(add(b.captureId), { message: "unavailable" });
@@ -261,6 +317,7 @@ await test("Find expires with no scan history, while deliberate retention preser
     const { readingId } = await requestReading(ctx, workflow, input);
     assert.equal(await publishReading(ctx, readingId, async () => extraction()), true);
     const result = await reviewReading(ctx, readingId);
+    assert.partialDeepStrictEqual(result, { current: true });
     assert.match(JSON.stringify(result), /Producer/u);
     return { ...upload, readingId, result };
   };
@@ -363,6 +420,10 @@ await test("terminal reader failure is visible without diagnostics and a fresh r
     /PRIVATE/u,
   );
   await failReading(ctx, readingId);
+  assert.partialDeepStrictEqual(await reviewReading(ctx, readingId), {
+    current: true,
+    failed: true,
+  });
   assert.equal(
     await publishReading(ctx, readingId, async () => assert.fail("failed reading restarted")),
     false,

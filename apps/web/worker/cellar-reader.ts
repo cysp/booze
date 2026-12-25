@@ -1,5 +1,5 @@
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { latestReading } from "./cellar-reading.ts";
+import { currentReading } from "./cellar-reading.ts";
 import {
   cellarAnnotations as annotations,
   cellarEvidence as evidence,
@@ -78,10 +78,7 @@ function projection(
         .select({
           id: evidence.id,
           captureId: evidence.captureId,
-          current:
-            sql`${latestReading} and not exists(select 1 from cellar_evidence p,json_each(cellar_evidence.details_json,'$.evidenceIds') f where p.id=f.value and p.withdrawn_at is not null)`
-              .mapWith(Boolean)
-              .as("current"),
+          current: currentReading("retained").mapWith(Boolean).as("current"),
           failed: sql`coalesce(json_extract(details_json,'$.failed'),0)`
             .mapWith(Boolean)
             .as("failed"),
