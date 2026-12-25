@@ -102,7 +102,6 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     const next = await inventory(request);
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     setWorkspace(next);
-    return next;
   }
   async function submit(write: Write, reset: boolean) {
     if (pending && pending.write !== write) return;
@@ -193,10 +192,10 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           upload: undefined,
           launch: crypto.randomUUID(),
         };
-        persist({ ...session, draft: current });
-        await deletePhotos(id);
       }
       if (current.launch !== undefined) {
+        persist({ ...session, draft: current });
+        if (next.upload) await deletePhotos(next.upload.id);
         requireActive();
         const response = await request(
           media,
@@ -249,10 +248,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     request,
     setMessage,
     stale: session.revision !== workspace.revision,
-    refresh: async (): Promise<void> =>
-      run(async () => {
-        await reload();
-      }),
+    refresh: async () => run(reload),
   };
 }
 export type Cellar = {

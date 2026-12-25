@@ -79,12 +79,17 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       setScreen("Add bottles");
       return;
     }
-    if (
-      draft.captureId !== undefined &&
-      draft.captureId === next.captureId &&
-      draft.readingId === next.readingId &&
-      draft.evidenceIds.join() === next.evidenceIds.join()
-    ) {
+    if (draft.captureId !== undefined && draft.captureId === next.captureId) {
+      const withdrawn = workspace.data.evidence.some(
+        (p) => p.withdrawn && draft.evidenceIds.includes(p.id),
+      );
+      if (draft.launch === undefined || withdrawn)
+        edit({
+          ...draft,
+          launch: undefined,
+          readingId: next.readingId,
+          evidenceIds: next.evidenceIds,
+        });
       setScreen("Add bottles");
       return;
     }
@@ -200,7 +205,6 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <h2>Check the last save</h2>
           <p>Recover the original result before making another change.</p>
           <button
-            disabled={busy}
             className="primary"
             onClick={() => {
               void cellar.submit(pending.write, pending.reset);
