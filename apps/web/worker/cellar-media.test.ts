@@ -278,8 +278,14 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
       env,
     );
   };
+  const stock = () => ({
+    bottles: raw.prepare("select site_id,id from cellar_bottles order by site_id,id").all(),
+    operations: raw.prepare("select site_id,id from cellar_operations order by site_id,id").all(),
+  });
+  const initial = stock();
   assert.equal((await request("")).status, 400);
   assert.equal((await request("find")).status, 200);
+  assert.deepEqual(stock(), initial);
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
     2,
