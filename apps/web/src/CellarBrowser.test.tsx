@@ -75,24 +75,22 @@ afterEach(() => {
 test("stock shows distinct title fields and actual numbers, with full IDs still searchable", async () => {
   render(<CellarBrowser request={request} />);
   fireEvent.click(await screen.findByRole("button", { name: "Stock" }));
-  expect(screen.getByText("Rosé · Reserve 2019")).toBeDefined();
-  expect(screen.getByText("Bar")).toBeDefined();
-  expect(screen.getByText("750 mL")).toBeDefined();
-  expect(screen.getByText("1 reserved")).toBeDefined();
+  screen.getByText("Rosé · Reserve 2019");
+  screen.getByText("Bar");
+  screen.getByText("750 mL");
+  screen.getByText("1 reserved");
   expect(screen.queryByText(/bottle_4/u)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
-  expect(
-    screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" }),
-  ).toBeDefined();
+  screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" });
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Search stock"), {
     target: { value: "Rosé Reserve 2019" },
   });
-  expect(screen.getByText("3 bottles")).toBeDefined();
+  screen.getByText("3 bottles");
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Reserve Rosé" } });
-  expect(screen.getByText("3 bottles")).toBeDefined();
+  screen.getByText("3 bottles");
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "bottle_402" } });
-  expect(screen.getByText("1 bottle")).toBeDefined();
+  screen.getByText("1 bottle");
 });
 
 test("bottle history resolves destinations at the move and retains unknown location IDs", async () => {
@@ -118,8 +116,8 @@ test("bottle history resolves destinations at the move and retains unknown locat
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
   fireEvent.click(screen.getByRole("button", { name: "Show history" }));
-  expect(await screen.findByText(/Moved to Rack/u)).toBeDefined();
-  expect(screen.getByText(/Added to stock · Unknown location \(lost\)/u)).toBeDefined();
+  await screen.findByText(/Moved to Rack/u);
+  screen.getByText(/Added to stock · Unknown location \(lost\)/u);
 });
 
 test("intake distinguishes otherwise identical choices without truncating their saved IDs", async () => {
@@ -128,18 +126,14 @@ test("intake distinguishes otherwise identical choices without truncating their 
   fireEvent.change(await screen.findByLabelText("Search catalogue"), {
     target: { value: "Reserve Rosé" },
   });
-  expect(screen.getByRole("option", { name: "Rosé · 2019 · Reserve" })).toBeDefined();
+  screen.getByRole("option", { name: "Rosé · 2019 · Reserve" });
   const second = await screen.findByRole("checkbox", {
     name: "Rosé · 2019 · Reserve · Bar · 750 mL · 2 of 2",
   });
-  expect(
-    screen.getByRole("checkbox", { name: "Rosé · 2019 · Reserve · Bar · 750 mL · 1 of 2" }),
-  ).toBeDefined();
-  expect(
-    screen.getByRole("checkbox", {
-      name: "Rosé · 2019 · Reserve · Bar · Position Back · No. 17 · 750 mL · Reserved",
-    }),
-  ).toBeDefined();
+  screen.getByRole("checkbox", { name: "Rosé · 2019 · Reserve · Bar · 750 mL · 1 of 2" });
+  screen.getByRole("checkbox", {
+    name: "Rosé · 2019 · Reserve · Bar · Position Back · No. 17 · 750 mL · Reserved",
+  });
   fireEvent.click(second);
   expect(JSON.parse(sessionStorage.getItem(key) ?? "null")).toMatchObject({
     draft: { groups: [{ selected: ["bottle_402"] }] },
@@ -173,17 +167,17 @@ test("catalogue and stock distinguish releases by brand and producer, without tr
     })),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
-  expect(screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" })).toBeDefined();
-  expect(screen.getByRole("option", { name: "Grove · Grove Estate · Rosé · 2019" })).toBeDefined();
+  screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" });
+  screen.getByRole("option", { name: "Grove · Grove Estate · Rosé · 2019" });
   fireEvent.change(screen.getByLabelText("Search catalogue"), {
     target: { value: "Cedar Estate" },
   });
   expect(screen.queryByRole("option", { name: /Grove/u })).toBeNull();
-  expect(screen.getByRole("option", { name: /Cedar/u })).toBeDefined();
+  screen.getByRole("option", { name: /Cedar/u });
   fireEvent.click(screen.getByRole("button", { name: "Stock" }));
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Grove" } });
-  expect(screen.getByText("1 bottle")).toBeDefined();
-  expect(screen.getByText(/Grove Estate/u)).toBeDefined();
+  screen.getByText("1 bottle");
+  screen.getByText(/Grove Estate/u);
 });
 
 test("literal separators and catalogue suffixes cannot impersonate stock or correction labels", async () => {
@@ -197,9 +191,7 @@ test("literal separators and catalogue suffixes cannot impersonate stock or corr
   fireEvent.click(
     await screen.findByRole("button", { name: /Hill · Catalogue brand \(1\) · 750 mL/u }),
   );
-  expect(
-    screen.getByRole("dialog", { name: "Red Hill · Catalogue brand (1) · 750 mL" }),
-  ).toBeDefined();
+  screen.getByRole("dialog", { name: "Red Hill · Catalogue brand (1) · 750 mL" });
   fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
   expect(screen.getByRole("option", { name: "Red Hill · · Catalogue printed (1)" })).toHaveProperty(
     "value",
@@ -217,7 +209,7 @@ test("stock and corrections distinguish a vintage printed in the name from a str
     { id: "dated", name: "Red", details: { vintage: 2021, origin: "Vale" } },
   ]);
   const search = await screen.findByLabelText("Search stock");
-  expect(screen.getByRole("button", { name: /Red 2021.*Hill/u })).toBeDefined();
+  screen.getByRole("button", { name: /Red 2021.*Hill/u });
   fireEvent.change(search, { target: { value: "bottle_dated" } });
   fireEvent.click(screen.getByRole("button", { name: /Red\s2021.*Vale/u }));
   expect(screen.getByRole("dialog", { name: /Red\s2021.*Vale · 750 mL/u }).textContent).toContain(
@@ -255,7 +247,7 @@ test("switching reviews cannot bypass upload recovery", async () => {
   render(<CellarBrowser request={request} />);
   fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
   fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
-  expect(screen.getByRole("button", { name: "Retry upload" })).toBeDefined();
+  screen.getByRole("button", { name: "Retry upload" });
   expect(sessionStorage.getItem(key)).toContain(upload.id);
 });
 
@@ -283,21 +275,21 @@ test("Stock filters count the matching bottles and show only retained images lin
   expect(screen.getByRole("link").getAttribute("href")).toBe(
     "/api/cellar/media?size=original&evidenceId=" + photo.id,
   );
-  expect(screen.getByText(/Shared photos/u)).toBeDefined();
+  screen.getByText(/Shared photos/u);
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.change(screen.getByRole("combobox", { name: "Availability" }), {
     target: { value: "reserved" },
   });
-  expect(screen.getByText("1 bottle")).toBeDefined();
-  expect(screen.getByText("Bar · Position Back · No. 17")).toBeDefined();
+  screen.getByText("1 bottle");
+  screen.getByText("Bar · Position Back · No. 17");
   expect(screen.queryByRole("img")).toBeNull();
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
     target: { value: "unplaced" },
   });
-  expect(screen.getByText("0 bottles · Unplaced")).toBeDefined();
+  screen.getByText("0 bottles · Unplaced");
   fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
-  expect(screen.getByText("3 bottles")).toBeDefined();
+  screen.getByText("3 bottles");
 });
 
 test("a remembered location opens Stock, while an explicit location edit resumes intake", async () => {
@@ -354,7 +346,7 @@ test("one release shows a location breakdown and chooses an exact bottle from th
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), {
     target: { value: "id:box" },
   });
-  expect(screen.getByText("2 bottles · Box")).toBeDefined();
+  screen.getByText("2 bottles · Box");
   expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Pinot Noir\s2021/u }));
   const options = screen.getByRole("group", { name: "Choose a bottle" }).querySelectorAll("button");
@@ -365,11 +357,11 @@ test("one release shows a location breakdown and chooses an exact bottle from th
   );
   fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Shelf" } });
-  expect(screen.getByText("1 bottle")).toBeDefined();
+  screen.getByText("1 bottle");
   fireEvent.click(screen.getByRole("button", { name: /Pinot Noir\s2021/u }));
   fireEvent.click(screen.getByRole("button", { name: "Add more" }));
   expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "shelf");
-  expect(screen.getByRole("option", { name: "North Ridge · Pinot Noir · 2021" })).toBeDefined();
+  screen.getByRole("option", { name: "North Ridge · Pinot Noir · 2021" });
 });
 
 test("Locations opens the complete in-stock set by ID, including empty and unplaced, without a new request", async () => {
@@ -410,17 +402,17 @@ test("Locations opens the complete in-stock set by ID, including empty and unpla
   ] as const) {
     fireEvent.click(screen.getByRole("button", { name: "Locations" }));
     fireEvent.click(screen.getByRole("button", { name: place + " " + count }));
-    expect(screen.getByText(count + " · " + place)).toBeDefined();
+    screen.getByText(count + " · " + place);
     expect(screen.getByLabelText("Search stock")).toHaveProperty("value", "");
-    if (place === "Bar (1)") expect(screen.getByText("1 reserved")).toBeDefined();
-    if (place === "Bar (2)") expect(screen.getByText("Bar (2) · Lot ABC")).toBeDefined();
-    if (place === "Unplaced") expect(screen.getByText("Unidentified")).toBeDefined();
+    if (place === "Bar (1)") screen.getByText("1 reserved");
+    if (place === "Bar (2)") screen.getByText("Bar (2) · Lot ABC");
+    if (place === "Unplaced") screen.getByText("Unidentified");
   }
   fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
-  expect(screen.getByText("5 bottles")).toBeDefined();
+  screen.getByText("5 bottles");
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "void_entry" } });
   fireEvent.click(screen.getByRole("button", { name: /Voided/u }));
-  expect(screen.getByText("Bottle ID · void_entry")).toBeDefined();
+  screen.getByText("Bottle ID · void_entry");
   expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
   expect(calls).toBe(1);
 });
@@ -443,7 +435,7 @@ test("catalogue search uses release details in any order without assigning an id
   fireEvent.change(screen.getByLabelText("Search catalogue"), {
     target: { value: "rhone 2021 rose SYRAH" },
   });
-  expect(screen.getByRole("option", { name: "Rosé · 2021" })).toBeDefined();
+  screen.getByRole("option", { name: "Rosé · 2021" });
   expect(screen.getByRole("combobox", { name: "Identity" })).toHaveProperty("value", "");
   fireEvent.change(screen.getByLabelText("Search catalogue"), { target: { value: "rose 2020" } });
   expect(screen.queryByRole("option", { name: "Rosé · 2021" })).toBeNull();
@@ -454,11 +446,11 @@ test("changing bottle discards a consumption confirmation even when the labels a
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
   fireEvent.click(screen.getByRole("button", { name: "Drink" }));
-  expect(screen.getByRole("button", { name: "Confirm consumed" })).toBeDefined();
+  screen.getByRole("button", { name: "Confirm consumed" });
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 2 of 2" }));
   expect(screen.queryByRole("button", { name: "Confirm consumed" })).toBeNull();
-  expect(screen.getByText("Bottle ID · bottle_402")).toBeDefined();
+  screen.getByText("Bottle ID · bottle_402");
   expect(screen.queryByText("Bottle ID · bottle_401")).toBeNull();
 });
 
@@ -514,10 +506,10 @@ test("a recognised photo opens its exact release even when the producer includes
   );
   await screen.findByText("In your catalogue · Estate 1877 · Shiraz · 2020");
   fireEvent.click(screen.getByRole("button", { name: "Search stock" }));
-  expect(screen.getByRole("heading", { name: "2 bottles" })).toBeDefined();
-  expect(screen.getByRole("button", { name: /Shiraz/u })).toBeDefined();
+  screen.getByRole("heading", { name: "2 bottles" });
+  screen.getByRole("button", { name: /Shiraz/u });
   fireEvent.click(screen.getByRole("button", { name: "Clear photo match" }));
-  expect(screen.getByRole("heading", { name: "3 bottles" })).toBeDefined();
+  screen.getByRole("heading", { name: "3 bottles" });
 });
 
 test("a claimed photo never offers voided bottles for identification or re-addition", async () => {
@@ -534,7 +526,7 @@ test("a claimed photo never offers voided bottles for identification or re-addit
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByLabelText("Quantity")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Add \d/u })).toBeNull();
-  expect(screen.getByText(/No bottles available to identify/u)).toBeDefined();
+  screen.getByText(/No bottles available to identify/u);
   expect(() => batch(draft, { ...workspace, data })).toThrow(/Select the exact bottles/u);
   fireEvent.click(screen.getByRole("button", { name: "Photos" }));
   await screen.findByText(/No bottles available to identify/u);
@@ -591,10 +583,10 @@ test("the same markings distinguish a position from a number and show lot and op
   render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   const labels = [/Position 17/u, /No\. 17/u, /Lot A.*Opened.*Reserved/u];
-  for (const name of labels) expect(screen.getByRole("button", { name })).toBeDefined();
+  for (const name of labels) screen.getByRole("button", { name });
   fireEvent.click(screen.getByRole("button", { name: "Photos" }));
   fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
-  for (const name of labels) expect(screen.getByRole("checkbox", { name })).toBeDefined();
+  for (const name of labels) screen.getByRole("checkbox", { name });
 });
 
 test("retains a distinguishable choice through search and confirms the selected region", async () => {
@@ -616,10 +608,10 @@ test("retains a distinguishable choice through search and confirms the selected 
   fireEvent.change(identity, { target: { value: "rhone" } });
   fireEvent.change(search, { target: { value: "bordeaux" } });
   expect(identity).toHaveProperty("value", "rhone");
-  expect(screen.getByRole("option", { name: /Rhône · Syrah/u })).toBeDefined();
-  expect(screen.getByRole("option", { name: /Bordeaux · Merlot/u })).toBeDefined();
-  expect(screen.getByText(/1 × Reserve · 2021 · Rhône/u)).toBeDefined();
-  expect(screen.getByText(/outside.*results/iu)).toBeDefined();
+  screen.getByRole("option", { name: /Rhône · Syrah/u });
+  screen.getByRole("option", { name: /Bordeaux · Merlot/u });
+  screen.getByText(/1 × Reserve · 2021 · Rhône/u);
+  screen.getByText(/outside.*results/iu);
   const save = screen.getByRole("button", { name: "Add 1 bottle" });
   expect(save).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "Keep selection" }));
@@ -628,14 +620,14 @@ test("retains a distinguishable choice through search and confirms the selected 
   fireEvent.change(search, { target: { value: "bordeaux" } });
   fireEvent.change(identity, { target: { value: "bordeaux" } });
   expect(save).toHaveProperty("disabled", false);
-  expect(screen.getByText(/1 × Reserve · 2021 · Bordeaux/u)).toBeDefined();
+  screen.getByText(/1 × Reserve · 2021 · Bordeaux/u);
 });
 
 test("the confirmation names the recorded bottle and excludes unsaved corrections", async () => {
   render(<CellarBrowser request={request} />);
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 2 of 2" }));
-  expect(screen.getByRole("dialog")).toBeDefined();
+  screen.getByRole("dialog");
   fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
   fireEvent.change(screen.getByLabelText("Correct identity"), { target: { value: "" } });
   expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
