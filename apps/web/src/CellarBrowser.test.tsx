@@ -2,7 +2,14 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
-import { batch, distinguish, fresh, group, type Workspace } from "./cellar-intake.ts";
+import {
+  batch,
+  distinguish,
+  fresh,
+  group,
+  type Beverage,
+  type Workspace,
+} from "./cellar-intake.ts";
 
 // jsdom has no native modal lifecycle. The browser trial exercises focus, Escape and the backdrop.
 beforeAll(() => {
@@ -90,32 +97,24 @@ test("stock shows distinct title fields and actual numbers, with full IDs still 
 
 test("bottle history resolves destinations at the move and retains unknown location IDs", async () => {
   const id = "bottle_401";
+  const place = { type: "location", id: "bar", before: null, after: { name: "Rack" } };
+  const lost = { locationId: "lost" };
   const operations = history.parse(
     [
-      [{ type: "bottle", id, before: null, after: { locationId: "lost" } }],
-      [
-        { type: "bottle", id, before: { locationId: "lost" }, after: { locationId: "bar" } },
-        { type: "location", id: "bar", before: null, after: { name: "Rack" } },
-      ],
-      [{ type: "location", id: "bar", before: { name: "Rack" }, after: { name: "Bar" } }],
+      [{ type: "bottle", id, before: null, after: lost }],
+      [{ type: "bottle", id, before: lost, after: { locationId: "bar" } }, place],
+      [{ ...place, before: place.after, after: { name: "Bar" } }],
     ].map((changes, i) => ({
       id: String(i),
       revision: "r" + i,
-      recordedAt: "2026-01-0" + (i + 1) + "T00:00:00Z",
+      recordedAt: "2026-01-01T00:00:00Z",
       changes,
     })),
   );
-  render(
-    <CellarBrowser
-      request={async (url) =>
-        Response.json(
-          typeof url === "string" && url.endsWith("?bottleId=" + id)
-            ? { entries: bottleHistory(operations, id) }
-            : workspace,
-        )
-      }
-    />,
-  );
+  const entries = bottleHistory(operations, id);
+  const fetchHistory = async (url: RequestInfo | URL) =>
+    Response.json(url === "/api/cellar?bottleId=" + id ? { entries } : workspace);
+  render(<CellarBrowser request={fetchHistory} />);
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
   fireEvent.click(screen.getByRole("button", { name: "Show history" }));
@@ -147,29 +146,31 @@ test("intake distinguishes otherwise identical choices without truncating their 
   });
 });
 
-test("catalogue and stock distinguish releases by brand and producer, without treating an importer as the producer", async () => {
-  const beverages = ["Cedar", "Grove"].map((brand, i) => ({
-    id: "wine" + i,
-    name: "Rosé",
-    bottleIds: [],
-    details: {
-      brand,
-      vintage: 2019,
-      parties: [
-        { name: brand + " Estate", role: "producer" },
-        { name: "Merchant", role: "importer" },
-      ],
-    },
+function renderStock(releases: Omit<Beverage, "bottleIds">[]) {
+  const beverages = releases.map((v) => ({ ...v, bottleIds: ["bottle_" + v.id] }));
+  const bottles = beverages.map(({ id, bottleIds: [bottleId] }) => ({
+    ...workspace.data.bottles[0],
+    id: bottleId,
+    beverageId: id,
   }));
-  const bottles = workspace.data.bottles
-    .slice(0, 2)
-    .map((b, i) => ({ ...b, beverageId: "wine" + i }));
-  render(
-    <CellarBrowser
-      request={async () =>
-        Response.json({ ...workspace, data: { ...workspace.data, beverages, bottles } })
-      }
-    />,
+  const data = { ...workspace.data, beverages, bottles };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+}
+
+test("catalogue and stock distinguish releases by brand and producer, without treating an importer as the producer", async () => {
+  renderStock(
+    ["Cedar", "Grove"].map((brand, i) => ({
+      id: "wine" + i,
+      name: "Rosé",
+      details: {
+        brand,
+        vintage: 2019,
+        parties: [
+          { name: brand + " Estate", role: "producer" },
+          { name: "Merchant", role: "importer" },
+        ],
+      },
+    })),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
   expect(screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" })).toBeDefined();
@@ -185,45 +186,42 @@ test("catalogue and stock distinguish releases by brand and producer, without tr
   expect(screen.getByText(/Grove Estate/u)).toBeDefined();
 });
 
-test("a literal separator cannot impersonate the maker and size in a stock button", async () => {
-  const beverages = [
-    { id: "brand", name: "Red", details: { brand: "Hill" }, bottleIds: ["bottle_401"] },
-    { id: "printed", name: "Red Hill ·", details: null, bottleIds: ["bottle_402"] },
-  ];
-  const bottles = workspace.data.bottles.slice(0, 2).map((b, i) => ({
-    ...b,
-    beverageId: i === 0 ? "brand" : "printed",
-  }));
-  const data = { ...workspace.data, beverages, bottles };
-  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
-  await screen.findByLabelText("Search stock");
-  fireEvent.click(screen.getByRole("button", { name: /Hill · Catalogue brand · 750 mL/u }));
-  expect(screen.getByRole("dialog", { name: "Red Hill · Catalogue brand · 750 mL" })).toBeDefined();
-  expect(screen.getByRole("button", { name: /Catalogue printed · 750 mL/u })).toBeDefined();
+test("literal separators and catalogue suffixes cannot impersonate stock or correction labels", async () => {
+  renderStock([
+    { id: "brand", name: "Red", details: { brand: "Hill" } },
+    { id: "printed", name: "Red Hill ·", details: null },
+    { id: "maker", name: "Red", details: { brand: "Hill · Catalogue brand" } },
+    { id: "literal", name: "Red Hill · · Catalogue printed", details: null },
+    { id: "unknown", name: "Unidentified", details: null },
+  ]);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Hill · Catalogue brand \(1\) · 750 mL/u }),
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Red Hill · Catalogue brand (1) · 750 mL" }),
+  ).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+  expect(screen.getByRole("option", { name: "Red Hill · · Catalogue printed (1)" })).toHaveProperty(
+    "value",
+    "printed",
+  );
+  expect(screen.getByRole("option", { name: "Unidentified · Catalogue unknown" })).toHaveProperty(
+    "value",
+    "unknown",
+  );
 });
 
 test("stock and corrections distinguish a vintage printed in the name from a structured year", async () => {
-  const beverages = [
-    { id: "printed", name: "Red 2021", details: { origin: "Hill" }, bottleIds: ["bottle_401"] },
-    {
-      id: "dated",
-      name: "Red",
-      details: { vintage: 2021, origin: "Vale" },
-      bottleIds: ["bottle_402"],
-    },
-  ];
-  const bottles = workspace.data.bottles.slice(0, 2).map((b, i) => ({
-    ...b,
-    beverageId: i === 0 ? "printed" : "dated",
-  }));
-  const data = { ...workspace.data, beverages, bottles };
-  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  renderStock([
+    { id: "printed", name: "Red 2021", details: { origin: "Hill" } },
+    { id: "dated", name: "Red", details: { vintage: 2021, origin: "Vale" } },
+  ]);
   const search = await screen.findByLabelText("Search stock");
   expect(screen.getByRole("button", { name: /Red 2021.*Hill/u })).toBeDefined();
-  fireEvent.change(search, { target: { value: "bottle_402" } });
+  fireEvent.change(search, { target: { value: "bottle_dated" } });
   fireEvent.click(screen.getByRole("button", { name: /Red\s2021.*Vale/u }));
   expect(screen.getByRole("dialog", { name: /Red\s2021.*Vale · 750 mL/u }).textContent).toContain(
-    "bottle_402",
+    "bottle_dated",
   );
   fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
   expect(screen.getByLabelText("Correct identity")).toHaveProperty("value", "dated");
@@ -233,21 +231,25 @@ test("stock and corrections distinguish a vintage printed in the name from a str
   );
 });
 
-test("opening the same photo review resumes edits, and switching reviews cannot bypass upload recovery", async () => {
-  const draft = {
-    ...fresh(),
-    captureId,
-    note: "Check vintage",
-    evidenceIds: workspace.data.evidence.map((e) => e.id),
-  };
-  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const page = render(<CellarBrowser request={request} />);
+test("reopening a capture keeps edits but replaces withdrawn retry inputs with active photos", async () => {
+  const [photo] = workspace.data.evidence;
+  if (!photo) throw new Error("Missing test photo");
+  const withdrawn = { ...photo, id: crypto.randomUUID(), withdrawn: true };
+  const data = { ...workspace.data, evidence: [withdrawn, photo] };
+  const draft = { ...fresh(), captureId, note: "Check vintage" };
+  const pending = { ...draft, evidenceIds: [withdrawn.id], launch: crypto.randomUUID() };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: pending }));
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
   fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
   fireEvent.click(await screen.findByRole("button", { name: "Identify 3 recorded" }));
-  expect(screen.getByLabelText<HTMLTextAreaElement>("Correction or review note").value).toBe(
-    "Check vintage",
-  );
-  page.unmount();
+  expect(screen.getByLabelText("Correction or review note")).toHaveProperty("value", draft.note);
+  expect(JSON.parse(sessionStorage.getItem(key) ?? "null")).toEqual({
+    revision: "r1",
+    draft: { ...draft, evidenceIds: [photo.id] },
+  });
+});
+
+test("switching reviews cannot bypass upload recovery", async () => {
   const upload = { id: crypto.randomUUID(), extend: true };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: { ...fresh(), upload } }));
   render(<CellarBrowser request={request} />);

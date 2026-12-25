@@ -1,12 +1,5 @@
 import { expect, test } from "vitest";
-import {
-  catalogueDisplay,
-  makerStyles,
-  title,
-  type Beverage,
-  type Bottle,
-  type Workspace,
-} from "./cellar-intake.ts";
+import { makerStyles, title, type Beverage, type Bottle, type Workspace } from "./cellar-intake.ts";
 import { initialFilters, stock } from "./cellar-stock.ts";
 
 function bottle(id: string, fields: Partial<Bottle> = {}): Bottle {
@@ -231,25 +224,6 @@ test("finds terms in any order on one bottle, restricting years to releases and 
   expect(search("bar rear")).toEqual([]);
   expect(search("bottle_95")).toEqual([]);
   expect(search("bottle_952")).toEqual(["bottle_952"]);
-});
-
-test("catalogue IDs distinguish stock and selections even when a label already uses the suffix", () => {
-  const labels = catalogueDisplay([
-    { id: "a", name: "Red", details: null, bottleIds: [] },
-    { id: "b", name: "Red", details: null, bottleIds: [] },
-    { id: "literal", name: "Red · Catalogue a", details: null, bottleIds: [] },
-    { id: "maker", name: "Red", details: { brand: "Catalogue a" }, bottleIds: [] },
-    { id: "unknown", name: "Unidentified", details: null, bottleIds: [] },
-  ]);
-  const choices = new Set(["Unidentified"]);
-  const rows = new Set(["Unidentified"]);
-  for (const label of labels.values()) {
-    choices.add(label.title);
-    rows.add((label.name + " " + label.maker).trim());
-  }
-  expect(choices.size).toBe(6);
-  expect(rows.size).toBe(6);
-  expect(labels.get("a")?.maker).toContain("Catalogue a");
 });
 
 test("generated location suffixes cannot impersonate an existing location name", () => {
