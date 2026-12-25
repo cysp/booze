@@ -322,6 +322,8 @@ function appendStock(
     if (identify && g.beverage === "")
       throw new Error("Choose an identity for the selected bottles.");
     const volume = Number(g.size);
+    if (g.size !== "" && (!Number.isFinite(volume) || volume <= 0))
+      throw new Error("Enter a positive size in mL.");
     const beverageId = resolveBeverage(g, names, actions);
     const identity = { beverageId, ...(beverageId === null ? {} : g.source) };
     if (identify) {
@@ -346,9 +348,6 @@ function appendStock(
 }
 function resolveBeverage(g: Allocation, names: Map<string, number>, actions: CellarAction[]) {
   const name = g.name.trim();
-  const volume = Number(g.size);
-  if (g.size !== "" && (!Number.isFinite(volume) || volume <= 0))
-    throw new Error("Enter a positive size in mL.");
   let beverageId: string | { created: number } | null = g.beverage || null;
   if (g.beverage === "new") {
     if (name === "") throw new Error("Describe the new beverage.");

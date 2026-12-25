@@ -4,9 +4,9 @@ import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
 import { fresh, group, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
-import { MAX_CAPTURE_FILES } from "./capture-files.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
+const MAX_CAPTURE_FILES = 4;
 const review = z.object({
   readingId: z.uuid(),
   failed: z.boolean(),

@@ -19,11 +19,9 @@ export function wording(text: string): string {
     .replaceAll(/\s+/gu, " ")
     .trim();
 }
-export function matchesTitle(v: Beverage | undefined, query: string, details = ""): boolean {
+export function matchesTitle(v: Beverage, query: string): boolean {
   const search = wording(query);
-  if (!search) return true;
-  const matches = (text: string) => wording(text + " " + details).includes(search);
-  if (!v) return matches("Unidentified");
+  const matches = (text: string) => wording(text + " ").includes(search);
   return matches(title(v)) || matches(catalogueTitle(v)) || matches(releaseName(v));
 }
 function contains(text: string, name: string) {
