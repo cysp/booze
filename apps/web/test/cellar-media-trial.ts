@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
-import { mcpCalls } from "./mcp.ts";
+import { mcpCall } from "./mcp.ts";
 
 const inspect = `({evidence,readings})=>({
  evidence:evidence.map(({id,captureId,recordedAt,bottleIds})=>({id,captureId,recordedAt,bottleIds})),
@@ -38,11 +38,7 @@ export async function exerciseMedia(
   owner: string,
   rows: (sql: string) => unknown[],
 ): Promise<void> {
-  const call = async (tool: string, args: object) => {
-    const [r] = await mcpCalls(url, owner, [{ tool, arguments: args }]);
-    assert.ok(r);
-    return r;
-  };
+  const call = async (tool: string, args: object) => mcpCall(url, owner, tool, args);
   const labels: { name: string; mimeType: string; buffer: Buffer }[] = [];
   for (const label of ["Producer Reserve 2020", "Estate Red · Back lot 17"]) {
     await page.setContent(`<h1>${label}</h1>`);

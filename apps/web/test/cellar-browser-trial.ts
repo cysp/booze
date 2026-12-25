@@ -459,29 +459,32 @@ async function delayed(
   await page.goto("/");
   await button(page, "Add bottles").click();
   const hold = Promise.withResolvers<boolean>();
-  const arrived = Promise.withResolvers<boolean>();
-  const delivered = Promise.withResolvers<boolean>();
+  let arrived = false;
+  let delivered = false;
   await page.route(
     "**/media?readingId=*",
     async (route) => {
       const response = await route.fetch();
-      arrived.resolve(true);
+      arrived = true;
       await hold.promise;
       await route.fulfill({ response });
-      delivered.resolve(true);
+      delivered = true;
     },
     { times: 1 },
   );
-  await page.getByLabel("Choose photos").setInputFiles(label);
-  await expect(page.getByText(/Reading label…/u)).toBeVisible();
-  await arrived.promise;
-  await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Tea" });
-  await button(page, "Add 1 bottle").click();
-  await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
   const search = page.getByLabel("Search catalogue");
-  await search.fill("Next bottle");
-  hold.resolve(true);
-  await delivered.promise;
+  try {
+    await page.getByLabel("Choose photos").setInputFiles(label);
+    await expect(page.getByText(/Reading label…/u)).toBeVisible();
+    await expect.poll(() => arrived).toBe(true);
+    await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Tea" });
+    await button(page, "Add 1 bottle").click();
+    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await search.fill("Next bottle");
+  } finally {
+    hold.resolve(true);
+  }
+  await expect.poll(() => delivered).toBe(true);
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("Next bottle");
   await expect(page.getByText("On the label")).toHaveCount(0);

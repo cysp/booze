@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 
 import { exerciseMedia } from "../test/cellar-media-trial.ts";
 import { seedScale, exerciseScale } from "../test/cellar-scale-trial.ts";
-import { mcpCalls } from "../test/mcp.ts";
+import { mcpCall } from "../test/mcp.ts";
 
 const intake = `()=>[
   {kind:"create",type:"location",fields:{name:"Garage"}},
@@ -156,8 +156,7 @@ function rows(sql: string) {
 async function exercise(port: number) {
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
   const call = async (tool: string, args: object) => {
-    const [reply] = await mcpCalls(url, owner, [{ tool, arguments: args }]);
-    assert.ok(reply);
+    const reply = await mcpCall(url, owner, tool, args);
     assert.doesNotMatch(JSON.stringify(reply), /dinner|second/u);
     return reply;
   };
@@ -266,7 +265,7 @@ async function exercise(port: number) {
     await reserve(second, null, "r3");
     const reviewed = await review("r4");
     // Drop the reply and prove commit independently before retrying in a fresh app server.
-    await mcpCalls(url, owner, [{ tool: "cellar.write", arguments: reviewed }]);
+    await mcpCall(url, owner, "cellar.write", reviewed);
     const beforeRetry = rows("SELECT id FROM cellar_operations WHERE revision=5");
     assert.equal(beforeRetry.length, 1);
     const history = await call("cellar.read", {

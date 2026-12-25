@@ -8,12 +8,13 @@ const reply = z.object({
   isError: z.boolean().optional(),
 });
 
-// Each group starts a new MCP session. No browser cookies or Codex installation.
-export async function mcpCalls(
+// Each call starts a new MCP session. No browser cookies or Codex installation.
+export async function mcpCall(
   url: URL,
   user: string,
-  calls: { tool: string; arguments: object }[],
-): Promise<z.infer<typeof reply>[]> {
+  name: string,
+  args: object,
+): Promise<z.infer<typeof reply>> {
   assert.equal(url.origin, "http://127.0.0.1:" + url.port);
 
   const client = new Client({ name: "cellar-test", version: "1" });
@@ -21,12 +22,7 @@ export async function mcpCalls(
     await client.connect(
       new StreamableHTTPClientTransport(url, { requestInit: { headers: { "x-dev-user": user } } }),
     );
-    const replies = [];
-    for (const call of calls)
-      replies.push(
-        reply.parse(await client.callTool({ name: call.tool, arguments: { ...call.arguments } })),
-      );
-    return replies;
+    return reply.parse(await client.callTool({ name, arguments: { ...args } }));
   } finally {
     await client.close();
   }
