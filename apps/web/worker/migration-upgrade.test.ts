@@ -161,7 +161,6 @@ function verifyUpgrade(
       const parsed = new DatabaseSync(":memory:");
       try {
         for (const { sql } of definitions) {
-          assert.equal(typeof sql, "string");
           parsed.exec(z.string().parse(sql));
         }
         return Object.fromEntries(

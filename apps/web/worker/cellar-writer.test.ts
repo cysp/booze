@@ -39,7 +39,20 @@ async function fixture(
         `select (select count(*) from cellar_operations) as receipts,(select count(*) from cellar_locations) as locations,(select count(*) from cellar_bottles) as bottles`,
       )
       .get();
-  return { db, context, counts, adapter };
+  function afterBatch(sql: string) {
+    const batch = adapter.batch.bind(adapter);
+    t.mock.method(
+      adapter,
+      "batch",
+      async (statements: D1PreparedStatement[]) => {
+        const rows = await batch(statements);
+        db.exec(sql);
+        return rows;
+      },
+      { times: 1 },
+    );
+  }
+  return { db, context, counts, afterBatch };
 }
 
 await test("stateless review and replay use the same effects, never rerun a committed request", async (t) => {
@@ -180,20 +193,10 @@ await test("the commit checks current access, revision and actual targets after 
       "stale",
     ],
   ] as const) {
-    const { db, context, counts, adapter } = await fixture(t);
+    const { context, counts, afterBatch } = await fixture(t);
     const initial = counts();
     // Change the underlying state after taking the validation snapshot, before commit.
-    const batch = adapter.batch.bind(adapter);
-    t.mock.method(
-      adapter,
-      "batch",
-      async (statements: D1PreparedStatement[]) => {
-        const rows = await batch(statements);
-        db.exec(sql);
-        return rows;
-      },
-      { times: 1 },
-    );
+    afterBatch(sql);
     await assert.rejects(
       writeChange(context, browser([create, move])),
       reason === "permission" ? { status: 403 } : { message: reason },
@@ -935,7 +938,7 @@ await test("all bottle statuses and protected annotations block catalogue deleti
 });
 
 await test("removing two duplicates rechecks shared note subjects within the owner's site", async (t) => {
-  const { context, db, adapter } = await fixture(t);
+  const { context, db, afterBatch } = await fixture(t);
   db.exec(`
     INSERT INTO cellar_beverages(site_id,id,name) VALUES
       ('personal','a','Duplicate A'),('personal','b','Duplicate B'),('other','a','Foreign');
@@ -950,18 +953,8 @@ await test("removing two duplicates rechecks shared note subjects within the own
   const { result } = await previewChange(context, cleanup);
   const reviewed = { ...cleanup, expectedEffects: result.effectsKey };
   // Losing the last surviving subject after validation would turn the note cellar-wide.
-  const batch = adapter.batch.bind(adapter);
-  t.mock.method(
-    adapter,
-    "batch",
-    async (statements: D1PreparedStatement[]) => {
-      const rows = await batch(statements);
-      db.exec(
-        "DELETE FROM cellar_annotation_targets WHERE site_id='personal' AND annotation_id='link' AND ordinal=2",
-      );
-      return rows;
-    },
-    { times: 1 },
+  afterBatch(
+    "DELETE FROM cellar_annotation_targets WHERE site_id='personal' AND annotation_id='link' AND ordinal=2",
   );
   await assert.rejects(writeChange(context, reviewed), /stale/u);
   await assert.rejects(previewChange(context, cleanup), /invalid/u);

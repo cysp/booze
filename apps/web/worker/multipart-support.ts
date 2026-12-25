@@ -18,23 +18,19 @@ function missing(operation: string): never {
 // compete for one terminal state, even when a caller has already sent a request.
 export function multipartBucket(
   hooks: {
-    readonly beforeCreate?: () => void | Promise<void>;
-    readonly beforePart?: UploadHook;
     readonly beforeComplete?: UploadHook;
     readonly afterComplete?: UploadHook;
-    readonly beforeAbort?: UploadHook;
     readonly beforeDelete?: () => void | Promise<void>;
   } = {},
 ): {
   readonly bucket: R2Bucket;
   readonly objects: Map<string, ArrayBuffer>;
-  readonly uploads: Map<string, Upload>;
-  readonly counts: Record<"created" | "parts" | "completed" | "aborted" | "deletes", number>;
+  readonly counts: Record<"created" | "completed" | "deletes", number>;
 } {
   const objects = new Map<string, ArrayBuffer>();
   const metadata = new Map<string, R2MultipartOptions>();
   const uploads = new Map<string, Upload>();
-  const counts = { created: 0, parts: 0, completed: 0, aborted: 0, deletes: 0 };
+  const counts = { created: 0, completed: 0, deletes: 0 };
   function object(key: string) {
     const bytes = objects.get(key);
     return bytes === undefined
@@ -53,11 +49,8 @@ export function multipartBucket(
       async uploadPart(partNumber: number, bytes: ArrayBuffer) {
         const upload = uploads.get(uploadId);
         if (upload === undefined || upload.state !== "pending") missing("uploadPart");
-        await hooks.beforePart?.(upload);
-        if (upload.state !== "pending") missing("uploadPart");
         upload.bytes = bytes.slice(0);
         upload.etag = createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
-        counts.parts += 1;
         return { partNumber, etag: upload.etag };
       },
       async complete(parts: R2UploadedPart[]) {
@@ -77,26 +70,18 @@ export function multipartBucket(
       },
       async abort() {
         const upload = uploads.get(uploadId);
-        if (upload !== undefined) {
-          await hooks.beforeAbort?.(upload);
-          if (upload.state === "pending") upload.state = "aborted";
-        }
-        counts.aborted += 1;
+        if (upload?.state === "pending") upload.state = "aborted";
       },
     };
   }
   const implementation = {
     async createMultipartUpload(key: string, options: R2MultipartOptions = {}) {
-      await hooks.beforeCreate?.();
       const uploadId = crypto.randomUUID();
       uploads.set(uploadId, { key, uploadId, options, state: "pending" });
       counts.created += 1;
       return handle(key, uploadId);
     },
     resumeMultipartUpload: handle,
-    async list() {
-      return { objects: [...objects.keys()].map((key) => object(key)), truncated: false };
-    },
     async head(key: string) {
       return object(key);
     },
@@ -118,7 +103,6 @@ export function multipartBucket(
         metadata.delete(key);
       }
     },
-    // Legacy path retained only to reproduce the unfenced PUT regression.
     async put(key: string, bytes: ArrayBuffer, options: R2MultipartOptions = {}) {
       const upload: Upload = { key, uploadId: "unfenced-put", options, state: "pending", bytes };
       await hooks.beforeComplete?.(upload);
@@ -129,5 +113,5 @@ export function multipartBucket(
     },
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Test bucket implements the image/multipart operations used by capture intake and deletion.
-  return { bucket: implementation as unknown as R2Bucket, objects, uploads, counts };
+  return { bucket: implementation as unknown as R2Bucket, objects, counts };
 }
