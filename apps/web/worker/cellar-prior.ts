@@ -1,4 +1,4 @@
-import { currentViews, head, latestReading } from "./cellar-selection.ts";
+import { currentViews, head, retainedReading } from "./cellar-selection.ts";
 import { sql, and, type SQL } from "drizzle-orm";
 import type { BoozeDatabase } from "@chikachow/booze-db";
 import { z } from "zod";
@@ -206,7 +206,7 @@ export function mediaGuard(
    select 1 from json_each(${JSON.stringify(sources)}) link where not exists(
      select 1 from cellar_evidence where ${inPersonalCellar(scope, sql`cellar_evidence.site_id`)}
        and source='reading' and id=json_extract(link.value,'$.reading')
-       and ready_at is not null and withdrawn_at is null and ${latestReading}
+       and ready_at is not null and ${retainedReading}
        and (json_type(link.value,'$.region') is null or exists(
          select 1 from json_each(cellar_evidence.details_json,'$.result.subjects') s,json_each(s.value,'$.regions') r
          where json(r.value)=json_extract(link.value,'$.region')))
