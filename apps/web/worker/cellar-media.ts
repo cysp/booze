@@ -94,9 +94,12 @@ export async function stagePhotos(
   parent: string | null = null,
   purpose: "retain" | "find" = "retain",
   guide?: CapturePlan,
-  delegation?: { authority: ReturnType<typeof sql> },
+  {
+    authority,
+    readerAvailable = true,
+  }: { authority?: ReturnType<typeof sql>; readerAvailable?: boolean } = {},
 ): Promise<{ captureId: string; evidenceIds: string[]; selection?: z.infer<typeof selection> }> {
-  const origin = delegation ? "codex" : "browser";
+  const origin = authority ? "codex" : "browser";
   const details = await manifest(files, parent, purpose, requestId, origin, guide);
   const { db, scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
@@ -122,20 +125,22 @@ export async function stagePhotos(
     // the entire unfinished request before aborting any registered uploads.
     if (rows.some((row) => row.readyAt === null)) {
       try {
-        if (delegation) await requireOpen(ctx.bucket);
+        if (authority) await requireOpen(ctx.bucket);
         if (guide) {
           const valid =
             purpose === "find"
               ? sql`unixepoch('subsec')*1000<=${Number.parseInt(requestId.slice(0, 13).replace("-", ""), 16) + 900000}`
               : sql`1`;
+          // The manifest records the requested plan. Only publication decides
+          // whether this browser upload can also start a reading.
           await publishSelection(
             ctx,
-            guide,
+            readerAvailable ? guide : { ...guide, mode: "keep" },
             origin,
             targetId,
             rows.map((r) => r.id),
             fingerprint,
-            sql`${valid} and ${delegation?.authority ?? sql`1`}`,
+            sql`${valid} and ${authority ?? sql`1`}`,
           );
         } else
           await db.batch([

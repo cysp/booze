@@ -128,14 +128,9 @@ async function upload(ctx: Media, request: Request) {
     return Response.json(await stagePhotos(ctx, requestId, files, parent, purpose));
   const plan = capturePlan.safeParse(await new Response(header).json().catch(() => null));
   if (!plan.success) throw new ChangeError("invalid");
-  const stored = await stagePhotos(
-    ctx,
-    requestId,
-    files,
-    parent,
-    purpose,
-    ctx.workflow ? plan.data : { ...plan.data, mode: "keep" },
-  );
+  const stored = await stagePhotos(ctx, requestId, files, parent, purpose, plan.data, {
+    readerAvailable: ctx.workflow !== undefined,
+  });
   await dispatch(ctx, ctx.workflow, stored.selection?.readingId);
   return Response.json(stored);
 }
