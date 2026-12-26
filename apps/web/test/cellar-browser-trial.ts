@@ -49,10 +49,13 @@ export async function exerciseBrowser(
     if (withoutReader) {
       await button(page, "Add bottles").click();
       await page.getByLabel("Quantity", { exact: true }).fill("6");
-      const photo = await dropUploadReply(page, label);
+      const {
+        evidenceIds: [photo],
+      } = await dropUploadReply(page, label);
       await page.reload();
       await button(page, "Retry upload").click();
       await expect(page.locator(".status")).toContainText("Recognition unavailable");
+      await keepPhotos(page);
       await expect(button(page, "Add 6 bottles")).toBeDisabled();
       await page
         .getByRole("combobox", { name: "Identity" })
@@ -148,17 +151,24 @@ export async function exerciseBrowser(
     await expect(field("Size (mL)")).toHaveValue("750");
     await click("Add 1 bottle");
     await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await expect(
+      page.getByText("Producer Reserve · 2020 · 750 mL · Rack A · 2 → 3 in stock"),
+    ).toBeVisible();
     assert.deepEqual(
       rows("select count(distinct id) n,count(distinct beverage_id) v from cellar_bottles"),
       [{ n: 3, v: 1 }],
     );
     await field("Quantity").fill("6");
-    const initialId = await dropUploadReply(page, label);
+    const {
+      evidenceIds: [initialId],
+    } = await dropUploadReply(page, label);
     const originals = () =>
       rows(
         "select id from cellar_evidence where source='photo' and ready_at is not null order by id",
       );
-    const retained = originals();
+    const retained = rows(
+      "SELECT id FROM cellar_evidence WHERE source='lookup' AND ready_at IS NOT NULL",
+    );
     assert.deepEqual(retained, [{ id: initialId }]);
     await page.reload();
     await expect(button(page, "Retry upload")).toBeEnabled();
@@ -174,6 +184,7 @@ export async function exerciseBrowser(
     await expect(button(page, "Add 6 bottles")).toHaveCount(0);
     await expect(button(page, "Add 6 × Producer Reserve · 2020 · Rack A")).toBeVisible();
     await field("Identity").selectOption({ label: "Unidentified" });
+    await keepPhotos(page);
     assert.deepEqual(originals(), retained);
     await click("Add 6 bottles");
     await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
@@ -217,12 +228,16 @@ export async function exerciseBrowser(
     const recovery = await context.newPage();
     await recovery.goto("/");
     await button(recovery, "Add bottles").click();
-    const recoveredId = await dropUploadReply(recovery, label);
-    const published = originals();
+    const {
+      evidenceIds: [recoveredId],
+    } = await dropUploadReply(recovery, label);
+    const published = rows(
+      "select id FROM cellar_evidence where source in ('photo','lookup') order by id",
+    );
     await recovery.clock.setFixedTime(Date.now() + 25 * 60 * 60 * 1000);
     await recovery.reload();
     await button(recovery, "Retry upload").click();
-    await expect(recovery.locator(".status")).toContainText("Photos saved.");
+    await keepPhotos(recovery);
     await expect(button(recovery, "Retry upload")).toHaveCount(0);
     await button(recovery, "Photos").click();
     const recovered = recovery.locator(".review").filter({
@@ -241,7 +256,10 @@ export async function exerciseBrowser(
     );
     await recovered.locator("summary").click();
     await expect(recovered.locator("img")).not.toHaveJSProperty("naturalWidth", 0);
-    assert.deepEqual(originals(), published);
+    assert.deepEqual(
+      rows("select id FROM cellar_evidence where source in ('photo','lookup') order by id"),
+      published,
+    );
     process.stdout.write(
       "Verified browser recovery, Add more, six unidentified, keyboard, axe and legacy exclusion.\n",
     );
@@ -260,10 +278,11 @@ async function clickFind(page: Page) {
   await expect(page.getByLabel("Read label")).toHaveAttribute("capture", "environment");
   await button(page, "Back to adding").click();
 }
-async function dropUploadReply(
+type Label = { name: string; mimeType: string; buffer: Buffer };
+export async function dropUploadReply(
   page: Page,
-  label: { name: string; mimeType: string; buffer: Buffer },
-) {
+  label: Label | Label[],
+): Promise<{ captureId: string; evidenceIds: string[] }> {
   // Let the engine send native multipart bytes. WebKit's intercepted
   // request omits the file data when replayed through route.fetch().
   await page.evaluate(() => {
@@ -280,7 +299,13 @@ async function dropUploadReply(
   const response = await published;
   assert.equal(response.status(), 200, await response.text());
   await expect(button(page, "Retry upload")).toBeEnabled();
-  return z.object({ evidenceIds: z.tuple([z.uuid()]) }).parse(await response.json()).evidenceIds[0];
+  return z
+    .object({ captureId: z.uuid(), evidenceIds: z.array(z.uuid()).nonempty() })
+    .parse(await response.json());
+}
+async function keepPhotos(page: Page) {
+  await button(page, "Keep these photos").click();
+  await expect(button(page, "Keep these photos")).toHaveCount(0);
 }
 async function reviewStock(
   page: Page,
@@ -299,7 +324,7 @@ async function reviewStock(
   ].toSorted();
   const existing = rows("select id from cellar_bottles where beverage_id is not null order by id");
   await button(page, "Identify 2 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Saved.");
+  await expect(page.locator(".status")).toHaveText("Identified 2 bottles.");
   assert.deepEqual(rows("select count(*) n,count(beverage_id) known from cellar_bottles"), [
     { n: 9, known: 5 },
   ]);
@@ -311,21 +336,36 @@ async function reviewStock(
   );
   await page.setViewportSize({ width: 1220, height: 880 });
   await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.getByLabel("Choose photos")).toBeEnabled();
   await page.getByLabel("Choose photos").setInputFiles([label, { ...label, name: "second.png" }]);
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
   await accessible(page);
-  await mixed(page, rows);
+  await mixed(page, rows, label);
   await maintain(page, rows);
   await interrupted(page, rows, label);
 }
-async function mixed(page: Page, rows: Rows) {
+async function mixed(page: Page, rows: Rows, label: Label) {
   const quantities = page.getByLabel("Quantity");
   const started = performance.now();
   await button(page, "Choose existing").click();
   await quantities.first().fill("4");
   await button(page, "Review as new").click();
   await quantities.nth(1).fill("3");
-  await button(page, "Read again").click();
+  // Replace the back view only. The recognised front and the physical count stay fixed.
+  const views = () =>
+    z
+      .tuple([z.uuid(), z.uuid()])
+      .parse(
+        rows(
+          "select value from json_each((select details_json->'$.evidenceIds' from cellar_evidence where source='reading' order by rowid desc limit 1))",
+        ).map((row) => z.object({ value: z.uuid() }).parse(row).value),
+      );
+  const [front, back] = views();
+  await page.getByLabel("Retake view 2").setInputFiles(label);
+  await expect(button(page, "Continue without citation").first()).toBeVisible();
+  const [sameFront, newBack] = views();
+  assert.equal(sameFront, front);
+  assert.notEqual(newBack, back);
   const add = button(page, "Add 7 bottles");
   await expect(add).toBeDisabled();
   await button(page, "Continue without citation").first().click();
@@ -333,6 +373,7 @@ async function mixed(page: Page, rows: Rows) {
   await page.getByLabel("Description").fill("Estate Red 2019");
   await page.getByRole("button", { name: /Cite Estate Red.*47%.*94%/u }).click();
   await expect(add).toBeEnabled();
+  await keepPhotos(page);
   await button(page, "Add another group").click();
   await page.getByRole("combobox", { name: "Identity" }).nth(2).selectOption("new");
   await page.getByLabel("Description").nth(1).fill("Tea");
@@ -428,7 +469,7 @@ async function maintain(page: Page, rows: Rows) {
   await button(page, "Move").click();
   await page.getByRole("combobox", { name: "Destination" }).selectOption("");
   await button(page, "Confirm move").click();
-  await expect(page.locator(".status")).toHaveText("Saved.");
+  await expect(page.locator(".status")).toHaveText("Moved 1 bottle.");
   await expect(sheet).toContainText("Unplaced · Bottle");
   await button(page, "Close").click();
   await expect(page.getByRole("button", { name: /Tea/u })).toContainText(
@@ -455,13 +496,23 @@ async function maintain(page: Page, rows: Rows) {
   await button(page, "Photos").click();
   const review = page.locator(".review").filter({ hasText: "12 recorded" });
   await review.locator("summary").first().click();
-  await review.getByRole("combobox").selectOption("withdraw");
-  await button(page, "Confirm withdrawal").click();
-  await expect(review.getByText(/Withdrawn/u)).toBeVisible();
-  await review.getByText(/Withdrawn/u).click();
-  await review.getByRole("combobox").selectOption("removeWithReadings");
+  const impact = page.waitForResponse("**/media?photoId=*");
+  await button(page, "Remove photo").click();
+  const response = await impact;
+  assert.equal(response.status(), 200, await response.text());
+  const { readingIds } = z
+    .object({ readingIds: z.array(z.uuid()).length(2) })
+    .parse(await response.json());
+  await expect(review.getByRole("alert")).toContainText("2 linked readings");
+  for (const id of readingIds) await expect(review.getByText("Reading " + id)).toBeVisible();
   await button(page, "Confirm permanent removal").click();
   await expect(review.getByText(/File removed/u)).toBeVisible();
+  assert.deepEqual(
+    rows(
+      "select id from cellar_evidence where source='reading' and withdrawn_at is not null and details_json->>'result' is null order by id",
+    ),
+    readingIds.toSorted().map((id) => ({ id })),
+  );
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 }]);
 }
 async function interrupted(
@@ -483,22 +534,17 @@ async function interrupted(
     ),
     [{ digest: createHash("sha256").update(label.buffer).digest("hex"), mime: label.mimeType }],
   );
+  await keepPhotos(page);
   await page.getByLabel("Correction or review note").fill("Check vintage again");
   await expect(button(page, "Add 1 bottle")).toBeDisabled();
-  await page.getByText("Investigate later").click();
-  await page.getByLabel("Standing instruction for Codex").fill("Check just the edition");
-  await expect(button(page, "Save for later")).toHaveCount(0);
   await page.reload();
   await expect(page.getByLabel("Correction or review note")).toHaveValue("Check vintage again");
-  await page.getByText("Investigate later").click();
-  await expect(page.getByLabel("Standing instruction for Codex")).toHaveValue(
-    "Check just the edition",
-  );
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 }]);
-  assert.deepEqual(
-    rows("select id from cellar_annotations where json_extract(body_json,'$.instruction')=1"),
-    [],
-  );
+  const corrections = () =>
+    rows(
+      "select id from cellar_annotations where json_extract(body_json,'$.text')='Check vintage again'",
+    );
+  assert.deepEqual(corrections(), []);
   const other = await page.context().newPage();
   await other.goto("/");
   await button(other, "Photos").click();
@@ -512,19 +558,14 @@ async function interrupted(
   await other.getByLabel("Quantity").fill("2");
   await Promise.all([button(page, "Add 1 bottle").click(), button(other, "Add 2 bottles").click()]);
   for (const tab of [page, other])
-    await expect(tab.locator(".status")).toHaveText(/Added [12] bottle|Already added elsewhere/u);
+    await expect(tab.locator(".status")).toHaveText(/Added [12] bottle|Scan already used/u);
   const [winner, loser] = (await page.locator(".status").innerText()).startsWith("Added")
     ? [page, other]
     : [other, page];
-  await expect(loser.locator(".status")).toContainText("Already added elsewhere");
+  await expect(loser.locator(".status")).toContainText("Scan already used");
   await expect(loser.getByRole("button", { name: /^Add [12] bottle/u })).toHaveCount(0);
   const actual = winner === page ? 1 : 2;
-  assert.deepEqual(
-    rows(
-      "select json_extract(body_json,'$.text') wording from cellar_annotations where json_extract(body_json,'$.instruction')=1",
-    ),
-    winner === page ? [{ wording: "Check just the edition" }] : [],
-  );
+  assert.equal(corrections().length, winner === page ? 1 : 0);
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 + actual }]);
   for (const tab of [winner, loser]) await tab.getByText("Recorded bottle IDs").click();
   const committed = await winner.locator("main > details div").allTextContents();
@@ -541,19 +582,26 @@ async function interrupted(
   await expect(page.getByRole("heading", { name: "9 bottles" })).toBeVisible();
   await button(page, "Add bottles").click();
   await button(page, "Dismiss lookup").click();
-  const [lookup] = rows("select capture_id id from cellar_evidence where source='lookup'");
+  const [lookup] = rows(
+    "select capture_id id from cellar_evidence where source='lookup' order by rowid desc limit 1",
+  );
   const lookupId = z.object({ id: z.uuid() }).parse(lookup).id;
   const linked = await page.context().newPage();
   await linked.goto("/?captureId=" + lookupId);
   await button(linked, "Open linked review").click();
   await expect(button(linked, "Keep these photos")).toBeVisible();
   await expect(button(linked, "Search stock")).toBeVisible();
-  await expect(button(linked, "Save for later")).toHaveCount(0);
+  await expect(button(linked, "Use for addition")).toBeVisible();
   await button(linked, "Dismiss lookup").click();
   await linked.close();
-  assert.deepEqual(rows("select count(*) n from cellar_evidence where source='lookup'"), [
-    { n: 1 },
-  ]);
+  assert.deepEqual(
+    rows(
+      "select count(*) n from cellar_evidence where source='lookup' and capture_id='" +
+        lookupId +
+        "'",
+    ),
+    [{ n: 1 }],
+  );
 }
 async function delayed(
   page: Page,
@@ -600,8 +648,8 @@ async function delayed(
   );
   await accessible(page);
   const recorded = () => rows("select id from cellar_evidence where source='reading' order by id");
-  await page.getByLabel("Choose photos").setInputFiles(label);
-  await expect(button(page, "Read again")).toBeVisible();
+  await page.getByLabel("Keep photo only").setInputFiles(label);
+  await expect(button(page, "Read these photos")).toBeVisible();
   const before = recorded().length;
   await page.route(
     "**/api/cellar/media",
@@ -614,7 +662,7 @@ async function delayed(
     },
     { times: 1 },
   );
-  await button(page, "Read again").click();
+  await button(page, "Read these photos").click();
   await expect(page.locator(".status")).toContainText("Could not confirm");
   const saved = recorded();
   assert.equal(saved.length, before + 1);
@@ -723,6 +771,7 @@ async function reviewChoices(
     { beverage_id: null },
   ]);
 
+  await expect(picker).toBeEnabled();
   await picker.setInputFiles(label);
   await expect(button(page, "Add 1 × Producer Reserve · 2020 · Unplaced")).toBeVisible();
   await page.reload();
@@ -772,6 +821,7 @@ async function timeReview(page: Page, rows: Rows) {
     const input = photos[correction ? 1 : 0];
     assert.ok(input);
     const before = rows("select id from cellar_bottles").length;
+    await expect(picker).toBeEnabled();
     const start = performance.now();
     await picker.setInputFiles(input);
     const choose = button(page, "Choose existing");
@@ -830,6 +880,9 @@ async function guideVintage(page: Page, rows: Rows) {
     await button(page, "Add 1 bottle").click();
     await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
     await expect(identity).toHaveValue("");
+    // The receipt precedes the catalogue refresh. setInputFiles can
+    // otherwise fire on a disabled fieldset, unlike the owner's picker.
+    await expect(page.getByLabel("Choose photos")).toBeEnabled();
   }
   const inputs = () =>
     rows(
@@ -890,6 +943,7 @@ async function guideVintage(page: Page, rows: Rows) {
       { year: 2021, n: 1 },
     ],
   );
+  await expect(page.getByLabel("Choose photos")).toBeEnabled();
   await page.getByLabel("Choose photos").setInputFiles(front);
   await button(page, "2021").click();
   await expect(identity.locator("option:checked")).toHaveText("Farm Red · 2021");
@@ -923,6 +977,7 @@ async function draftSizes(
   await expect(button(page, "Confirm my choice")).toBeVisible();
   await identity.selectOption("");
   await expect(button(page, "Confirm my choice")).toHaveCount(0);
+  await keepPhotos(page);
   const { capture } = z
     .object({ capture: z.uuid() })
     .parse(
@@ -934,7 +989,7 @@ async function draftSizes(
   await other.goto("/?captureId=" + capture);
   await button(other, "Review addition").click();
   await other.getByLabel("Retake").setInputFiles(label);
-  await expect(other.locator(".status")).toHaveText("Photos saved.");
+  await keepPhotos(other);
   const winning = await other.getByAltText("Label view 1").getAttribute("src");
   await other.close();
   await page.getByLabel("Quantity").fill("4");
@@ -945,20 +1000,20 @@ async function draftSizes(
   await expect(page.getByLabel("Quantity")).toHaveValue("4");
   await button(page, "Append my photos").click();
   await expect(page.getByAltText("Label view 2")).toBeVisible();
-  await expect(page.locator(".status")).toHaveText("Photos saved.");
-  // Another client withdraws the first view without advancing the selection.
+  await keepPhotos(page);
+  // Another client removes the first view without advancing the selection.
   assert.ok(winning !== null);
   const photoId = new URL(winning, page.url()).searchParams.get("evidenceId");
-  const withdrawal = await page.request.post("/api/cellar/media", {
-    data: { photoId, action: "withdraw", readingIds: [] },
+  const removal = await page.request.post("/api/cellar/media", {
+    data: { photoId, action: "removeWithReadings", readingIds: [] },
   });
-  assert.equal(withdrawal.status(), 200);
-  await page.getByLabel("Keep without reading").setInputFiles(label);
+  assert.equal(removal.status(), 200);
+  await page.getByLabel("Add without reading").setInputFiles(label);
   await expect(button(page, "Replace with my photos")).toBeVisible();
   await expect(button(page, "Append my photos")).toHaveCount(0);
   await page.reload();
   await button(page, "Replace with my photos").click();
-  await expect(page.locator(".status")).toHaveText("Photos saved.");
+  await keepPhotos(page);
   await expect(page.getByAltText("Label view 2")).toHaveCount(0);
   await expect(page.getByLabel("Quantity")).toHaveValue("4");
   await page.getByRole("combobox", { name: "Identity" }).selectOption("new");
@@ -981,7 +1036,7 @@ async function draftSizes(
   await button(second, "Review addition").click();
   await expect(second.getByLabel("Quantity")).toHaveValue("1");
   await second.getByLabel("Retake").setInputFiles(label);
-  await expect(second.locator(".status")).toHaveText("Photos saved.");
+  await keepPhotos(second);
   await second.close();
   await button(page, "Add 6 bottles").click();
   await expect(button(page, "Confirm my choice")).toHaveCount(1);
@@ -1028,7 +1083,7 @@ async function assignSix(page: Page, rows: Rows) {
     await assignments.nth(i).selectOption({ label: "Group " + (i + 1) + " · " + name });
   const confirmed = performance.now();
   await button(page, "Identify 6 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Saved.");
+  await expect(page.locator(".status")).toHaveText("Identified 6 bottles.");
   const saveMs = Math.round(performance.now() - confirmed);
   assert.deepEqual(
     rows(

@@ -1,4 +1,5 @@
 import { pngs } from "./photos.ts";
+import { dropUploadReply } from "./cellar-browser-trial.ts";
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
@@ -9,15 +10,6 @@ const inspect = `({evidence,readings})=>({
  readings:readings.filter(r=>r.current).map(({id,captureId,current,ready,model,evidenceIds})=>
    ({id,captureId,current,ready,model,evidenceIds}))
 })`;
-const identify = `({evidence,readings})=>{
- const candidates=readings.filter(r=>r.ready&&r.current);
- if(candidates.length!==1) throw Error();
- const [reading]=candidates;
- const stock=evidence.find(e=>e.captureId===reading.captureId).bottleIds;
- return [{kind:"create",type:"beverage",fields:{name:"Producer Reserve",details:{vintage:2020}}},
- ...stock.slice(0,2).map(id=>({kind:"update",type:"bottle",id,fields:{beverageId:{created:0},readingId:reading.id}}))];
-}`;
-const duplicate = `()=>[{kind:"create",type:"bottle",fields:{}}]`;
 // A fresh client knows only that it wants the last change and its submission.
 const recover = `({operations,evidence,bottles})=>{
  const {id,revision,affected}=operations.at(-1);
@@ -49,15 +41,63 @@ export async function exerciseMedia(
       buffer: await page.locator("h1").screenshot(),
     });
   }
+  await page.setViewportSize({ width: 360, height: 780 });
   await page.goto(new URL("/", url).href);
   await page.getByRole("button", { name: "Add bottles", exact: true }).click();
-  await page.getByLabel("Choose photos").setInputFiles(labels);
+  let transfers = 0;
+  page.on("request", (request) => {
+    if (request.headers()["content-type"]?.startsWith("multipart/") === true) transfers += 1;
+  });
+  const upload = await dropUploadReply(page, labels);
+  await page.reload();
+  await page.getByRole("button", { name: "Retry upload" }).click();
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
+  assert.equal(transfers, 1);
+  const review = await call("cellar.read", { review: { captureId: upload.captureId } });
+  const { result: selection } = z
+    .object({
+      result: z.object({
+        temporary: z.literal(true),
+        version: z.uuid(),
+        evidenceIds: z.array(z.uuid()),
+        reading: z.object({ id: z.uuid(), status: z.literal("ready") }),
+      }),
+    })
+    .parse(review.structuredContent);
+  assert.deepEqual(selection.evidenceIds, upload.evidenceIds);
+  const recognised = await call("cellar.recognise", {
+    requestId: crypto.randomUUID(),
+    version: selection.version,
+    evidenceIds: selection.evidenceIds,
+    predecessor: selection.reading.id,
+  });
+  assert.partialDeepStrictEqual(recognised.structuredContent, {
+    captureId: upload.captureId,
+    readingId: selection.reading.id,
+    result: selection,
+  });
+  const keep = await call("cellar.keep_photos", {
+    captureId: upload.captureId,
+    version: selection.version,
+    evidenceIds: selection.evidenceIds,
+    readingId: selection.reading.id,
+  });
+  assert.ok(keep.isError !== true, JSON.stringify(keep.content));
   await page.getByLabel("Quantity").fill("6");
   await expect(page.getByRole("button", { name: "Add 6 bottles", exact: true })).toBeDisabled();
   await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Unidentified" });
-  await page.getByRole("button", { name: "Add 6 bottles", exact: true }).click();
-  await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+  await page.route(
+    "**/api/cellar?workspace=1",
+    async (route) => {
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Add 6 bottles", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toHaveText("Added 6 bottles. Refresh failed. Try again.");
+  await expect(page.getByRole("button", { name: "Recover save" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh cellar" })).toBeEnabled();
   await page.getByText("Recorded bottle IDs").click();
   const stock = await page.locator("main > details div").allTextContents();
   assert.equal(stock.length, 6);
@@ -65,7 +105,7 @@ export async function exerciseMedia(
   assert.ok(browser);
   await page.close();
 
-  // No browser IDs enter the first read. The owner has one submission in this fixture.
+  // Start the stock lookup without browser IDs. The owner has one submission in this fixture.
   const snapshot = await call("cellar.read", { datasets, code: inspect });
   assert.doesNotMatch(
     JSON.stringify(snapshot),
@@ -99,6 +139,9 @@ export async function exerciseMedia(
     })
     .parse(snapshot.structuredContent);
   const [{ id: readingId, captureId, evidenceIds }] = result.readings;
+  assert.equal(captureId, upload.captureId);
+  assert.equal(readingId, selection.reading.id);
+  assert.deepEqual(evidenceIds, selection.evidenceIds);
   assert.deepEqual(
     rows("select id from cellar_evidence where source='photo' order by ordinal"),
     evidenceIds.map((id) => ({ id })),
@@ -148,8 +191,7 @@ export async function exerciseMedia(
     captureId,
     requestId: crypto.randomUUID(),
     expectedRevision: "r10",
-    datasets: [],
-    code: duplicate,
+    actions: [{ kind: "create", type: "bottle", fields: {} }],
   });
   assert.equal(loser.isError, true);
   const error = z.object({ text: z.string() }).parse(loser.content[0]);
@@ -162,41 +204,32 @@ export async function exerciseMedia(
       .parse(JSON.parse(error.text)).winner.bottleIds,
     stock,
   );
-  const preview = {
+  const identify = (selectionVersion: string) => ({
     requestId: crypto.randomUUID(),
+    captureId,
     expectedRevision: revision,
-    datasets,
-    code: identify,
-  };
-  const review = await call("cellar.read", { preview });
-  const {
-    result: { effectsKey, effects },
-  } = z
-    .object({
-      result: z.object({
-        effectsKey: z.string(),
-        effects: z.array(z.unknown()).length(3),
-      }),
-    })
-    .parse(review.structuredContent);
-  assert.partialDeepStrictEqual(effects, [
-    {
-      type: "beverage",
-      id: { created: 0 },
-      after: { name: "Producer Reserve", details: { vintage: 2020 } },
-    },
-    ...stock.slice(0, 2).map((id) => ({
-      type: "bottle",
-      id,
-      readingId,
-      before: { beverageId: null },
-      after: { beverageId: { created: 0 } },
-    })),
-  ]);
-  const write = { ...preview, expectedEffects: effectsKey };
-  const mismatch = await call("cellar.write", { ...write, expectedEffects: "0".repeat(64) });
+    actions: [
+      {
+        kind: "create",
+        type: "beverage",
+        fields: { name: "Producer Reserve", details: { vintage: 2020 } },
+      },
+      {
+        kind: "update",
+        type: "bottle",
+        ids: stock.slice(0, 2),
+        selectionVersion,
+        fields: {
+          expectedBeverageId: null,
+          beverageId: { created: 0 },
+          readingId,
+        },
+      },
+    ],
+  });
+  const mismatch = await call("cellar.write", identify(crypto.randomUUID()));
   assert.equal(mismatch.isError, true);
-  assert.deepEqual(mismatch.content, [{ type: "text", text: '{"error":"reviewChanged"}' }]);
+  const write = identify(selection.version);
   const committed = () => rows("select id from cellar_operations where revision>=12");
   assert.deepEqual(committed(), []);
 
@@ -237,6 +270,7 @@ export async function exerciseMedia(
     revision: "r12",
     changed: 3,
     created: [{ index: 0, type: "beverage", id: beverageId }],
+    updated: [{ index: 1, members: [0, 1] }],
   });
   assert.deepEqual(
     rows(
@@ -255,7 +289,7 @@ export async function exerciseMedia(
     { id: readingId },
   ]);
   process.stdout.write(
-    "Verified ordered photos, one reading, rejected review mismatch and fresh recovery of all six bottle IDs before retry.\n",
+    "Verified one upload through a lost reply, explicit Keep, a failed refresh, one reading and six IDs across clients.\n",
   );
 
   // Discard the reply. A fresh client recovers both native views by upload ID.
