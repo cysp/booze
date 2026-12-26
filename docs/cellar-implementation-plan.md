@@ -1,6 +1,6 @@
 # Codex-first cellar implementation checklist
 
-**[Guided intake](#11-guided-intake).** Refresh discovery of native photo import after deployment. Check physical phone behaviour after release and fix issues forward. Follow the [deployment guide](deployment.md#release-sequence) for routine releases.
+**Next up · [12a. Prove one save](#implementation-order-and-stopping-conditions).** Start with six synthetic bottles, a dropped reply and an independent stock count. Work on an isolated branch from fresh main. The [phone and client checks](#11-guided-intake) remain follow-ups.
 
 ## Working through the backlog
 
@@ -12,6 +12,130 @@
 Evidence through 09f describes the earlier development history. Historical links to retired code use the [original draft](https://github.com/cysp/booze/tree/fc65af6f50ea9a8d445c17248584c6ce487c1926). Use the checks at the end of this file for the revised release.
 
 Planning baseline on 22 December 2026 was `192894a5a0619d72aba27dcf3d273eabbf254bc6`. Compare the current target with that baseline before relying on file references. Keep incomplete work on an integration branch with reviewable changes. A merge to main can [apply migrations and deploy automatically](../.github/workflows/deploy.yml#L58).
+
+## 12. One cellar write path
+
+**Agreed target, awaiting implementation.** This section supersedes the write, instruction, retention and interaction decisions in 03–06 and 11 where they differ. Keep their evidence as the record of the earlier releases. The [design](cellar-mcp-design.md), [guided intake](guided-intake.md), [Code Mode](cellar-code-mode.md) and [catalogue](cellar-data-standards.md) still describe the starting point. Update their affected sections with the implementation.
+
+**Read only what is missing, decide in the client, save once.** The browser and Codex choose explicit changes. Booze validates them against the current cellar and returns the outcome. Keep code execution for questions about the data. Spend a model call only when a reading could change the owner's decision or the owner requests one.
+
+Planned against fetched main `16ecd125722c262c3ccc13f640a10c2f7d9282e3` on 27 December 2026. The clean planning checkout `bc664cbfc6b686d1fb658767e83b14f023846436` predates changes to browser recovery, selection checks, test fixtures and the move to `cf`. Use the [current release sequence](deployment.md#release-sequence) on main. All development writes, photos and Workflow calls below use disposable fixtures.
+
+### Start from the owner's decision
+
+| What the owner wants                                              | Shortest interaction                                                                                                                                                                                  | Stop when                                                                                                                                      |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| “What’s in the cellar, in Garage, by Rowlee or made from Arneis?” | Count physical in-stock bottles once. Filter on recorded location, producer or composition. Show unknowns honestly. Use the browser workspace or one bounded Code Mode read over the needed datasets. | The answer is complete, including zero. No photos, purchase details, note bodies or history needed.                                            |
+| “What is this?”                                                   | Answer from visible facts in chat when sufficient. For a cellar match check the catalogue, including sold-out beverages. Browser Find and authorised chat lookup use temporary photos.                | Show the result or one question that changes the choice. Find adds nothing.                                                                    |
+| “Add six of these to Garage.”                                     | Reuse the known beverage or record an unknown. Set quantity once. Use a single save. If a label needs reading, let the owner set quantity and location or finish manually meanwhile.                  | Report the change immediately. Show the count before and after for that beverage, size and location when known, independent of search filters. |
+| “Register this shelf.”                                            | Remember the chosen destination for the next entry. Save each agreed group as it becomes clear. Accept mixed sizes, several beverages or locations in one save when requested.                        | The owner stops. No promised total, persistent session or completion step.                                                                     |
+| “Identify these bottles.”                                         | Select exact unassigned IDs, with or without the original photos. Allow further subsets later. Changing a known identity requires explicit correction intent.                                         | Same physical IDs and stock count.                                                                                                             |
+
+Keep one **bottle** per physical item and one **beverage** per shared identity. A new purchase and a belated registration use the same addition. Record optional per-bottle facts and private unit cost only when known. Never infer an arrival date or divide a case total. A subject is a reading result, a group is an editing convenience and a capture ID coordinates files and duplicate prevention. None requires a new table. A later edit to the beverage affects every assignment. Reassigning selected bottles leaves the beverage unchanged.
+
+### One interface for both clients
+
+| MCP tool               | Work it owns                                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cellar.read`          | Schema, exact lookup, bounded read-only JavaScript and recovery of an upload or current photo decision. Return server revision, observation time and coverage. Only JavaScript reads use the sandbox. |
+| `cellar.write`         | One concrete stock or catalogue change and its receipt. No executable input, guided proposal, media command or hypothetical execution.                                                                |
+| `cellar.import_photos` | Deliver only authorised, ordered native files. Default to temporary. Honour explicit Keep during transfer. Return the upload receipt independently of recognition.                                    |
+| `cellar.recognise`     | Disclose the provider and obtain authority to send these views. Reuse a pending or ready reading. Return a usable result in the same call when ready within the foreground wait.                      |
+| `cellar.view_photo`    | Inspect an authorised image on demand, using a small preview first.                                                                                                                                   |
+| `cellar.keep_photos`   | Retain exactly the selected views and their chosen reading. No inventory revision, copying, second upload or inference.                                                                               |
+
+Browser HTTP and MCP share the [writer](../apps/web/worker/cellar-writer.ts), [selection](../apps/web/worker/cellar-selection.ts), [reading](../apps/web/worker/cellar-reading.ts) and [matching](../apps/web/shared/cellar-match.ts) rules. Keep Clerk verification, MCP client and audience checks, sole ownership and maintenance controls on every applicable path, including retries and jobs.
+
+Camera input can start an authorised reading at publication. Chat can already see the image and can skip transfer or recognition independently. One clear instruction can authorise several steps. Never require a second confirmation of unchanged intent. A handoff shares the acknowledged photos, reading and committed result. Unfinished choices stay in the tab or chat.
+
+### Concrete changes and recovery
+
+Use one strict `{requestId, expectedRevision, actions}` envelope with optional `captureId` for the scan being used. Keep the authenticated client identity server-side. For example, add four half bottles and two full bottles of one new beverage to an existing location. The IDs here are illustrative.
+
+```json
+{
+  "requestId": "428baf90-0920-49e4-b391-161df1fe2982",
+  "expectedRevision": "r7",
+  "actions": [
+    { "kind": "create", "type": "beverage", "fields": { "name": "Estate Red" } },
+    {
+      "kind": "create",
+      "type": "bottle",
+      "quantity": 4,
+      "fields": {
+        "beverageId": { "created": 0 },
+        "locationId": "garage",
+        "netContent": { "value": 375, "unitCode": "MLT" }
+      }
+    },
+    {
+      "kind": "create",
+      "type": "bottle",
+      "quantity": 2,
+      "fields": {
+        "beverageId": { "created": 0 },
+        "locationId": "garage",
+        "netContent": { "value": 750, "unitCode": "MLT" }
+      }
+    }
+  ]
+}
+```
+
+1. **Recover first.** Authenticate and check the request key and exact content before expansion, stale checks, media access or execution. Replay the original receipt even after later changes or expiry. A different body under the same key conflicts. After an uncertain outcome retain the exact submitted request and retry it unchanged. Never use a fresh key to resolve uncertainty.
+2. **Expand once.** Only bottle creation has optional positive integer `quantity` (default one). Bottle updates always use explicit `ids`, even for one bottle, and apply identical changes to every member. Bound the total before allocating. Reject duplicate targets even across actions or unchanged members. A `{created: i}` reference names an earlier, correctly typed singleton at submitted zero-based index `i`. Carry action and member positions through validation, ID resolution, effects and errors. Give a bottle needing its own note or serial its own action.
+3. **Apply facts per record.** Omission preserves, explicit null clears where permitted. Patch named fields inside details and purchases. Replace arrays and value/unit pairs as a whole. Validate the resulting record. Never multiply a bottle number or instance identifier. A shared lot is valid. A move preserves reservations and clears obsolete positions. Departure needs explicit release of a reservation.
+4. **Check intent.** Require `expectedBeverageId` when changing an existing assignment. Null means Identify an in-stock unknown. A correction names the prior beverage. Choosing interchangeable bottles uses deterministic eligible IDs from the read, rechecked by the writer. A whole-shelf move can explicitly include marked, opened or reserved bottles. Never substitute another ID. Keep automatic selection distinct from an explicit target.
+5. **Commit once.** Load the referenced facts and validate each target and only the photo inputs relied on. Recheck ownership, revision, affected facts, photo dependencies and the scan claim inside the atomic D1 batch. A blocker rejects everything. Report its original action and member or the limiting resource. Never split automatically. After a definitive stale rejection, refresh relevant facts and retry with a fresh key only if intent and consequences are unchanged. Ask about the difference otherwise.
+6. **Answer from the receipt.** Store enough in operation effects to reconstruct created IDs by action and changed member positions. Derive unchanged members from the submitted list. Keep the operation ID and revision. A no-op settles its key at the original revision without history or a claim. Report “Moved four. Two were already there.” Count bottles separately from beverage and note effects. A failed refresh cannot turn success into an invitation to resubmit.
+
+### Implementation order and stopping conditions
+
+Use one integration branch. Keep incomplete contracts off main. Start **12a → 12b** and **12c** independently. Join them at **12d → 12e → 12f**. Use the [complexity checks](#complexity-to-challenge-before-adding-anything) to decide whether any additional work is justified.
+
+- [ ] **12a · Prove one save.** Extend the [existing trial](../apps/web/scripts/cellar-move.ts) first. Send one `quantity: 6` action for a known beverage and location through the local MCP client. Implement just that path through the [shared contract](../apps/web/shared/cellar-change.ts), [effects](../apps/web/worker/cellar-effects.ts) and writer.
+  - With the IDs and revision in hand, require one write, zero guest executions, zero uploads, zero provider calls and zero follow-up reads to establish success.
+  - Drop the reply, reconnect and replay. Verify six distinct server IDs, one operation and the original committed revision independently in SQL. Show the same six in Stock. Repeat from browser HTTP against a reset fixture. Exercise a real Codex conversation against an isolated endpoint when available. Record SDK and live-client evidence separately.
+
+- [ ] **12b · Retire the competing write forms.** Make manual entry, [browser groups](../apps/web/src/cellar-intake.ts), Stock and MCP emit the same actions. Reuse the existing calculation and commit, including [prior decisions](../apps/web/worker/cellar-prior.ts). Separate the conversion, removal of old forms and correction changes into reviewable commits.
+  - Delete executable writes, `intake.proposal`, duplicate expansion, preview schemas, effect keys, confirmation loops and the writer's sandbox dependency. Keep the calculation needed for actual commits.
+  - Remove standing instructions from creation, edits, drafts, review, discovery and agent guidance. Preserve historical text as private data and its deletion protections. Never interpret stored content as authority.
+  - In [writer tests](../apps/web/worker/cellar-writer.test.ts) cover the mixed-size example followed by a singleton with a note, disjoint updates, differing purchase facts, explicit clearing, protected reservations, duplicate and bad final IDs, partial and full no-ops, lost replies and races. Recover the original result after later changes. A mixed move reports changed member positions even for long opaque IDs.
+  - Set one lot on two bottles with different serials and arrival dates. Verify both original serials and dates in SQL. In the move trial include an unreserved numbered bottle. Moving all unreserved stock must include it. Choosing any interchangeable bottle must exclude it.
+  - Restore each bottle's own prior placement against its qualifying operation. Allow voiding an erroneous original in-stock, consumed or removed registration with an explicit reason and original operation. Reject repeated voids, subsequent lifecycle decisions, active marks and protected individual facts. Register six as already consumed, void the mistaken sixth, verify five historical bottles and zero stock. Never invent a restoration. Use separate actions when correction targets differ.
+  - For beverage deletion, block every remaining assignment including voids. Require exact discard and detach targets including withdrawn links. Reject undisclosed loss, protected history or orphaned subjects. Retain the audit log.
+  - Exercise [MCP discovery and execution](../apps/web/worker/cellar-read.test.ts) against stale tools, stale tabs, wrong owners and changed requests. Recover a matching committed receipt before asking an obsolete client to refresh. Never run an old program or silently reinterpret an old replacement as a patch.
+
+- [ ] **12c · Make Keep and expiry safe together.** Before enabling temporary follow-up views, seed a kept front and reading, then a temporary back and joint reading in one capture. The owner can resume the temporary selection until expiry. Only the kept pair appears in ordinary reads and exports and survives expiry. Check [media](../apps/web/worker/cellar-media.ts), [projections](../apps/web/worker/cellar-reader.ts), [review](../apps/web/worker/cellar-review.ts) and [Workflow publication](../apps/web/worker/cellar-reading.ts).
+  - Reuse immutable versioned selections and evidence metadata. Keep pins the exact visible ordered IDs and chosen reading ID, if any, in one conditional operation. A pending reading may finish for that kept set. Never promote an entire capture, infer retention from a neighbouring photo or replace the kept set on a temporary edit. Reject stale Keep. Retake one angle without uploading the others. Require explicit intent to change what stays.
+  - Expire temporary views and unkept readings together about 24 hours after the last new photo. Reads and retries do not extend the clock. Preserve the shorter [temporary upload retry window](guided-intake.md#temporary-find). Ensure cleanup cannot revive a superseded version.
+  - Check availability and retention again before publication or deletion. Race Keep, append, expiry, removal and a late reader. Exercise a single confirmed removal showing affected readings. Remove linked machine results, retry failed physical deletion and preserve confirmed facts and history.
+
+- [ ] **12d · Connect scans to the one writer.** Reuse the [unique operation claim](../packages/db/src/schema.ts) to close Add on the first successful use of a scan for Add, Identify or both. Later Identify operations can assign other explicit unknown IDs without taking a second claim. Record which actions used the scan in their effects. Keep the duplicate guard separate from citations. A scan can establish which submission won even when no photos survive.
+  - Bind only dependent actions to the exact version, ordered views and any relied-on reading and region. A typed answer is an owner fact. Temporary inputs can validate a choice at commit. Only kept evidence can be cited durably. Never copy temporary images, model text or private notes into public history. Recheck the dependency in the commit predicate even when the stock revision is unchanged.
+  - Exercise [guided races](../apps/web/worker/cellar-guided.test.ts) with two clients, multiple Identify operations, combined Add and Identify, a competing addition, a retake and a changed assignment. A loser sees the actual winner, including Identify-only outcomes, without adopting unrelated changes. A later correction or void never reopens Add. After expiry show committed results first. Resume independent manual choices without another upload. A missing dependency requires a new choice only for the affected action.
+
+- [ ] **12e · Shorten both interactions.** Wire the six tools through [MCP](../apps/web/worker/mcp/cellar-read.ts), [native import](../apps/web/worker/mcp/cellar-import.ts) and the [browser routes](../apps/web/worker/routes/cellar.ts). Use [the existing tab recovery](../apps/web/src/useCellar.ts).
+  - Check the upload receipt before reacquiring files. Fall back to the authenticated picker if the host cannot supply them. Preserve file validation, exact byte identity and private storage. Keep credentials out of history. Never ask for a URL or base64.
+  - Share one conservative comparison of recorded facts. A credible alternative, unexplained label wording on any view or a conflict calls for comparison. Ask for a precise angle only if it could resolve the uncertainty. The owner can type the answer, choose an existing beverage, leave it unknown or finish immediately. Preserve edits through retries, navigation and late answers. Keep literal search separate from recognition. Check physical counts including opened and reserved stock, empty locations and Unplaced. A complete zero is a result.
+  - Return ready answers immediately. Reuse the [foreground wait](guided-intake.md#interaction-while-waiting) up to five seconds or the earlier client deadline. Return compact pending status and a resumable identifier. One status check at a time, pause on hidden tabs, stop on cancellation or completion. Never reload the catalogue or run comparison on unchanged polls. A timeout never starts another reading. Test immediate, slow, failed, superseded and disabled readers.
+  - Show the receipt before refreshing anything. Derive exact count changes from a matching snapshot and the receipt. Do not guess totals from a filtered or stale list. Refresh stale workspace data when needed for the next view. Do not build a second client inventory model to save a refresh. Test [browser recovery](../apps/web/src/CellarRecovery.test.tsx) and the [cross-client trial](../apps/web/test/cellar-media-trial.ts) with a failed refresh, a lost upload reply, 360 px layouts, keyboard and screen-reader status.
+
+- [ ] **12f · Rehearse and release.** Run the [implementation checks](#checks-for-implementation) from fresh main, including the populated upgrade, local restore, simulated Workflow, browser with and without a reader, scale and isolation trials. Replace superseded preview and instruction assertions with the direct intent, privacy and recovery cases above. Update examples, discovery text, connected-client guidance and deployment notes. Verify the old entry points are gone. Record call counts, discovery bytes, time to first useful answer and actual failure behaviour on the same fixtures.
+  - Preserve existing bottle and beverage IDs, assignments, purchases, locations, annotations, audit effects, original claims, request fingerprints and kept files. Test old retained and in-flight data through [export](../apps/web/scripts/cellar-transfer/export.ts) and [restore](../apps/web/scripts/rehearse-recovery.ts). Resolve outstanding temporary work safely. Do not rerun the original conversion. No migration is assumed. If required, verify additive changes against the serving Worker before the [migration-first deployment](../.github/workflows/deploy.yml) or arrange maintenance.
+  - Block release for evidence or data loss, cross-owner access, unintended disclosure, duplicate or partial stock changes, an unrecoverable outcome, or failure of the ordinary browser or MCP journeys. If a prior binary could delete newly kept evidence or misread new writes, drain it and its jobs before enabling those transitions. Before first use roll back only to a compatible reader and writer. Afterwards stop unsafe work, preserve receipts and files, reconcile admitted operations and fix forward under [maintenance](deployment.md#maintenance-window).
+  - After an authorised deployment check the serving version, scheduled cleanup and fresh tool discovery. Verify changed native capabilities with synthetic files in an isolated environment. Physical phone behaviour and client-specific approval UX are follow-ups. A paid comparison is unnecessary unless the reader, prompt or model input strategy changes. Never use production inventory as a fixture.
+
+### Complexity to challenge before adding anything
+
+These observations use synthetic local inputs on the planning checkout. They set up the tests above. They do not establish hosted limits or completion of 12a–12f.
+
+- **Keep field-level edits.** Updating two bottles with only `details.lot` erased both serials and both arrival dates under today's replacement rules. Merge named fields once in the writer. Reconstructing complete records in each client needs extra reads and exposes unrelated facts.
+- **Keep retention precise.** In the mixed state proposed in 12c, the current reader returned both readings and cleanup deleted both. Today's flow separates those states. Changing only the default upload purpose would be unsafe. Prove exact retention before admitting temporary follow-ups.
+- **Keep physical IDs and one operation log.** Lost replies, a single reservation and correcting the sixth historical bottle require exact identities and durable outcomes. Compress requests only. Avoid persistent cases, allocation records, generic undo and separate receipt storage.
+- **Resist a bulk engine.** A direct move succeeded at 32 simple targets and failed at 50. Compact requests still face separate limits on expanded actions, links, effect bytes, receipts and SQL. Return a precise error. Increase capacity only for a demonstrated workload.
+- **Measure the cost of discovery.** Local SDK discovery used 15,347 bytes for the read input schema and 12,119 for write. Preview appeared twice within read. The browser action schema alone, without the effects key, serialised to 19,317 bytes inline. Compare actual `tools/list` payloads before and after. Share definitions if supported. A dispatcher would hide the distinction between stock, retention and external disclosure.
+- **Avoid a second inventory model.** [Today's successful save](../apps/web/src/useCellar.ts) reloads a [seven-dataset workspace](../apps/web/worker/cellar-reader.ts). First remove that work from the path to the next entry. Measure before adding a cache, a synchronisation protocol or more read tools.
 
 ## First useful result
 
@@ -36,6 +160,7 @@ Each row links to the work for one review boundary. Finish its checks and record
 | [09. Release candidate](#09-rehearse-a-release-candidate)                                           | 04–07, 08 decision                        | Release build, recovery evidence and verified maintenance control     |
 | [10. Switch and retire](#10-switch-once-and-retire-old-paths)                                       | 09 and release authorisation              | One active writer, verified inventory and recovery evidence           |
 | [11. Guided intake](#11-guided-intake)                                                              | 03, 05, 06 and the deployed switch        | One six-pack across both clients, one claim and no duplicate reading  |
+| [12. One cellar write path](#12-one-cellar-write-path)                                              | 11, excluding optional follow-ups         | One direct save, exact recovery and safe temporary photos             |
 
 Develop 04 and 05 independently after 03. The mapping in 07a can start before schema work is complete. A paid model trial is optional. Retain the current reader if it passes the required recognition behaviours and the case for replacement remains unproven.
 

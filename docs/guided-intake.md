@@ -1,6 +1,6 @@
 # Guided intake in Booze and Codex
 
-[Implementation and verification](cellar-implementation-plan.md#11-guided-intake) · [Existing cellar contract](cellar-mcp-design.md#recognise-a-repeat-or-find-a-bottle) · [Terminology](../GLOSSARY.md)
+[Implementation and verification](cellar-implementation-plan.md#11-guided-intake) · [Agreed next revision](cellar-implementation-plan.md#12-one-cellar-write-path) · [Existing cellar contract](cellar-mcp-design.md#recognise-a-repeat-or-find-a-bottle) · [Terminology](../GLOSSARY.md)
 
 Start with one label. Ask for the one fact that would change the decision. Let the owner answer in words, show another angle or stop. Keep whichever evidence they asked to keep. Once Booze acknowledges a [capture](../GLOSSARY.md), either client can continue from it without a transcript, another transfer or a new reading. The browser keeps unfinished choices in the current tab and Codex keeps them in the conversation. Sharing a capture transfers no draft and adds no stock.
 

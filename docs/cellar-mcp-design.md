@@ -1,6 +1,6 @@
 # A cellar interface for Codex
 
-Agreed design for a personal cellar, based on `192894a`. The [implementation checklist](cellar-implementation-plan.md) tracks progress and verification. [Pre-switch behaviour](product.md) and the [browser redesign](cellar-design.md) provide cases to test.
+Design baseline for a personal cellar, based on `192894a`. The [agreed next revision](cellar-implementation-plan.md#12-one-cellar-write-path) supersedes the earlier interaction, write, instruction and retention decisions below. The [implementation checklist](cellar-implementation-plan.md) tracks progress and verification. [Pre-switch behaviour](product.md) and the [browser redesign](cellar-design.md) provide cases to test.
 
 Codex is the steward. It interprets conversation and media, investigates sources, writes JavaScript and decides what needs attention. Booze recognises labels, supplies authorised records and commits validated changes. The web browser supports the complete photo-to-stock workflow independently. A fresh conversation reconstructs the current picture from the cellar. This design needs no second agent, A2A service or synchronised conversation history.
 

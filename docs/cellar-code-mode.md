@@ -1,6 +1,6 @@
 # Cloudflare Code Mode for a private cellar
 
-Updated 26 December 2026. The [Codex cellar design](cellar-mcp-design.md#cloudflare-implementation) uses a Dynamic Worker for computation over selected datasets. A separate trusted host commits validated changes.
+Updated 26 December 2026. The [Codex cellar design](cellar-mcp-design.md#cloudflare-implementation) uses a Dynamic Worker for computation over selected datasets. A separate trusted host commits validated changes. The [agreed next revision](cellar-implementation-plan.md#12-one-cellar-write-path) supersedes the write and preview design below.
 
 ## Where the code runs
 
