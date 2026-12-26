@@ -12,11 +12,10 @@ import { dispatch, type Media } from "./cellar-media-api.ts";
 import { ChangeError } from "./cellar-effects.ts";
 import { requireOpen } from "./maintenance.ts";
 
-export const mediaCommand = z.union([
-  z.strictObject({ prepare: approval }),
-  readingRequest,
-  z.strictObject({ retain: z.uuid() }),
-]);
+export const prepare = z.strictObject({ prepare: approval });
+export const recognise = readingRequest.required({ version: true, predecessor: true });
+export const retain = z.strictObject({ retain: z.uuid() });
+export const mediaCommand = z.union([retain, recognise, prepare]);
 const grant = z.strictObject({
   client: z.string(),
   subject: z.string(),
@@ -25,7 +24,7 @@ const grant = z.strictObject({
   expires: z.int(),
 });
 type Grant = z.infer<typeof grant>;
-export type MediaAccess = Media & { client: string; origin: string; enabled: boolean };
+export type MediaAccess = Media & { client: string; origin: string; directUpload: boolean };
 
 // The only authority stored alongside an unpublished batch is the challenge.
 // No secret, URL, filename or bearer token enters the operation log.
@@ -33,12 +32,12 @@ export async function authorise(
   ctx: MediaAccess,
   input: z.infer<typeof mediaCommand>,
 ): Promise<{ requestId: string; expires: number } | { captureId: string; readingId?: string }> {
-  if (!ctx.enabled) throw new ChangeError("unavailable");
   if ("retain" in input) return retainLookup(ctx, input.retain);
   if (!("prepare" in input)) {
-    if (!ctx.workflow || input.version === undefined) throw new ChangeError("invalid");
+    if (!ctx.workflow) throw new ChangeError("unavailable");
     return requestReading(ctx, ctx.workflow, input);
   }
+  if (!ctx.directUpload) throw new ChangeError("unavailable");
   return prepareGrant(ctx, input.prepare);
 }
 async function prepareGrant(ctx: MediaAccess, batch: z.infer<typeof approval>) {
