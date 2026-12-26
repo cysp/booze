@@ -1,14 +1,16 @@
 # Booze
 
-A personal beverage cellar with one inventory shared by Codex and the browser. Each bottle has a stable identity, even before you know what it is. Add it without a purchase record or a photo. Keep the original label and correct a reading later without adding stock twice.
+A personal beverage cellar with one inventory shared by Codex and the browser. Each bottle has a stable identity, even before you know what it is. Add it without a purchase record or a photo. Keep the original label if you want to revisit it. Identify bottles later without adding them twice.
 
 ## Using the cellar
 
-- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [MCP tools](docs/cellar-mcp-design.md#mcp-tools) let Codex analyse the cellar, review and save changes, import selected chat photos, inspect retained photos and request an authorised label reading. Code runs in Booze.
+- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [MCP tools](docs/cellar-mcp-design.md#mcp-tools) let Codex query the cellar, save agreed changes, import selected chat photos, keep or inspect photos and request an authorised reading. Only queries run code.
 - **Browser** supports manual intake, camera and file upload, label recognition, review and stock changes independently. Use the picker if your chat client cannot send files. A reading alone never adds a bottle.
 - **Access** requires one configured subject and existing site with sole ownership. Neither sign-in nor a tool call provisions a cellar.
 
-For a six-pack, start with one front label. Set the quantity and location while Booze reads it. Answer a question about the release or add another angle. If you pause, return to the same tab to continue editing. Codex can reopen the [retained photos and reading](docs/guided-intake.md), but unfinished choices stay in the tab. In chat, ask “Keep this front label in Booze” to import the selected photo. If the visible facts are enough, you can also add the bottles without transferring a photo. Import alone never starts recognition or adds stock.
+For a six-pack, tell Codex “Add six of these to Garage” or select the drink, quantity and location in the browser. You can register unknown bottles and identify them later. To register a shelf, add each group as you go. There’s no need to count the whole shelf first.
+
+If the label is enough in chat, skip the upload. Otherwise [use one front photo](docs/guided-intake.md) and add a specific angle if needed. You can set quantity and location while Booze reads. Photos are temporary by default. Choose Keep to retain them. Both clients can reopen the photos and reading while available. Unfinished edits stay in the tab or chat. Import alone never starts recognition or adds stock.
 
 See the [design](docs/cellar-mcp-design.md), [implementation checklist](docs/cellar-implementation-plan.md) and [release and recovery instructions](docs/deployment.md).
 
