@@ -1,9 +1,9 @@
 // oxlint-disable import/max-dependencies -- Compose authenticated browser and MCP routes.
 import { registerPhotoImport } from "../mcp/cellar-import.ts";
 import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-media-api.ts";
-import { browserRequest } from "../../shared/cellar-change.ts";
+import { cellarWrite } from "../../shared/cellar-change.ts";
 
-import { ChangeError, previewChange, writeChange } from "../cellar-writer.ts";
+import { ChangeError, writeChange } from "../cellar-writer.ts";
 import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { type ClerkConfig, requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
@@ -80,11 +80,10 @@ export function cellarRoutes(
       }
       if (request.method === "POST") {
         requireMutationJson(request);
-        const input = browserRequest.safeParse(await readRequestJson(request));
+        const body = await readRequestJson(request);
+        const input = cellarWrite.safeParse(body);
+        const writer = { db, scope, client: "http" as const };
         if (!input.success) throw new ChangeError("invalid");
-        const writer = { db, scope, run, client: "http" as const };
-        if ("preview" in input.data)
-          return context.json(await previewChange(writer, input.data.preview));
         return context.json(await writeChange(writer, input.data));
       }
       const read = cellarReader(db, scope, undefined, "browser");
@@ -114,7 +113,13 @@ export function cellarRoutes(
               ? 409
               : 400;
         return Response.json(
-          { error: cause.message, index: cause.index, winner: cause.winner },
+          {
+            error: cause.message,
+            index: cause.index,
+            member: cause.member,
+            limit: cause.limit,
+            winner: cause.winner,
+          },
           { status },
         );
       }

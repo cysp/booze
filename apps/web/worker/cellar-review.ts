@@ -7,10 +7,9 @@ import { MAX_CAPTURE_FILES, selection, type uploadReceipt } from "../shared/cell
 import { guidance } from "../shared/cellar-match.ts";
 import { inPersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
-import { claim } from "./cellar-intake.ts";
 import type { MediaContext } from "./cellar-media.ts";
 import { cellarReader, maximumProgramRows } from "./cellar-reader.ts";
-import { latestReading, selected } from "./cellar-selection.ts";
+import { latestReading, selected, selectionIntact, temporaryReading } from "./cellar-selection.ts";
 import { reviewReading, type ReadingDetail } from "./cellar-reading.ts";
 
 export const reviewQuery = z.union([
@@ -31,12 +30,18 @@ export async function receipt(
     ready: string | null;
     withdrawn: string | null;
     selection: string | null;
+    ordinal: number;
+    incomplete: number;
   }>(sql`
- select id,capture_id captureId,ready_at ready,withdrawn_at withdrawn,json_extract(details_json,'$.selection') selection from cellar_evidence
+ select id,ordinal,capture_id captureId,ready_at ready,withdrawn_at withdrawn,json_extract(details_json,'$.selection') selection,
+ json_type(details_json,'$.selection')='object' and not ${selectionIntact} incomplete from cellar_evidence
  where ${inPersonalCellar(ctx.scope, sql`site_id`)} and source in ('photo','lookup') and request_fingerprint=${fingerprint} order by ordinal`);
   const first = rows[0];
   if (!first) return { status: "unknown" as const };
-  if (rows.some((r) => r.withdrawn !== null)) return { status: "withdrawn" as const };
+  // Retaking one angle can leave just part of an older batch retained.
+  // Never acknowledge a truncated receipt as the original ordered upload.
+  if (rows.some((r, i) => r.ordinal !== i || r.withdrawn !== null || r.incomplete === 1))
+    return { status: "withdrawn" as const };
   if (rows.some((r) => r.ready === null)) return { status: "pending" as const };
   return {
     status: "published" as const,
@@ -48,9 +53,28 @@ export async function receipt(
   };
 }
 
+type Linked = {
+  operation: string;
+  id: string;
+  status: string;
+  beverageId: string | null;
+};
+async function claim({ db, scope }: MediaContext, capture: string): Promise<Linked[]> {
+  return db.all<Linked>(sql`
+ select o.id operation,b.id,b.status,b.beverage_id beverageId from cellar_operations o,json_each(o.effects_json) e
+ join cellar_bottles b on b.site_id=o.site_id and b.id=json_extract(e.value,'$.id')
+ where ${inPersonalCellar(scope, sql`o.site_id`)} and o.capture_id=${capture}
+ and json_extract(e.value,'$.type')='bottle' and json_extract(e.value,'$.captureId')=o.capture_id order by e.key`);
+}
+
 async function attempt(ctx: MediaContext, id: string) {
-  const [row] = await ctx.db.all<{ id: string; ready: number; failed: number }>(sql`
- select id,ready_at is not null ready,coalesce(json_extract(details_json,'$.failed'),0) failed from cellar_evidence
+  const [row] = await ctx.db.all<{
+    id: string;
+    ready: number;
+    failed: number;
+    temporary: number;
+  }>(sql`
+ select id,${temporaryReading} temporary,ready_at is not null ready,coalesce(json_extract(details_json,'$.failed'),0) failed from cellar_evidence
  where ${inPersonalCellar(ctx.scope, sql`site_id`)} and capture_id=${id} and source='reading' and withdrawn_at is null and ${latestReading}`);
   return row;
 }
@@ -118,18 +142,11 @@ async function waitForReading(
   return current;
 }
 async function reviewNotes(ctx: MediaContext, id: string) {
-  const notes = await ctx.db.all<{
-    id: string;
-    text: string;
-    instruction: number | null;
-  }>(sql`select id,json_extract(body_json,'$.text') text,json_extract(body_json,'$.instruction') instruction from cellar_annotations where
-  ${inPersonalCellar(ctx.scope, sql`site_id`)} and withdrawn_at is null and kind='note'
-  and json_extract(body_json,'$.evidence.captureId')=${id} order by id`);
-  const instructions: { id: string; text: string }[] = [];
-  const corrections: typeof instructions = [];
-  for (const n of notes)
-    (n.instruction === 1 ? instructions : corrections).push({ id: n.id, text: n.text });
-  return { instructions, corrections };
+  return ctx.db.all<{ id: string; text: string }>(sql`
+    select id,json_extract(body_json,'$.text') text from cellar_annotations where
+    ${inPersonalCellar(ctx.scope, sql`site_id`)} and withdrawn_at is null and kind='note'
+    and json_extract(body_json,'$.instruction') is not 1
+    and json_extract(body_json,'$.evidence.captureId')=${id} order by id`);
 }
 async function reviewState(
   ctx: MediaContext,
@@ -150,20 +167,15 @@ async function reviewState(
   ]);
   if (photos.every((p) => p.withdrawn) && bottles.length === 0)
     throw new ChangeError("unavailable");
-  const [detail, notes] = await Promise.all([
+  const [detail, corrections] = await Promise.all([
     current && (!browser || !choice) ? reviewReading(ctx, current.id) : undefined,
-    browser ? { instructions: [], corrections: [] } : reviewNotes(ctx, id),
+    browser ? [] : reviewNotes(ctx, id),
   ]);
   const views = availableViews(photos, choice, detail);
   let reading;
   if (!views.requiresSelection && current) {
     if (browser) reading = { id: current.id };
-    else if (detail)
-      reading = await readingSummary(
-        ctx,
-        detail,
-        notes.instructions.length + notes.corrections.length > 0,
-      );
+    else if (detail) reading = await readingSummary(ctx, detail, corrections.length > 0);
   }
   await checkCurrent(ctx, id, current, choice, detail);
   return {
@@ -171,10 +183,12 @@ async function reviewState(
     version: choice?.version,
     origin: choice?.origin,
     ...views,
-    temporary: photos[0]?.source === "lookup",
+    temporary:
+      current?.temporary === 1 ||
+      photos.some((p) => p.source === "lookup" && views.evidenceIds.includes(p.id)),
     operationId: bottles[0]?.operation,
     bottles: bottles.map((b) => ({ id: b.id, status: b.status, beverageId: b.beverageId })),
-    ...notes,
+    corrections,
     reading: reading ?? null,
   };
 }
@@ -187,7 +201,12 @@ async function checkCurrent(
   detail?: ReadingDetail,
 ) {
   const [end, latest] = await Promise.all([attempt(ctx, id), selected(ctx, id)]);
-  if (end?.id !== current?.id || latest?.version !== choice?.version || detail?.current === false)
+  if (
+    end?.id !== current?.id ||
+    end?.temporary !== current?.temporary ||
+    latest?.version !== choice?.version ||
+    detail?.current === false
+  )
     throw new ChangeError("stale");
 }
 async function readingSummary(ctx: MediaContext, detail: ReadingDetail, corrected: boolean) {

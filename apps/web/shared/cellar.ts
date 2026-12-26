@@ -4,6 +4,7 @@ import {
   labelSubject,
   subjectType,
   annotationBody,
+  note,
   beverageDetails,
   bottleDetails,
   purchase,
@@ -20,6 +21,14 @@ const annotation = z.object({
   current: z.boolean(),
   subjects: z.array(z.object({ type: subjectType, id })),
 });
+const annotationRows = <T extends z.ZodObject>(body: T) =>
+  z.array(
+    z.discriminatedUnion("kind", [
+      annotation.extend({ kind: z.literal("note"), body }),
+      annotation.extend({ kind: z.literal("assessment"), body: annotationBody.assessment }),
+      annotation.extend({ kind: z.literal("observation"), body: annotationBody.observation }),
+    ]),
+  );
 export const cellarDatasets = z.object({
   history,
   readings: z.array(
@@ -54,13 +63,7 @@ export const cellarDatasets = z.object({
       bottleIds: z.array(id),
     }),
   ),
-  annotations: z.array(
-    z.discriminatedUnion("kind", [
-      annotation.extend({ kind: z.literal("note"), body: annotationBody.note }),
-      annotation.extend({ kind: z.literal("assessment"), body: annotationBody.assessment }),
-      annotation.extend({ kind: z.literal("observation"), body: annotationBody.observation }),
-    ]),
-  ),
+  annotations: annotationRows(annotationBody.note),
   beverages: z.array(
     z.object({ id, name: z.string(), details: beverageDetails.nullable(), bottleIds: z.array(id) }),
   ),
@@ -118,6 +121,8 @@ export const cellarDatasets = z.object({
       "An assessment must have one subject",
     ),
 });
+// Historical protection flags are internal. Reads expose only the note text and its evidence.
+export const programDatasets = { ...cellarDatasets.shape, annotations: annotationRows(note) };
 export const dataset = cellarDatasets.keyof();
 export type Dataset = z.infer<typeof dataset>;
 export type CellarData = z.infer<typeof cellarDatasets>;

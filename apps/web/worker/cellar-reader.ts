@@ -1,5 +1,5 @@
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { retainedReading } from "./cellar-selection.ts";
+import { retainedReading, keptReading, keptSelection } from "./cellar-selection.ts";
 import {
   cellarAnnotations as annotations,
   cellarEvidence as evidence,
@@ -104,12 +104,7 @@ function projection(
             .as("images"),
         })
         .from(evidence)
-        .where(
-          visible(
-            evidence,
-            sql`source='reading' and exists(select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id and p.source='photo' and p.ready_at is not null)`,
-          ),
-        )
+        .where(visible(evidence, keptReading))
         .orderBy(evidence.captureId, evidence.sequence);
     case "evidence":
       return db
@@ -119,7 +114,7 @@ function projection(
           recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%fZ',recorded_at)`.as("recorded"),
           withdrawn: sql`withdrawn_at is not null`.mapWith(Boolean).as("withdrawn"),
           removal: sql`json_extract(details_json,'$.removal')`.as("removal"),
-          selection: sql`coalesce(json_extract(details_json,'$.selection'),'null')`
+          selection: sql`coalesce(${keptSelection},'null')`
             .mapWith((value: unknown) => parseJson(value) ?? undefined)
             .as("selection"),
           sequence: evidence.sequence,
@@ -256,7 +251,9 @@ function projection(
         .where(
           visible(
             annotations,
-            screen ? sql`kind='note' and json_type(body_json,'$.evidence')='object'` : undefined,
+            screen
+              ? sql`kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
+              : undefined,
           ),
         )
         .orderBy(annotations.id);
@@ -295,6 +292,10 @@ function parseJson(value: unknown): unknown {
   return JSON.parse(value);
 }
 
+function omitHistoricalFlags(data: SelectedDatasets) {
+  for (const row of data.annotations ?? []) if (row.kind === "note") delete row.body.instruction;
+}
+
 // Read the revision, authority and selected rows together. Exact lookups keep
 // full coverage counts without transferring the rest of the dataset.
 export function cellarReader(
@@ -303,6 +304,7 @@ export function cellarReader(
   restrict?: Partial<Record<Dataset, string[]>>,
   audience: "program" | "browser" | "archive" = "program",
 ): CellarReader {
+  const publicNotes = audience === "program" && !restrict;
   return async (names, lookupId) => {
     const header = db
       .select({
@@ -353,6 +355,7 @@ export function cellarReader(
     }
     const parsed = selectedDatasets.safeParse(rows);
     if (!parsed.success) throw new Error("Invalid stored cellar data");
+    if (publicNotes) omitHistoricalFlags(parsed.data);
     if (
       audience !== "archive" &&
       new TextEncoder().encode(JSON.stringify(parsed.data)).length >
