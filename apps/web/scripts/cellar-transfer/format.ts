@@ -118,7 +118,8 @@ function verifyHistory(
         records.add(c.id);
       } else assert.ok(records.has(c.id), "Missing historical subject");
       if (c.type === "bottle") {
-        link(c.captureId, c.readingId, c.region?.image_index);
+        // A scan claim outlives its temporary photos. Only a citation requires a stored reading.
+        if (c.readingId !== undefined) link(c.captureId, c.readingId, c.region?.image_index);
         const correction = c.void ?? c.restore;
         if (correction) assert.ok(prior.has(correction.corrects));
       }

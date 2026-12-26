@@ -91,7 +91,10 @@ function details(db: DatabaseSync, data: CellarData) {
 function checkInventory(db: DatabaseSync, data: CellarData) {
   const count = db
     .prepare(
-      "select count(*) n from cellar_evidence where source='reading' and not exists(select 1 from cellar_evidence p where p.source='lookup' and p.capture_id=cellar_evidence.capture_id)",
+      `select count(*) n from cellar_evidence r where r.source='reading'
+       and r.details_json->>'temporary' is not 1 and not exists(
+         select 1 from json_each(r.details_json,'$.evidenceIds') i join cellar_evidence p
+         on p.site_id=r.site_id and p.id=i.value where p.source='lookup')`,
     )
     .get();
   assert.equal(count?.["n"], data.readings.length, "Incomplete reading inventory");
