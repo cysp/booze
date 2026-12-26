@@ -648,9 +648,10 @@ await test("a shared note has ordered subjects, one current version and no impor
 
 await test("a program cannot silently promote or change a standing instruction", async (t) => {
   let text = "PRIVATE instruction";
-  const { context } = await fixture(t, async () => [
+  const { context: writer } = await fixture(t, async () => [
     annotation("note", { instruction: true, text }),
   ]);
+  const context = { ...writer, client: "mcp" as const };
   const request = program();
   await assert.rejects(writeChange(context, request), { message: "reviewRequired" });
   const preview = await previewChange(context, request);

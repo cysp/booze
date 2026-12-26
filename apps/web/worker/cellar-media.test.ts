@@ -1,3 +1,5 @@
+// oxlint-disable import/max-dependencies -- Exercise temporary and retained HTTP, MCP and storage paths.
+import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 import { browserWrite, programWrite } from "../shared/cellar-change.ts";
 import { writeChange, previewChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
@@ -261,7 +263,7 @@ await test("revoking membership during multipart completion prevents publication
 await test("the HTTP Find path requires an explicit intent and cannot silently create stock", async (t) => {
   const { ctx, env, raw } = fixture(t);
   const app = cellarRoutes(async () => []);
-  const request = async (purpose: string) => {
+  const request = async (purpose: string, planned = true) => {
     const body = new FormData();
     for (const file of files) body.append("files", file);
     return app.request(
@@ -270,7 +272,10 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
         method: "POST",
         headers: {
           "x-dev-user": "Alice",
-          "x-cellar-request-id": crypto.randomUUID(),
+          "x-cellar-request-id": planned ? lookupId() : crypto.randomUUID(),
+          ...(planned
+            ? { "x-cellar-plan": JSON.stringify({ mode: "keep", append: false, version: null }) }
+            : {}),
           "x-cellar-purpose": purpose,
         },
         body,
@@ -279,6 +284,7 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
     );
   };
   assert.equal((await request("")).status, 400);
+  assert.equal((await request("find", false)).status, 400);
   assert.equal((await request("find")).status, 200);
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
@@ -288,15 +294,12 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
 
-await test("MCP exposes only retained photos with typed metadata and cannot start recognition", async (t) => {
-  const { ctx, env, read } = fixture(t);
+function mediaClient(env: ReturnType<typeof fixture>["env"]) {
   const workflow: ReadingWorkflow = {
     async createBatch() {
       return assert.fail("MCP must never start recognition");
     },
   };
-  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const lookup = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
   const app = cellarRoutes(async () => assert.fail("media does not run guest code"));
   async function rpc(method: string, params: object) {
     const reply = await app.request(
@@ -314,7 +317,97 @@ await test("MCP exposes only retained photos with typed metadata and cannot star
     );
     return z.object({ result: z.unknown() }).parse(await reply.json()).result;
   }
-  const { tools } = ListToolsResultSchema.parse(await rpc("tools/list", {}));
+  const call = async (name: string, args: object) =>
+    CallToolResultSchema.parse(await rpc("tools/call", { name, arguments: args }));
+  return { app, call, list: async () => ListToolsResultSchema.parse(await rpc("tools/list", {})) };
+}
+
+await test("default release allows browser to MCP intake while direct file transfer stays off", async (t) => {
+  const { env, raw } = fixture(t);
+  const { app, call, list } = mediaClient(env);
+  const { tools } = await list();
+  const write = tools.find((tool) => tool.name === "cellar.write");
+  assert.ok(write?.inputSchema.properties?.["intake"]);
+  assert.equal(write.inputSchema.properties["media"], undefined);
+  assert.equal(write.annotations?.openWorldHint, false);
+  const transfer = await app.request(
+    "http://localhost/api/cellar/transfer",
+    { method: "POST" },
+    env,
+  );
+  assert.equal(transfer.status, 404);
+
+  const body = new FormData();
+  for (const file of files) body.append("files", file);
+  const upload = await app.request(
+    "http://localhost/api/cellar/media",
+    {
+      method: "POST",
+      body,
+      headers: {
+        "x-dev-user": "Alice",
+        "x-cellar-purpose": "retain",
+        "x-cellar-request-id": crypto.randomUUID(),
+        "x-cellar-plan": JSON.stringify({ mode: "keep", append: false, version: null }),
+      },
+    },
+    env,
+  );
+  assert.equal(upload.status, 200);
+  const { captureId, evidenceIds } = uploadReceipt.parse(await upload.json());
+  const review = async () =>
+    (await call("cellar.read", { review: { captureId } })).structuredContent;
+  const first = await review();
+  assert.partialDeepStrictEqual(first, {
+    result: { origin: "browser", evidenceIds, reading: null, bottles: [] },
+  });
+  const {
+    revision,
+    result: { version },
+  } = z.object({ revision: z.string(), result: z.object({ version: z.uuid() }) }).parse(first);
+  const request = {
+    requestId: crypto.randomUUID(),
+    expectedRevision: revision,
+    intake: {
+      captureId,
+      proposal: {
+        intent: "add",
+        locationId: null,
+        groups: [{ selectionVersion: version, beverage: "wine", bottles: [{ quantity: 6 }] }],
+      },
+    },
+  };
+  const saved = await call("cellar.write", request);
+  assert.partialDeepStrictEqual(saved.structuredContent, { changed: 6 });
+  assert.deepEqual(await call("cellar.write", request), saved);
+  const {
+    result: { bottles },
+  } = z
+    .object({
+      result: z.object({
+        bottles: z.array(z.object({ id: z.uuid(), beverageId: z.literal("wine") })).length(6),
+      }),
+    })
+    .parse(await review());
+  assert.equal(new Set(bottles.map((b) => b.id)).size, 6);
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_operations where capture_id=?").get(captureId)?.[
+      "n"
+    ],
+    1,
+  );
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
+    0,
+  );
+});
+
+await test("MCP exposes only retained photos with typed metadata and cannot start recognition", async (t) => {
+  const { ctx, env, read } = fixture(t);
+  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const lookup = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
+  const { call, list } = mediaClient(env);
+  const { tools } = await list();
   assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
     "cellar.read",
     "cellar.view_photo",
@@ -334,8 +427,6 @@ await test("MCP exposes only retained photos with typed metadata and cannot star
     contentType: { type: "string" },
     sizeBytes: { type: "integer" },
   });
-  const call = async (name: string, args: object) =>
-    CallToolResultSchema.parse(await rpc("tools/call", { name, arguments: args }));
   const stale = await call("cellar.attach", {
     evidenceIds,
     requestId: crypto.randomUUID(),

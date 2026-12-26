@@ -1,3 +1,4 @@
+import { expandIntake, reviewedSelection } from "./cellar-intake.ts";
 import {
   cellarBottles,
   cellarAnnotations,
@@ -31,13 +32,19 @@ import {
   annotationSubjects,
   cellarReader,
   maximumResultBytes,
+  ProgramLimit,
   type RunProgram,
 } from "./cellar-reader.ts";
 
 import { changeFacts, mediaGuard } from "./cellar-prior.ts";
 
 export { ChangeError };
-export type WriterContext = { db: BoozeDatabase; scope: PersonalCellar; run: RunProgram };
+export type WriterContext = {
+  db: BoozeDatabase;
+  scope: PersonalCellar;
+  run: RunProgram;
+  client?: "mcp" | "http";
+};
 type Retry = { requestFingerprint: string; inputFingerprint: string };
 const receiptEffects = z.array(
   z.object({
@@ -106,7 +113,9 @@ async function linkSubmission(
   db: BoozeDatabase,
   scope: PersonalCellar,
   effects: Effect[],
-  captureId?: string,
+  captureId: string | undefined,
+  views: ReturnType<typeof reviewedSelection>,
+  legacy?: ReturnType<typeof validateActions>,
 ) {
   if (captureId !== undefined) {
     await checkClaim({ db, scope }, captureId);
@@ -118,24 +127,65 @@ async function linkSubmission(
       }
     if (!added) throw new ChangeError("invalid");
   }
-  const guard = mediaGuard(scope, effects, captureId);
+  const guard = mediaGuard(scope, effects, captureId, views, legacy);
   if (guard) {
     const [check] = await db.all<{ ok: number }>(sql`select ${guard} as ok`);
     if (check?.ok !== 1) throw new ChangeError("unavailable");
   }
+  return guard;
 }
 
-async function prepare({ db, scope, run }: WriterContext, request: CellarChange) {
+function claimOf(request: CellarChange) {
+  if ("intake" in request)
+    return !request.intake.saveForLater && request.intake.proposal.intent === "add"
+      ? request.intake.captureId
+      : undefined;
+  return request.captureId;
+}
+function linkReview(effects: Effect[], request: CellarChange, continued: Set<string>) {
+  if (
+    !("intake" in request) ||
+    typeof request.intake.baseReviewId !== "string" ||
+    continued.size === 0
+  )
+    return;
+  for (const effect of effects)
+    if (effect.type === "bottle" && typeof effect.id === "string" && continued.has(effect.id))
+      effect.continuedReviewId = request.intake.baseReviewId;
+}
+function browserActions(client: WriterContext["client"], request: CellarChange) {
+  return client !== "mcp" && "actions" in request ? request.actions : undefined;
+}
+async function prepare({ db, scope, run, client }: WriterContext, request: CellarChange) {
   // Read only the requested arrays for the guest. Once targets are known, check
   // them (including private reasons) under the same authority and revision.
   const snapshot = "code" in request ? await cellarReader(db, scope)(request.datasets) : undefined;
   if (snapshot && snapshot.revision !== request.expectedRevision) throw new ChangeError("stale");
+  const guided = "intake" in request ? await expandIntake({ db, scope }, request) : undefined;
   const actions = validateActions(
-    "actions" in request ? request.actions : await run(request.code, snapshot?.data ?? {}),
+    "intake" in request
+      ? guided?.actions
+      : "actions" in request
+        ? request.actions
+        : await run(request.code, snapshot?.data ?? {}),
   );
+  if (
+    !("intake" in request) &&
+    actions.some((a) => a.kind === "create" && a.type === "note" && a.fields.review !== undefined)
+  )
+    throw new ChangeError("invalid");
   const facts = await changeFacts(db, scope, actions, request.expectedRevision);
   const effects = calculateEffects(actions, facts.inventory);
-  await linkSubmission(db, scope, effects, request.captureId);
+  if (guided) linkReview(effects, request, guided.continued);
+  const views = "intake" in request ? reviewedSelection(request.intake) : undefined;
+  const guard = await linkSubmission(
+    db,
+    scope,
+    effects,
+    claimOf(request),
+    views,
+    browserActions(client, request),
+  );
   const links = effects.filter(
     (e) =>
       e.type === "annotation" &&
@@ -145,6 +195,8 @@ async function prepare({ db, scope, run }: WriterContext, request: CellarChange)
   return {
     actions,
     effects,
+    views,
+    guard,
     asOf: snapshot?.asOf ?? facts.asOf,
     coverage: snapshot?.coverage ?? {},
   };
@@ -295,10 +347,11 @@ function mutation(
 }
 
 async function commit(
-  { db, scope }: WriterContext,
+  { db, scope, client }: WriterContext,
   request: CellarChange,
   retry: Retry,
   planned: Effect[],
+  media: ReturnType<typeof mediaGuard>,
 ) {
   const { siteId, userId } = scope;
   const effects = resolve(planned);
@@ -311,7 +364,7 @@ async function commit(
   // A failed prerequisite produces NULL for a NOT NULL column and aborts
   // the entire batch. No-op receipts must pass the same revision check.
   const guardedBase = sql`case when
-   ${mediaGuard(scope, effects, request.captureId) ?? sql`1`} and
+   ${media ?? sql`1`} and
    (select coalesce(max(revision),0) from cellar_operations where site_id=${siteId})=${base}
    and not exists (
      select 1 from json_each(${effectsJson}) e
@@ -344,8 +397,8 @@ async function commit(
     siteId,
     userId,
     ...retry,
-    client: "code" in request ? "mcp" : "http",
-    captureId: request.captureId ?? null,
+    client: client ?? "http",
+    captureId: claimOf(request) ?? null,
     baseRevision: guardedBase,
     revision,
     effectsJson,
@@ -370,7 +423,7 @@ export async function previewChange(
   coverage: Record<string, number | undefined>;
   result: { effectsKey: string; effects: object[] };
 }> {
-  const { actions, effects, asOf, coverage } = await prepare(context, request);
+  const { actions, effects, asOf, coverage, views } = await prepare(context, request);
   const revision = request.expectedRevision;
   const key = await effectsKey(
     context.scope,
@@ -378,6 +431,7 @@ export async function previewChange(
     revision,
     actions,
     effects,
+    views,
   );
   const summary = {
     revision,
@@ -385,8 +439,54 @@ export async function previewChange(
     coverage,
     result: { effectsKey: key, effects: reviewEffects(effects) },
   };
-  bound(summary, maximumResultBytes);
-  return summary;
+  if (bytes(JSON.stringify(summary)) <= maximumResultBytes) return summary;
+  if ("intake" in request) {
+    // Group only identical new bottles. Keep the complete effect key and
+    // every original action position, including references to new releases.
+    const grouped = new Map<string, number[]>();
+    const compact: object[] = [];
+    for (const [index, e] of effects.entries()) {
+      // Guided Identify changes only beverageId. Omit unchanged stock fields,
+      // preserving each exact target, source and action position.
+      if (
+        e.type === "bottle" &&
+        e.before !== null &&
+        request.intake.proposal.intent === "identify"
+      ) {
+        const { id, type, selection, readingId, region } = e;
+        compact.push({
+          index: e.index,
+          id,
+          type,
+          selection,
+          protected: e.protected,
+          readingId,
+          region,
+          before: { beverageId: e.before.beverageId },
+          after: { beverageId: e.after.beverageId },
+        });
+        continue;
+      }
+      if (e.type !== "bottle" || e.before !== null) {
+        const v = summary.result.effects[index];
+        if (v) compact.push(v);
+        continue;
+      }
+      const { id: _, index: i, ...values } = e;
+      const signature = JSON.stringify(values);
+      const existing = grouped.get(signature);
+      if (existing) existing.push(i);
+      else {
+        const indices = [i];
+        grouped.set(signature, indices);
+        compact.push({ ...values, indices });
+      }
+    }
+    summary.result.effects = compact;
+    if (bytes(JSON.stringify(summary)) <= maximumResultBytes) return summary;
+    if (context.client === "mcp") throw new ProgramLimit("resultBytes");
+  }
+  throw new ChangeError("limit");
 }
 
 export async function writeChange(
@@ -395,18 +495,20 @@ export async function writeChange(
 ): Promise<ReturnType<typeof receipt>> {
   const retry = {
     requestFingerprint: await additionFingerprint(request.requestId),
-    inputFingerprint: await additionFingerprint(request),
+    inputFingerprint: await additionFingerprint(
+      "intake" in request ? [context.client ?? "http", request] : request,
+    ),
   };
   const previous = await recover(context, retry);
   if (previous) return previous;
   try {
-    const { actions, effects } = await prepare(context, request);
+    const { actions, effects, views, guard } = await prepare(context, request);
     if (
       request.expectedEffects === undefined &&
       effects.some(
         (e) =>
           e.after === null ||
-          ("code" in request &&
+          (context.client === "mcp" &&
             e.type === "annotation" &&
             "instruction" in e.after.body &&
             e.after.body.instruction === true),
@@ -422,19 +524,21 @@ export async function writeChange(
           request.expectedRevision,
           actions,
           effects,
+          views,
         ))
     )
       throw new ChangeError("reviewChanged");
-    return await commit(context, request, retry, effects);
+    return await commit(context, request, retry, effects, guard);
   } catch (error) {
     // A racing winner can appear between the first lookup and even the snapshot read.
     const winner = await recover(context, retry);
     if (winner) return winner;
+    const captureId = claimOf(request);
     if (
-      request.captureId !== undefined &&
+      captureId !== undefined &&
       !(error instanceof ChangeError && error.message === "captureClaimed")
     )
-      await checkClaim(context, request.captureId);
+      await checkClaim(context, captureId);
     if (
       operationConstraintFailed(
         error,

@@ -14,6 +14,7 @@ export type CellarBindings = ProgramBindings &
     IMAGE_BUCKET: R2Bucket;
     CELLAR_READING_WORKFLOW?: ReadingWorkflow;
     IMAGES?: ImagesBinding;
+    CELLAR_DIRECT_UPLOAD?: string;
     CELLAR_OWNER_SUBJECT: string;
     CELLAR_SITE_ID: string;
   };
@@ -31,7 +32,11 @@ export default {
     await expireUploads(ctx, cutoff);
     if (env.CELLAR_READING_WORKFLOW) await launchPending(ctx, env.CELLAR_READING_WORKFLOW);
   },
-  async fetch(request: Request, env: CellarBindings): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: CellarBindings,
+    execution?: ExecutionContext,
+  ): Promise<Response> {
     if (
       (env.CLERK_SECRET_KEY ?? "") === "" ||
       (env.CLERK_PUBLISHABLE_KEY ?? "") === "" ||
@@ -40,10 +45,14 @@ export default {
       !env.CELLAR_READING_WORKFLOW
     )
       return unavailable();
-    return serveCellar(request, env);
+    return serveCellar(request, env, execution);
   },
 };
-export async function serveCellar(request: Request, env: CellarBindings): Promise<Response> {
+export async function serveCellar(
+  request: Request,
+  env: CellarBindings,
+  execution?: ExecutionContext,
+): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === "GET" && ["/healthz", "/api/healthz"].includes(url.pathname))
     return Response.json({ ok: true });
@@ -55,5 +64,9 @@ export async function serveCellar(request: Request, env: CellarBindings): Promis
   // Only opt in to generated programs with both bindings. Browser intake is independent.
   if (url.pathname === "/mcp" && (!("CELLAR_LOADER" in env) || !("PROGRAMS" in env)))
     return new Response(null, { status: 404 });
-  return cellarRoutes(async (code, data) => runProgram(env, code, data), mode).fetch(request, env);
+  return cellarRoutes(async (code, data) => runProgram(env, code, data), mode).fetch(
+    request,
+    env,
+    execution,
+  );
 }

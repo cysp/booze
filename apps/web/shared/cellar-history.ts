@@ -28,6 +28,7 @@ const historicalChange = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bottle"),
     captureId: id.optional(),
+    continuedReviewId: z.uuid().optional(),
     readingId: z.uuid().optional(),
     region: labelRegion.optional(),
     id,

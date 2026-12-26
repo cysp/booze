@@ -1,3 +1,4 @@
+import { selection } from "./cellar-capture.ts";
 import { z } from "zod";
 import {
   labelSubject,
@@ -45,6 +46,7 @@ export const cellarDatasets = z.object({
       recordedAt: z.iso.datetime(),
       withdrawn: z.boolean(),
       removal: z.enum(["pending", "removed"]).nullable(),
+      selection: selection.optional(),
       sequence: z.int(),
       ordinal: z.int(),
       contentType: z.string(),

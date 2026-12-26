@@ -32,7 +32,7 @@ function mcpConfig(url: URL, env: ClerkConfig) {
 }
 
 export function createMcpRoutes<Env extends ClerkConfig>(
-  open: (env: Env, subject: string, url: URL) => Promise<McpServer>,
+  open: (env: Env, subject: string, url: URL, client: string) => Promise<McpServer>,
 ): Hono<{ Bindings: Env }> {
   const routes = new Hono<{ Bindings: Env }>();
   routes
@@ -55,7 +55,7 @@ export function createMcpRoutes<Env extends ClerkConfig>(
       const subject = await authenticateMcpUser(context.req.raw, context.env, requestUrl);
       if (subject === null) return unauthorizedMcpResponse(requestUrl);
 
-      const server = await open(context.env, subject, requestUrl);
+      const server = await open(context.env, subject.subject, requestUrl, subject.client);
       const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
       });
@@ -76,10 +76,10 @@ async function authenticateMcpUser(
   request: Request,
   env: ClerkConfig,
   url: URL,
-): Promise<string | null> {
+): Promise<{ subject: string; client: string } | null> {
   const devUser = request.headers.get("x-dev-user");
   if ((env.CLERK_SECRET_KEY ?? "") === "" && isLoopback(url) && devUser !== null && devUser !== "")
-    return "dev:" + devUser;
+    return { subject: "dev:" + devUser, client: "dev" };
   const { secretKey, clients } = mcpConfig(url, env);
   const token = bearerToken(request.headers);
   if (token === null) {
@@ -110,7 +110,7 @@ async function authenticateMcpUser(
   if (!grant.success || !grant.data.aud.includes(url.origin + "/mcp")) return null;
   if (grant.data.act !== undefined || !clients.includes(grant.data.client_id))
     throw new HTTPException(403);
-  return grant.data.subject;
+  return { subject: grant.data.subject, client: grant.data.client_id };
 }
 
 function unauthorizedMcpResponse(requestUrl: URL): Response {

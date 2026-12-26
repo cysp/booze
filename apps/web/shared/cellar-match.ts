@@ -1,0 +1,274 @@
+import type { CellarData } from "./cellar.ts";
+type Beverage = Pick<CellarData["beverages"][number], "id" | "name" | "details">;
+// Keep the transcript available without re-matching a settled catalogue choice.
+export function needsComparison(
+  subjects: readonly unknown[] | undefined,
+  groups?: readonly { beverage?: unknown }[],
+): boolean {
+  if (!subjects || subjects.length === 0) return false;
+  const choice = groups?.[0]?.beverage;
+  return !(
+    subjects.length === 1 &&
+    groups?.length === 1 &&
+    typeof choice === "string" &&
+    choice !== "" &&
+    choice !== "new"
+  );
+}
+export function catalogueTitle(v: Pick<Beverage, "name" | "details">): string {
+  return [v.name, v.details?.vintage, v.details?.edition, v.details?.designation]
+    .filter((x) => x !== undefined)
+    .join(" · ");
+}
+
+type Subject = { name: string; regions: { image_index: number }[]; uncertainties: string[] };
+export type Label = {
+  warnings: string[];
+  fields?:
+    | {
+        vintage: { value: string | null; notes: string[] };
+        alcoholPercent?: { value: string | null; notes: string[] } | undefined;
+        brandName?: { value: string | null; notes: string[] } | undefined;
+      }
+    | undefined;
+  subjects?: Subject[] | undefined;
+  raw_text_by_image: NonNullable<CellarData["readings"][number]["images"]>;
+};
+
+// The catalogue inserts a middle dot between fields. Preserve punctuation in
+// the printed wording, including decimal points, accents and edition numbers.
+export function wording(text: string): string {
+  return text
+    .normalize("NFC")
+    .toLowerCase()
+    .replaceAll(/\s+·\s+/gu, " ")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+}
+function contains(text: string, name: string) {
+  return (" " + text + " ").includes(" " + name + " ");
+}
+
+function readStrength(text: string, field = false) {
+  const match = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*(%(?:\s*abv)?)?$/iu);
+  if (match?.[1] === undefined || (!field && match[2] === undefined)) return null;
+  return Number(match[1].replace(",", "."));
+}
+
+function labelStrengths(label: Label) {
+  const strengths = new Set<number>();
+  const alcoholPercent = label.fields?.alcoholPercent;
+  const value = readStrength(alcoholPercent?.value ?? "", true);
+  if (value !== null && alcoholPercent?.notes.length === 0) strengths.add(value);
+  for (const view of label.raw_text_by_image)
+    for (const line of view.text.split(/\r?\n/u)) {
+      const strength = readStrength(line);
+      if (strength !== null) strengths.add(strength);
+    }
+  return strengths;
+}
+
+// Whole-label fields cannot be attributed to one of several subjects.
+function observed(label: Label) {
+  if ((label.subjects?.length ?? 1) > 1)
+    return { brand: "", vintage: "", uncertain: false, strengths: new Set<number>() };
+  const { brandName, vintage, alcoholPercent } = label.fields ?? {};
+  const strengths = labelStrengths(label);
+  return {
+    strengths,
+    brand: brandName?.notes.length === 0 ? (brandName.value ?? "") : "",
+    vintage: vintage?.notes.length === 0 ? (vintage.value ?? "") : "",
+    uncertain:
+      strengths.size > 1 ||
+      (alcoholPercent?.notes.length ?? 0) > 0 ||
+      (vintage?.notes.length ?? 0) > 0 ||
+      (brandName?.notes.length ?? 0) > 0,
+  };
+}
+
+function candidates(
+  name: string,
+  facts: ReturnType<typeof observed>,
+  catalogue: readonly Beverage[],
+) {
+  const related = catalogue.filter(({ name: product, details }) => {
+    const base = wording(product);
+    if (
+      facts.strengths.size > 0 &&
+      details?.percentageOfAlcoholByVolume !== undefined &&
+      (facts.strengths.size > 1 || !facts.strengths.has(details.percentageOfAlcoholByVolume))
+    )
+      return false;
+    if (!contains(name, base) && !contains(base, name)) return false;
+    if (
+      facts.brand &&
+      details?.brand !== undefined &&
+      wording(facts.brand) !== wording(details.brand)
+    )
+      return false;
+    if (
+      facts.vintage &&
+      details?.vintage !== undefined &&
+      wording(facts.vintage) !== wording(String(details.vintage))
+    )
+      return false;
+    return true;
+  });
+  // Compare printed qualifiers against recorded values. An incomplete
+  // sibling remains possible, even if another entry is a perfect match.
+  const excluded = new Set<Beverage>();
+  const fields = ["vintage", "edition", "designation"] as const;
+  for (const field of fields) {
+    const printed = new Set<string>();
+    for (const row of related) {
+      const value = row.details?.[field];
+      if (value !== undefined && contains(name, wording(String(value))))
+        printed.add(wording(String(value)));
+    }
+    if (printed.size === 1)
+      for (const row of related) {
+        const value = row.details?.[field];
+        if (value !== undefined && !printed.has(wording(String(value)))) excluded.add(row);
+      }
+  }
+  return related.filter((row) => !excluded.has(row));
+}
+
+function consistent(facts: ReturnType<typeof observed>, match: Beverage, name: string) {
+  const details = match.details;
+  if (facts.uncertain || (facts.vintage && details?.vintage === undefined)) return false;
+  if (details?.brand !== undefined && !facts.brand && !contains(name, wording(details.brand)))
+    return false;
+  return (
+    !facts.brand ||
+    details?.brand !== undefined ||
+    contains(wording(match.name), wording(facts.brand))
+  );
+}
+
+// A detail view can carry a release qualifier without repeating the name.
+function unexplained(text: string, known: ReadonlySet<string>, mixed: boolean) {
+  return text.split(/\r?\n/u).some((line) => {
+    const words = wording(line);
+    // A standalone volume with an optional numeric lot describes the physical unit.
+    if (!words || /^\d+(?:[.,]\d+)?\s*(?:ml|cl|l)(?:\s*\/\s*lot\s+\d+)?$/u.test(words))
+      return false;
+    if (readStrength(words) !== null) return mixed;
+    return words.split(" ").some((token) => !known.has(token));
+  });
+}
+
+// The extracted name may include printed release wording. Check the known
+// qualifiers directly. Never turn a number in a name into a structured fact.
+function supportingView(
+  subject: Subject,
+  result: Label,
+  match: Beverage,
+  facts: ReturnType<typeof observed>,
+) {
+  const name = wording(subject.name);
+  const details = match.details;
+  const fields = [details?.vintage, details?.edition, details?.designation]
+    .filter((v) => v !== undefined)
+    .map((v) => wording(String(v)));
+  if (
+    fields.length === 0 ||
+    !contains(name, wording(match.name)) ||
+    fields.some((f) => contains(wording(match.name), f))
+  )
+    return null;
+  const views = new Set(subject.regions.map((r) => r.image_index));
+  const cited = result.raw_text_by_image.filter((r) => views.has(r.image_index));
+  if (cited.length !== views.size || new Set(cited.map((r) => r.image_index)).size !== views.size)
+    return null;
+  const mixed = (result.subjects?.length ?? 1) > 1;
+  if (!consistent(facts, match, name)) return null;
+  const product = wording(match.name);
+  const terms = new Set([product, ...fields, wording(details?.brand ?? "")].join(" ").split(" "));
+  if (name.split(" ").some((token) => !terms.has(token))) return "compare" as const;
+  const support = cited.find((r) => {
+    const text = wording(r.text);
+    return (
+      contains(text, name) &&
+      fields.every((f) => contains(text, f) && (contains(name, f) || wording(facts.vintage) === f))
+    );
+  });
+  const relevant = mixed ? cited : result.raw_text_by_image;
+  if (!support) return null;
+  if (relevant.some((r) => unexplained(r.text, terms, mixed))) return "compare" as const;
+  return relevant.every(
+    (r) =>
+      r.notes.length === 0 &&
+      (r.text.match(/\b(?:19|20)\d{2}\b/gu) ?? []).every(
+        (year) => year === String(details?.vintage),
+      ),
+  )
+    ? support.image_index
+    : null;
+}
+
+// A comparison is a question, never a positive match. Do not extract years
+// from titles, fill missing qualifiers or guess which subject a year belongs to.
+export type Guidance = {
+  supportingView?: number;
+  compare?: Beverage;
+  repeat: Beverage | undefined;
+  field: "designation" | "edition" | "vintage" | undefined;
+  options: { id: string; value: string }[];
+};
+export function guidance(subject: Subject, label: Label, catalogue: readonly Beverage[]): Guidance {
+  const name = wording(subject.name);
+  const cited =
+    name !== "" &&
+    subject.regions.some((r) =>
+      label.raw_text_by_image.some(
+        (i) => i.image_index === r.image_index && contains(wording(i.text), name),
+      ),
+    );
+  const facts = observed(label);
+  const possible = cited ? candidates(name, facts, catalogue) : [];
+  const [only] = possible;
+  if (
+    only &&
+    possible.length === 1 &&
+    label.warnings.length === 0 &&
+    subject.uncertainties.length === 0
+  ) {
+    const view = supportingView(subject, label, only, facts);
+    if (view === "compare")
+      return { compare: only, repeat: undefined, field: undefined, options: [] };
+    if (view !== null) return { repeat: only, supportingView: view, field: undefined, options: [] };
+  }
+  return question(possible, name, label);
+}
+function question(possible: readonly Beverage[], name: string, label: Label): Guidance {
+  const siblings = possible.filter((b) => wording(b.name) === name);
+  const brands = new Set(
+    siblings.flatMap((b) => (b.details?.brand === undefined ? [] : [wording(b.details.brand)])),
+  );
+  const none: Guidance = { repeat: undefined, field: undefined, options: [] };
+  if (brands.size > 1 || siblings.length < 2) return none;
+  for (const field of ["designation", "edition", "vintage"] as const) {
+    if (
+      field === "vintage" &&
+      (label.subjects?.length ?? 1) === 1 &&
+      (label.fields?.vintage.value ?? "") !== ""
+    )
+      continue;
+    const options = siblings.flatMap((b) => {
+      const value = b.details?.[field];
+      return value === undefined ? [] : [{ id: b.id, value: String(value) }];
+    });
+    if (
+      options.length === siblings.length &&
+      options.length <= 3 &&
+      new Set(options.map((o) => wording(o.value))).size === options.length
+    )
+      return {
+        field,
+        options: options.toSorted((a, b) => a.value.localeCompare(b.value)),
+        repeat: undefined,
+      };
+  }
+  return none;
+}

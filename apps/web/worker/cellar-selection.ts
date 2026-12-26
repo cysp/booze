@@ -1,0 +1,128 @@
+import { sql, type SQL } from "drizzle-orm";
+import { cellarEvidence as evidence, type BoozeDatabase } from "@chikachow/booze-db";
+import { selection, type CapturePlan } from "../shared/cellar-capture.ts";
+import { additionFingerprint } from "../shared/addition-operation.ts";
+import { cellarPermissionGuard, inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
+import { ChangeError } from "./cellar-effects.ts";
+import { z } from "zod";
+
+// The first photo of a published batch is the immutable selection version.
+// Order by reservation sequence only after publication has checked the parent.
+// A withdrawn head must never bring a superseded selection back to life.
+export function head(site: string | SQL, capture: string | SQL): SQL {
+  return sql`(select h.id from cellar_evidence h where h.site_id=${site} and h.capture_id=${capture}
+ and h.source in ('photo','lookup') and h.ordinal=0 and h.ready_at is not null
+ and json_type(h.details_json,'$.selection')='object' order by h.sequence desc limit 1)`;
+}
+function availableInputs(path: string) {
+  return sql`not exists(select 1 from json_each(cellar_evidence.details_json,${path}) f
+ where not exists(select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id
+ and p.capture_id=cellar_evidence.capture_id and p.id=f.value and p.source in ('photo','lookup')
+ and p.ready_at is not null and p.withdrawn_at is null))`;
+}
+
+export const latestReading: SQL = sql`not exists(select 1 from cellar_evidence newer
+ where newer.site_id=cellar_evidence.site_id and newer.capture_id=cellar_evidence.capture_id
+ and newer.sequence>cellar_evidence.sequence and (newer.source='reading'
+ or (newer.source in ('photo','lookup') and newer.ready_at is not null)))
+ and json_extract(cellar_evidence.details_json,'$.version') is ${head(sql`cellar_evidence.site_id`, sql`cellar_evidence.capture_id`)}
+ and ${availableInputs("$.evidenceIds")}`;
+
+// A historical choice can cite an explicit reading or the first photo of
+// one intact upload. Neither can serve as the parent of a managed upload.
+export function currentViews(site: string, capture: string, version: string): SQL {
+  const managed = head(site, capture);
+  return sql`exists(select 1 from cellar_evidence where site_id=${site} and capture_id=${capture} and id=${version}
+ and case when ${managed} is not null then id=${managed}
+ and ${availableInputs("$.selection.ids")}
+ when source='reading' then withdrawn_at is null and ${latestReading}
+ else source='photo' and ordinal=0 and ready_at is not null and not exists(
+ select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+ and p.source='photo' and p.ready_at is not null and (p.withdrawn_at is not null or p.request_fingerprint is not cellar_evidence.request_fingerprint)) end)`;
+}
+
+type Context = { db: BoozeDatabase; scope: PersonalCellar };
+export async function selected(
+  { db, scope }: Context,
+  captureId: string,
+): Promise<({ version: string } & z.infer<typeof selection>) | undefined> {
+  const [row] = await db.all<{
+    id: string;
+    selection: string;
+  }>(sql`select id,json_extract(details_json,'$.selection') selection from cellar_evidence where
+ ${inPersonalCellar(scope, sql`site_id`)} and id=${head(scope.siteId, captureId)}`);
+  return row ? { version: row.id, ...selection.parse(JSON.parse(row.selection)) } : undefined;
+}
+export function nextSequence(site: string, capture: string): SQL {
+  return sql`(select coalesce(max(sequence),0)+1 from cellar_evidence where site_id=${site} and capture_id=${capture})`;
+}
+export async function publishSelection(
+  ctx: Context,
+  plan: CapturePlan,
+  origin: "browser" | "codex",
+  capture: string,
+  ids: string[],
+  fingerprint: string,
+  authority: SQL,
+): Promise<void> {
+  const { db, scope } = ctx;
+  const { siteId, userId: ownerId } = scope;
+  const prior = await selected(ctx, capture);
+  if ((prior?.version ?? null) !== plan.version || (plan.append && !prior))
+    throw new ChangeError("stale");
+  const previous = plan.append && prior ? prior.ids : [];
+  const active = [...previous, ...ids];
+  const version = ids[0];
+  if (version === undefined || active.length > 4) throw new ChangeError("invalid");
+  const readingId = plan.mode === "keep" ? null : crypto.randomUUID();
+  const value = selection.parse({ ids: active, readingId, origin });
+  const expected = sql`${head(siteId, capture)} is ${plan.version} and ${authority}
+ and (select count(*) from cellar_evidence p where p.site_id=${siteId} and p.capture_id=${capture}
+ and p.withdrawn_at is null and ((p.request_fingerprint=${fingerprint} and p.ready_at is null)
+ or (p.ready_at is not null and p.id in (select value from json_each(${JSON.stringify(previous)})))))=${active.length}`;
+  // D1 evaluates the precondition once before any row becomes visible.
+  const guard = cellarPermissionGuard(db, scope, expected);
+  const publish = db
+    .update(evidence)
+    .set({
+      readyAt: sql`CURRENT_TIMESTAMP`,
+      uploadId: null,
+      detailsJson: sql`case when ordinal=0 then json_set(json_remove(details_json,'$.grant'),'$.selection',json(${JSON.stringify(value)})) else details_json end`,
+    })
+    .where(
+      sql`site_id=${siteId} and request_fingerprint=${fingerprint} and ready_at is null and withdrawn_at is null`,
+    );
+  // Otherwise an overtaken job would remain pending forever and block recovery.
+  const retire = db
+    .update(evidence)
+    .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+    .where(overtaken(siteId, capture));
+  if (readingId === null) {
+    await db.batch([guard, publish, retire]);
+    return;
+  }
+  await db.batch([
+    guard,
+    publish,
+    retire,
+    db.insert(evidence).values({
+      id: readingId,
+      siteId,
+      captureId: capture,
+      ordinal: 0,
+      source: "reading",
+      sequence: nextSequence(siteId, capture),
+      requestFingerprint: await additionFingerprint(["reading", fingerprint]),
+      detailsJson: JSON.stringify({ ownerId, version, evidenceIds: active }),
+    }),
+  ]);
+}
+export const managedIntent = {
+  version: z.uuid().optional(),
+  predecessor: z.uuid().nullable().optional(),
+};
+
+export function overtaken(site: string, capture: string): SQL {
+  return sql`site_id=${site} and capture_id=${capture} and source='reading'
+ and ready_at is null and withdrawn_at is null and json_extract(details_json,'$.failed') is null`;
+}

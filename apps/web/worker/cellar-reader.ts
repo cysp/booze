@@ -1,5 +1,5 @@
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { latestReading } from "./cellar-reading.ts";
+import { latestReading } from "./cellar-selection.ts";
 import {
   cellarAnnotations as annotations,
   cellarEvidence as evidence,
@@ -78,10 +78,7 @@ function projection(
         .select({
           id: evidence.id,
           captureId: evidence.captureId,
-          current:
-            sql`${latestReading} and not exists(select 1 from cellar_evidence p,json_each(cellar_evidence.details_json,'$.evidenceIds') f where p.id=f.value and p.withdrawn_at is not null)`
-              .mapWith(Boolean)
-              .as("current"),
+          current: latestReading.mapWith(Boolean).as("current"),
           failed: sql`coalesce(json_extract(details_json,'$.failed'),0)`
             .mapWith(Boolean)
             .as("failed"),
@@ -122,6 +119,9 @@ function projection(
           recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%fZ',recorded_at)`.as("recorded"),
           withdrawn: sql`withdrawn_at is not null`.mapWith(Boolean).as("withdrawn"),
           removal: sql`json_extract(details_json,'$.removal')`.as("removal"),
+          selection: sql`coalesce(json_extract(details_json,'$.selection'),'null')`
+            .mapWith((value: unknown) => parseJson(value) ?? undefined)
+            .as("selection"),
           sequence: evidence.sequence,
           ordinal: evidence.ordinal,
           contentType: sql`json_extract(details_json,'$.contentType')`.as("contentType"),
@@ -285,6 +285,9 @@ function projection(
   }
 }
 
+function omitMissingSelection(row: object) {
+  if ("selection" in row && row.selection === undefined) Reflect.deleteProperty(row, "selection");
+}
 function parseJson(value: unknown): unknown {
   if (typeof value !== "string") throw new TypeError("Invalid JSON");
   return JSON.parse(value);
@@ -343,6 +346,7 @@ export function cellarReader(
       if (lookupId === undefined) coverage[name] = selected.length;
       else if (total && "total" in total) coverage[name] = total.total;
       else throw new Error("Missing coverage");
+      if (name === "evidence") for (const row of selected) omitMissingSelection(row);
       rows[name] = selected;
     }
     const parsed = selectedDatasets.safeParse(rows);
