@@ -15,23 +15,18 @@ jobs:
 
   format:
     uses: ./.github/workflows/ci-format.yml
-    secrets: inherit
 
   lint:
     uses: ./.github/workflows/ci-lint.yml
-    secrets: inherit
 
   typecheck:
     uses: ./.github/workflows/ci-typecheck.yml
-    secrets: inherit
 
   test:
     uses: ./.github/workflows/ci-test.yml
-    secrets: inherit
 
   build:
     uses: ./.github/workflows/ci-build.yml
-    secrets: inherit
 
   ci:
     name: ci
@@ -47,14 +42,8 @@ jobs:
     steps:
       - name: Require all CI jobs to pass
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
-            exit 1
-          fi
-
-          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            exit 1
-          fi
-
-          if [[ "${{ contains(needs.*.result, 'skipped') }}" == "true" ]]; then
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ||
+                "${{ contains(needs.*.result, 'cancelled') }}" == "true" ||
+                "${{ contains(needs.*.result, 'skipped') }}" == "true" ]]; then
             exit 1
           fi
