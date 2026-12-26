@@ -19,7 +19,7 @@
     "@clerk/backend": "3.41.0",
     "@clerk/react": "6.22.4",
     "@fontsource-variable/figtree": "5.3.1",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "drizzle-orm": "1.0.0-rc.6",
     "hono": "4.13.23",
     "react": "19.3.1",
