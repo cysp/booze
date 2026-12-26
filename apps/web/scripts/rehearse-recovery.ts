@@ -10,13 +10,12 @@ import { cellarReader } from "../worker/cellar-reader.ts";
 import { z } from "zod";
 import { createD1Client } from "@chikachow/booze-db";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import process from "node:process";
-import { getPlatformProxy } from "wrangler";
+import { localWorker } from "../test/local-worker.ts";
+import { migrateLocal } from "../test/local-d1.ts";
 import { DatabaseSync } from "node:sqlite";
 
 type DrillBindings = { DB: D1Database; IMAGE_BUCKET: R2Bucket };
@@ -25,18 +24,10 @@ process.umask(0o077);
 for (const key of Object.keys(process.env)) {
   if (!["PATH", "TMPDIR", "TMP", "TEMP"].includes(key)) Reflect.deleteProperty(process.env, key);
 }
-Object.assign(process.env, {
-  CI: "true",
-  CLOUDFLARE_CF_FETCH_ENABLED: "false",
-  WRANGLER_SEND_METRICS: "false",
-  WRANGLER_WRITE_LOGS: "false",
-});
-const root = fileURLToPath(new URL("../../../", import.meta.url));
-const web = path.join(root, "apps/web");
-const cli = path.join(web, "node_modules/wrangler/bin/wrangler.js");
 const work = mkdtempSync(path.join(tmpdir(), "booze-synthetic-recovery-"));
 const target = path.join(work, "target");
 const owner = "user_dev-drill";
+const siteName = "first\nsecond\\nthird\r\nfourth\\r";
 const site = "site-drill";
 const scope = { siteId: site, userId: owner, subject: "user_original" };
 function imageBytes(base64: string): Uint8Array<ArrayBuffer> {
@@ -65,45 +56,23 @@ const archiveOptions = {
   customMetadata: { source: "legacy" },
 };
 
-function config(dir: string) {
-  return path.join(dir, "wrangler.json");
-}
-function runD1(dir: string, ...args: string[]) {
-  return execFileSync(process.execPath, [cli, "d1", ...args, "--local", "--config", config(dir)], {
-    cwd: dir,
-    env: process.env,
-    encoding: "utf8",
-    timeout: 60000,
-  });
-}
-async function open(dir: string) {
-  const proxy = await getPlatformProxy<DrillBindings>({
-    configPath: config(dir),
-    persist: { path: path.join(dir, ".wrangler/state/v3") },
-    remoteBindings: false,
-    envFiles: [],
-  });
-  return { env: proxy.env, [Symbol.asyncDispose]: async () => proxy.dispose() };
-}
-function setup(dir: string) {
-  mkdirSync(dir);
-  writeFileSync(
-    config(dir),
-    JSON.stringify({
-      name: "booze-drill",
-      compatibility_date: "2026-05-30",
-      d1_databases: [
-        {
-          binding: "DB",
-          database_name: "synthetic",
-          database_id: "00000000-0000-4000-8000-000000000001",
-          migrations_dir: "migrations",
-          migrations_pattern: "migrations/**/*.sql",
+function open(dir: string) {
+  const worker = localWorker(dir, {
+    name: "booze-drill",
+    manifest: {
+      mainModule: "drill.js",
+      modules: {
+        "drill.js": {
+          type: "esm",
+          contents: "export default {fetch(){return new Response(null,{status:404})}}",
         },
-      ],
-      r2_buckets: [{ binding: "IMAGE_BUCKET", bucket_name: "booze-synthetic-drill" }],
-    }),
-  );
+      },
+    },
+  });
+  return {
+    bindings: async () => worker.getBindings<DrillBindings>(),
+    [Symbol.asyncDispose]: async () => worker.dispose(),
+  };
 }
 
 const schemaQuery =
@@ -342,7 +311,7 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
   await switchOwner(old, next);
   await DB.prepare("UPDATE sites SET name='Unexpected' WHERE id=?").bind(site).run();
   await assert.rejects(compareFrozen(env, baseline, old, next), { code: "ERR_ASSERTION" });
-  await DB.prepare("UPDATE sites SET name='Home' WHERE id=?").bind(site).run();
+  await DB.prepare("UPDATE sites SET name=? WHERE id=?").bind(siteName, site).run();
   await verify(baseline, old, [first.bottle]);
   // Abort verification and retry without reopening the old identity or
   // requesting a browser read that would be unavailable under closure.
@@ -389,15 +358,16 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
 }
 
 async function save() {
-  await using source = await open(target);
-  const { DB, IMAGE_BUCKET: bucket } = source.env;
+  await using worker = open(target);
+  const source = await worker.bindings();
+  const { DB, IMAGE_BUCKET: bucket } = source;
   // A real export exceeded D1's SQL statement limit and listed children before parents.
   const text = JSON.stringify({ text: "Étiquette d'essai\n".repeat(8500) });
   assert.ok(new TextEncoder().encode(text).length > 100_000);
   await DB.batch([
     DB.prepare("INSERT INTO users(id,clerk_user_id) VALUES('other','user_taken')"),
     DB.prepare("insert into users(id,clerk_user_id) values(?,?)").bind(owner, scope.subject),
-    DB.prepare("insert into sites(id,name) values(?,'Home')").bind(site),
+    DB.prepare("insert into sites(id,name) values(?,?)").bind(site, siteName),
     DB.prepare("insert into site_memberships(site_id,user_id,role) values(?,?,'owner')").bind(
       site,
       owner,
@@ -410,7 +380,7 @@ async function save() {
     ).bind(site, site),
     DB.prepare("update storage_locations set parent_id='room' where id='rack'"),
   ]);
-  const addition = await addBottle(source.env);
+  const addition = await addBottle(source);
   await bucket.put(archiveKey, archived, archiveOptions);
   await bucket.put("history/reading.json", "{}", {
     httpMetadata: { contentType: "application/json" },
@@ -428,10 +398,10 @@ async function save() {
     )
       .bind(site, kind, details, ready)
       .run();
-    await assert.rejects(frozenState(source.env), /Unsettled media/u);
+    await assert.rejects(frozenState(source), /Unsettled media/u);
     await DB.prepare("DELETE FROM cellar_evidence WHERE id='unsettled'").run();
   }
-  const baseline = await frozenState(source.env);
+  const baseline = await frozenState(source);
   assert.equal(baseline.database.tables["cellar_bottles"]?.length, 1);
   assert.deepEqual(
     baseline.inventory.map((item) => item.key),
@@ -462,64 +432,68 @@ async function save() {
   return { addition, baseline };
 }
 
-async function rehearseBoundCopy(db: D1Database) {
-  // Test a value with both actual line breaks and literal escape sequences.
-  const mixed = "first\nsecond\\nthird\r\nfourth\\r";
-  const update = db.prepare("UPDATE sites SET name=? WHERE id=?");
-  await update.bind(mixed, site).run();
-  const source = await snapshot(db);
-  await update.bind("Home", site).run();
-  const file = path.join(work, "bound.sqlite");
-  saveDatabaseCopy(source, file);
-  assert.throws(
-    () => {
-      saveDatabaseCopy(source, file);
-    },
-    { code: "EEXIST" },
+// A SQL dump can list children first and encode real and literal line breaks.
+// Exercise the importer independently of the local database simulator's exporter.
+async function rehearseSQL() {
+  await using worker = open(path.join(work, "sql"));
+  const { DB } = await worker.bindings();
+  const sql = String.raw`
+    CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT, parent INTEGER REFERENCES parents(id));
+    INSERT INTO children VALUES(7,3);
+    CREATE TABLE parents (id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO parents VALUES(3,'first'||char(10)||'second\nthird'||char(13,10)||'fourth\r');
+  `;
+  await assert.rejects(restore(DB, { sql: sql.replace("VALUES(7,3)", "VALUES(7,4)") }), {
+    code: "ERR_ASSERTION",
+  });
+  await restore(DB, { sql });
+  assert.equal(
+    await DB.prepare(
+      "SELECT name FROM parents JOIN children ON parents.id=children.parent WHERE children.id=7",
+    ).first("name"),
+    siteName,
   );
-  const local = path.join(work, "bound");
-  setup(local);
-  await using copy = await open(local);
-  await restore(copy.env.DB, { file });
-  assert.deepEqual(await snapshot(copy.env.DB), source);
-  assert.equal(await copy.env.DB.prepare("SELECT name FROM sites").first("name"), mixed);
+  assert.equal(
+    await DB.prepare("SELECT seq FROM sqlite_sequence WHERE name='children'").first("seq"),
+    7,
+  );
 }
 
 try {
-  setup(target);
-  cpSync(path.join(root, "packages/db/migrations"), path.join(target, "migrations"), {
-    recursive: true,
-  });
-  runD1(target, "migrations", "apply", "synthetic");
-
+  await rehearseSQL();
+  migrateLocal(target);
   const { addition, baseline } = await save();
-  const file = path.join(target, "backup.sql");
-  runD1(target, "export", "synthetic", "--output", file);
-
-  const recovered = path.join(work, "recovered");
-  setup(recovered);
-  await using restored = await open(recovered);
-  const { DB, IMAGE_BUCKET: bucket } = restored.env;
+  const file = path.join(work, "bound.sqlite");
+  saveDatabaseCopy(baseline.database, file);
+  assert.throws(
+    () => {
+      saveDatabaseCopy(baseline.database, file);
+    },
+    { code: "EEXIST" },
+  );
+  await using worker = open(path.join(work, "recovered"));
+  const restored = await worker.bindings();
+  const { DB, IMAGE_BUCKET: bucket } = restored;
   await bucket.put(maintenanceKey, new ArrayBuffer(0));
-  await restore(DB, { sql: readFileSync(file, "utf8") });
+  await restore(DB, { file });
   assert.deepEqual(await snapshot(DB), baseline.database);
-  await rehearseBoundCopy(DB);
+  assert.equal(await DB.prepare("SELECT name FROM sites").first("name"), siteName);
   await restoreBucketCopy(bucket, objects);
   await assert.rejects(restoreBucketCopy(bucket, objects), { code: "ERR_ASSERTION" });
-  assert.deepEqual(await frozenState(restored.env), baseline);
+  assert.deepEqual(await frozenState(restored), baseline);
 
   // Neither byte count alone nor matching bytes with lost metadata suffice.
   await bucket.put(archiveKey, new Uint8Array([0, 128, 254]), archiveOptions);
-  await assert.rejects(compareFrozen(restored.env, baseline, scope.subject, scope.subject), {
+  await assert.rejects(compareFrozen(restored, baseline, scope.subject, scope.subject), {
     code: "ERR_ASSERTION",
   });
   await bucket.put(archiveKey, archived);
-  await assert.rejects(compareFrozen(restored.env, baseline, scope.subject, scope.subject), {
+  await assert.rejects(compareFrozen(restored, baseline, scope.subject, scope.subject), {
     code: "ERR_ASSERTION",
   });
   await bucket.put(archiveKey, archived, archiveOptions);
-  assert.deepEqual(await frozenState(restored.env), baseline);
-  const ctx = writer(restored.env);
+  assert.deepEqual(await frozenState(restored), baseline);
+  const ctx = writer(restored);
   const { data } = await cellarReader(ctx.db, scope)(["bottles", "evidence"]);
   assert.deepEqual(
     data.bottles?.map((b) => b.id),
@@ -533,7 +507,7 @@ try {
   process.stdout.write(
     "Restored local D1 and all R2 pages, verified object bytes, metadata and photo links.\n",
   );
-  await rehearseSwitch(restored.env, addition);
+  await rehearseSwitch(restored, addition);
   process.stdout.write(
     "Verified Clerk subject guards, closed retry, rollback after later stock and receipt replay.\n",
   );
