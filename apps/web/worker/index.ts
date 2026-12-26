@@ -41,8 +41,7 @@ export default {
       (env.CLERK_SECRET_KEY ?? "") === "" ||
       (env.CLERK_PUBLISHABLE_KEY ?? "") === "" ||
       (env.CLERK_OAUTH_ISSUER ?? "").trim() === "" ||
-      (env.CLERK_OAUTH_CLIENT_IDS?.length ?? 0) === 0 ||
-      !env.CELLAR_READING_WORKFLOW
+      (env.CLERK_OAUTH_CLIENT_IDS?.length ?? 0) === 0
     )
       return unavailable();
     return serveCellar(request, env, execution);

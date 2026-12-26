@@ -4,7 +4,7 @@ A personal beverage cellar with one inventory shared by Codex and the browser. E
 
 ## Using the cellar
 
-- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [Three tools](docs/cellar-mcp-design.md#three-mcp-tools) let Codex analyse the cellar, review and save changes, and inspect individual photos. Code runs in Booze.
+- **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [MCP tools](docs/cellar-mcp-design.md#mcp-tools) let Codex analyse the cellar, review and save changes, inspect retained photos and request an authorised label reading. Code runs in Booze.
 - **Browser** supports manual intake, camera and file upload, label recognition, review and stock changes independently. Upload new originals here. Codex can pick up retained submissions. A reading alone never adds a bottle.
 - **Access** requires one configured subject and existing site with sole ownership. Neither sign-in nor a tool call provisions a cellar.
 

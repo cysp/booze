@@ -51,7 +51,8 @@ export function cellarRoutes(
   run: RunProgram,
   mode: "open" | "verify" = "open",
 ): ReturnType<typeof createMcpRoutes<Env>> {
-  const routes = createMcpRoutes<Env>(async (env, subject, url, client) => {
+  const routes = createMcpRoutes<Env>(async (context, subject, url, client) => {
+    const env = context.env;
     const writer = { ...(await open(env, subject)), run };
     const server = cellarServer(
       writer,
@@ -62,6 +63,7 @@ export function cellarRoutes(
             bucket: env.IMAGE_BUCKET,
             images: env.IMAGES,
             workflow: env.CELLAR_READING_WORKFLOW,
+            defer: defer(context),
             client,
             origin: url.origin,
             directUpload: clients(env, url).includes(client),

@@ -1,21 +1,25 @@
 import {
-  authorise,
-  prepare,
-  recognise,
+  applyMediaCommand,
+  prepareWithoutReader,
   retain,
   mediaCommand,
   type MediaAccess,
 } from "../cellar-upload.ts";
+import { readingRequest, requestReading } from "../cellar-reading.ts";
 import { captureReview, reviewQuery } from "../cellar-review.ts";
-import { guidedChange, guidedWrite } from "../../shared/cellar-change.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { entityIdSchema as id } from "../../shared/entity-id.ts";
 
-import { datasetSelection, programChange, programWrite } from "../../shared/cellar-change.ts";
-import { ChangeError } from "../cellar-effects.ts";
-import { previewChange, writeChange, type WriterContext } from "../cellar-writer.ts";
+import {
+  guidedChange,
+  guidedWrite,
+  datasetSelection,
+  programChange,
+  programWrite,
+} from "../../shared/cellar-change.ts";
+import { ChangeError, previewChange, writeChange, type WriterContext } from "../cellar-writer.ts";
 import { cellarDatasets, dataset } from "../../shared/cellar.ts";
 
 import {
@@ -130,15 +134,15 @@ function writeSchema(media?: z.ZodType<z.infer<typeof mediaCommand>>) {
     .meta({ oneOf: photos ? [...stockForms, writeForm(photos)] : stockForms });
 }
 const stockOnly = writeSchema();
-const keepOnly = writeSchema(retain);
-const storedPhotos = writeSchema(z.union([retain, recognise]));
-const uploadWithoutReader = writeSchema(z.union([retain, prepare]));
-const allPhotos = writeSchema(mediaCommand);
+const withRetention = writeSchema(retain);
+const uploadWithoutReader = writeSchema(z.union([retain, prepareWithoutReader]));
+const withUpload = writeSchema(mediaCommand);
 function writeInput(media?: MediaAccess) {
   if (!media) return stockOnly;
-  if (media.directUpload) return media.workflow ? allPhotos : uploadWithoutReader;
-  return media.workflow ? storedPhotos : keepOnly;
+  if (!media.directUpload) return withRetention;
+  return media.workflow ? withUpload : uploadWithoutReader;
 }
+const recognise = readingRequest.omit({ recogniseLabels: true }).required();
 const readOnlyInput = readSchema(false);
 const readerWriterInput = readSchema(true);
 const reviewInput = readSchema(true, true);
@@ -233,6 +237,41 @@ export function registerCellarTools(
     }
   }
 
+  // A standing stock approval must never authorise provider disclosure.
+  if (agent && media?.workflow) {
+    const workflow = media.workflow;
+    server.registerTool(
+      "cellar.recognise",
+      {
+        title: "Send label photos to Gemini via Cloudflare AI Gateway and OpenRouter",
+        description:
+          "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. Check cellar.read review first. Return to the browser if requiresSelection is true or version is missing. Reuse pending or ready readings. Reread only on request. Use the exact ordered evidenceIds and version, predecessor set to the last reading ID or null, and a fresh requestId. Retry unchanged on uncertainty. Never keeps a lookup or changes stock.",
+        inputSchema: recognise,
+        outputSchema: z.strictObject({ captureId: z.uuid(), readingId: z.uuid() }),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: true,
+          idempotentHint: true,
+        },
+      },
+      async (input) => {
+        try {
+          const structuredContent = await requestReading(media, workflow, {
+            ...input,
+            recogniseLabels: true,
+          });
+          return {
+            structuredContent,
+            content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    );
+  }
+
   if (agent)
     server.registerTool(
       "cellar.write",
@@ -240,9 +279,6 @@ export function registerCellarTools(
         description:
           (media
             ? "For photos already in Booze, check review first. Keep a temporary lookup only on explicit request with media:{retain:captureId}. Media commands never add stock. "
-            : "") +
-          (media?.workflow
-            ? "Reuse pending or ready readings. For an authorised label reading, Booze sends the selected photos to its recognition provider. Use media:{requestId,recogniseLabels:true,version,evidenceIds,predecessor} with the exact reviewed order and reading ID or null. Reread only on request. Retry unchanged with the same UUID. "
             : "") +
           (media?.directUpload === true
             ? "For explicit photo approval use media.prepare with only the helper manifest. Confirm views, destination, retention and reading first. Never send paths, proof or bytes here. Check review.uploadId on uncertainty. Media is separate from adding stock. "
@@ -261,7 +297,7 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: true,
-          openWorldHint: media?.directUpload === true || media?.workflow !== undefined,
+          openWorldHint: media?.directUpload === true,
         },
         inputSchema: writeInput(media),
         outputSchema: z.strictObject({
@@ -283,7 +319,7 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           const structuredContent =
             input.media !== undefined && media
               ? {
-                  media: await authorise(media, mediaCommand.parse(input.media)),
+                  media: await applyMediaCommand(media, mediaCommand.parse(input.media)),
                   operationId: null,
                   revision: (await read([])).revision,
                   changed: 0,

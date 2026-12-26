@@ -118,8 +118,25 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
   return find();
 }
 
+type DispatchContext = MediaContext & { defer?: (task: Promise<void>) => boolean };
+export async function dispatch(
+  ctx: DispatchContext,
+  workflow: ReadingWorkflow | undefined,
+  id?: string | null,
+): Promise<void> {
+  if (id === undefined || id === null || !workflow) return;
+  const job = (async () => {
+    try {
+      await launchPending(ctx, workflow, id);
+    } catch {
+      // Scheduled recovery retries this durable reading ID after a lost acknowledgement.
+    }
+  })();
+  if (ctx.defer?.(job) === true) return;
+  await job;
+}
 export async function requestReading(
-  ctx: MediaContext,
+  ctx: DispatchContext,
   workflow: ReadingWorkflow,
   input: z.infer<typeof readingRequest>,
 ): Promise<{ captureId: string; readingId: string }> {
@@ -134,7 +151,7 @@ export async function requestReading(
     JSON.stringify(prior.evidenceIds) !== JSON.stringify(input.evidenceIds)
   )
     throw new ChangeError("retryConflict");
-  if (row.readyAt === null) await launchPending(ctx, workflow, row.id);
+  if (row.readyAt === null) await dispatch(ctx, workflow, row.id);
   return { captureId: row.captureId, readingId: row.id };
 }
 

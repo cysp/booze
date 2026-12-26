@@ -245,7 +245,7 @@ await test("a guided addition with a Codex instruction requires preview and reco
   );
 });
 
-import { authorise, transferApproved } from "./cellar-upload.ts";
+import { applyMediaCommand, transferApproved } from "./cellar-upload.ts";
 import { prepareUpload } from "../scripts/cellar-upload.ts";
 import { receipt } from "./cellar-review.ts";
 await test("approval is opt-in, exact, scoped, expiring and single use with independent receipt recovery", async (t) => {
@@ -260,12 +260,18 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
   const options = { purpose: "retain", plan: { ...first, mode: "keep" }, captureId: null } as const;
   const { prepare, send } = await prepareUpload(options, files);
   const { requestId } = prepare;
-  await assert.rejects(authorise({ ...access, directUpload: false }, { prepare }), /unavailable/u);
-  const grant = await authorise(access, { prepare });
-  assert.deepEqual(await authorise(access, { prepare }), grant);
-  await assert.rejects(authorise({ ...access, client: "another" }, { prepare }), /retryConflict/u);
   await assert.rejects(
-    authorise(access, { prepare: { ...prepare, files: prepare.files.toReversed() } }),
+    applyMediaCommand({ ...access, directUpload: false }, { prepare }),
+    /unavailable/u,
+  );
+  const grant = await applyMediaCommand(access, { prepare });
+  assert.deepEqual(await applyMediaCommand(access, { prepare }), grant);
+  await assert.rejects(
+    applyMediaCommand({ ...access, client: "another" }, { prepare }),
+    /retryConflict/u,
+  );
+  await assert.rejects(
+    applyMediaCommand(access, { prepare: { ...prepare, files: prepare.files.toReversed() } }),
     /retryConflict/u,
   );
   assert.deepEqual(await receipt(ctx, requestId), { status: "pending" });
@@ -297,7 +303,7 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
     0,
   );
   const expired = await prepareUpload(options, files);
-  const old = await authorise(access, { prepare: expired.prepare });
+  const old = await applyMediaCommand(access, { prepare: expired.prepare });
   raw.exec(
     "update cellar_evidence set details_json=json_set(details_json,'$.grant.expires',0) where ready_at is null and ordinal=0",
   );
@@ -307,9 +313,9 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
     ),
     /unavailable/u,
   );
-  await assert.rejects(authorise(access, { prepare: expired.prepare }), /retryConflict/u);
+  await assert.rejects(applyMediaCommand(access, { prepare: expired.prepare }), /retryConflict/u);
   const renewed = await prepareUpload({ ...options, requestId: expired.prepare.requestId }, files);
-  await authorise(access, { prepare: renewed.prepare });
+  await applyMediaCommand(access, { prepare: renewed.prepare });
 });
 
 await test("Identify accepts only outstanding targets and never repeats the original addition", async (t) => {

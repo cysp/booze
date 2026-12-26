@@ -12,7 +12,7 @@ Before adding a stored concept, workflow or tool, name the decision, fact or gua
 
 | Decision                                   | Design                                                                                                                                                                                                                               |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| How does Codex work with the cellar?       | [Three tools](#three-mcp-tools) support Code Mode reads and writes and viewing retained photos.                                                                                                                                      |
+| How does Codex work with the cellar?       | [MCP tools](#mcp-tools) support Code Mode reads and writes and viewing retained photos.                                                                                                                                              |
 | How does a change become permanent?        | [Two action forms](#two-action-forms) share validation, server-assigned IDs and atomic writes. Codex requests a [stateless preview](cellar-code-mode.md#reviewed-writes) when the consequences need review.                          |
 | What does the cellar remember?             | [Six durable concepts](#which-records-need-their-own-lifetime) support one [cross-beverage catalogue](cellar-data-standards.md#one-catalogue-across-beverage-types). The committed changes supply the history.                       |
 | What works without Codex?                  | [Browser intake](#add-bottles-in-the-browser) supports camera recognition, search, manual entry, correction and confirmation. Codex can [evaluate recognition](cellar-recognition.md#private-evaluation-with-codex) outside the app. |
@@ -108,7 +108,7 @@ For a strong repeat in **Add bottles**, show the photograph, full distinguishing
 
 Start with one photograph. Accept extra views voluntarily. Request another view only to resolve a material uncertainty. If “Black Label” distinguishes two otherwise similar wines and the relevant area is obscured, show the alternatives and ask for that part of the label. If glare hides the year, request a different angle. Derive this guidance from differences between candidates and the reading, without an extra model call.
 
-The [local guided intake implementation](guided-intake.md) lets either client start, resume and complete a capture. [Phase 11](cellar-implementation-plan.md#11-guided-intake) extends the existing three tools with scoped forms for media authorisation and review. It replaces the separate browser launch on migrated captures. The browser-only upload and launch rules and wire examples here describe the first release.
+The [local guided intake implementation](guided-intake.md) lets either client start, resume and complete a capture. [Phase 11](cellar-implementation-plan.md#11-guided-intake) separates recognition from stock changes and photo viewing. It replaces the separate browser launch on migrated captures. The browser-only upload and launch rules and wire examples here describe the first release.
 
 Keep review compact. Show only distinguishing facts, unresolved conflicts and the proposed physical addition by default. Expand other fields for inspection or editing. The owner can always correct the reading or leave the identity unknown. Supplementary details can wait for Codex.
 
@@ -136,17 +136,18 @@ Evaluate the image reading, catalogue match and browser decision separately. Cod
 
 Keep model choice and prompts in engineering configuration. Record the versions used for a reading. Follow the [reader selection criteria](cellar-recognition.md#decision-procedure). Both clients share one production reader. For OpenAI, use [Cloudflare AI Gateway with the provider key stored in Cloudflare](cellar-recognition.md#openai-through-cloudflare-ai-gateway). Changing the reader leaves accepted facts intact. At the owner's request Codex can check earlier labels and propose specific corrections through the ordinary write path.
 
-## Three MCP tools
+## MCP tools
 
 | Tool                | Input                                                                                 | Result                                                                        |
 | ------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `cellar.read`       | Schema discovery, lookup by ID, a program over selected datasets or a write preview   | Types, a record, a bounded result or reviewable effects with a comparison key |
 | `cellar.write`      | An inventory program or guided change with revision and retry key, or a media command | A stock receipt, media receipt or rejection                                   |
+| `cellar.recognise`  | Current ordered photo IDs, selection version, prior reading ID or null and retry key  | Capture and reading IDs for the accepted request                              |
 | `cellar.view_photo` | An evidence ID and size                                                               | An authorised preview or original                                             |
 
 Keep binary content and temporary credentials out of programs. Either client can request [recognition of existing photos](guided-intake.md) and receive the capture and reading IDs. Only an explicit Keep request promotes a temporary lookup. Use `cellar.read` to inspect the capture, readings, match suggestions, saved corrections and linked stock. Observations may cite regions and video time references without requiring video recognition.
 
-Only `cellar.write` can change the cellar through MCP. Use stable file identity and verified content for upload retries, excluding expiring URLs. Repeating the same request under the same owner and request ID recovers the evidence and capture without starting another recognition run. Reject different inputs under that ID. Staged media have a separate lifetime because an upload can precede a decision to catalogue anything.
+Only `cellar.write` can change stock through MCP. Use stable file identity and verified content for upload retries, excluding expiring URLs. Repeating the same request under the same owner and request ID recovers the evidence and capture without starting another recognition run. Reject different inputs under that ID. Staged media have a separate lifetime because an upload can precede a decision to catalogue anything.
 
 ### Candidate wire contract
 
@@ -569,7 +570,7 @@ With Codex and the sandbox disconnected, photograph two similar beverages in suc
 
 On a phone with Codex and the sandbox unavailable, add a new beverage manually, repeat it and add six unidentified bottles with a photo. Interrupt one save after commit and reload. Recover the same IDs once. Check the repeat has fresh IDs and no copied individual details. From a fresh MCP session, discover the submission, retrieve the original and review the identification of two of the six. Commit the reviewed changes. Verify four remain unidentified and no extra bottles were created. Check against the [repeat](https://github.com/cysp/booze/blob/fc65af6f50ea9a8d445c17248584c6ce487c1926/apps/web/e2e/catalogue-real.spec.ts#L510) and [stale-selection](https://github.com/cysp/booze/blob/fc65af6f50ea9a8d445c17248584c6ce487c1926/apps/web/e2e/catalogue-real.spec.ts#L1110) cases on mainline.
 
-Bundle the stewardship instructions with the three MCP tools. Use synthetic data in an isolated cellar. Start with just two named locations, “Garage” and “Garage rack A”. Add six bottles to Garage and one to Garage rack A. Reserve one of the six. Ask Codex to move the five unreserved Garage bottles to a newly named third location. Check the affected IDs and the final contents by reading the database independently. The reserved bottle and the bottle at Garage rack A stay where they were. No locations change as a result of the move.
+Bundle the stewardship instructions with the MCP tools. Use synthetic data in an isolated cellar. Start with just two named locations, “Garage” and “Garage rack A”. Add six bottles to Garage and one to Garage rack A. Reserve one of the six. Ask Codex to move the five unreserved Garage bottles to a newly named third location. Check the affected IDs and the final contents by reading the database independently. The reserved bottle and the bottle at Garage rack A stay where they were. No locations change as a result of the move.
 
 Drop the commit reply. In a fresh session with no original request, find the operation and recover the five IDs without a second move. Separately, have another session move one selected bottle before commit. The stale operation must change nothing. Repeat the intake with a label uploaded in the browser. Verify that a fresh MCP session can retrieve the original through Booze.
 

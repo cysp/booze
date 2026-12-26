@@ -62,7 +62,7 @@ An import records a stock decision. A receipt can tell us that the owner chose t
 
 ### Private evaluation with Codex
 
-Use the owner's retained photographs and confirmed catalogue associations as the primary private benchmark. Codex starts with a read-only report using the [proposed cellar interface](cellar-mcp-design.md#three-mcp-tools) or an authorised snapshot. Use the existing receipt checks. Count linked submissions, available image sets, usable readings and independently verified repeat encounters separately. Show excluded cases and reasons. An archive consisting entirely of imported captures cannot measure abandonment or failure rates.
+Use the owner's retained photographs and confirmed catalogue associations as the primary private benchmark. Codex starts with a read-only report using the [proposed cellar interface](cellar-mcp-design.md#mcp-tools) or an authorised snapshot. Use the existing receipt checks. Count linked submissions, available image sets, usable readings and independently verified repeat encounters separately. Show excluded cases and reasons. An archive consisting entirely of imported captures cannot measure abandonment or failure rates.
 
 Run reproducible development scripts outside the application. Keep a small private file of selected references, frozen input versions, group assignments and checked answers outside the repository. Resolve access again on use and skip removed originals. Keep private images, text and results out of public fixtures, CI and operational logs. No new cellar records, evaluation API, dashboard or second photo library.
 
