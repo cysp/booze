@@ -277,9 +277,15 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
       env,
     );
   };
+  const stock = () => ({
+    bottles: raw.prepare("select site_id,id from cellar_bottles order by site_id,id").all(),
+    operations: raw.prepare("select site_id,id from cellar_operations order by site_id,id").all(),
+  });
+  const initial = stock();
   assert.equal((await request("")).status, 400);
   assert.equal((await request("find", false)).status, 400);
   assert.equal((await request("find")).status, 200);
+  assert.deepEqual(stock(), initial);
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
     2,
@@ -920,4 +926,29 @@ await test("Find also rejects future request IDs against the database clock at p
     raw.prepare("select count(*) n from cellar_evidence where ready_at is not null").get()?.["n"],
     0,
   );
+});
+
+await test("one failed native download aborts an outstanding sibling before storage", async (t) => {
+  const { env, storage, raw } = fixture(t);
+  const { call } = mediaClient(env);
+  let aborted = false;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/0") return new Response(null, { status: 403 });
+    return new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener("abort", () => {
+        aborted = true;
+        reject(new Error("PRIVATE"));
+      });
+    });
+  });
+  const result = await call("cellar.import_photos", {
+    requestId: crypto.randomUUID(),
+    purpose: "retain",
+    photos: nativePhotos,
+  });
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|oaiusercontent/u);
+  assert.ok(aborted);
+  assert.equal(storage.counts.created, 0);
+  assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
