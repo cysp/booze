@@ -17,11 +17,17 @@ import { gzipSync } from "node:zlib";
 import { measureClientBundle } from "./check-client-bundle.mjs";
 import { buildCellar } from "./build-cellar.ts";
 
-void it("builds the candidate at the origin root with only a publishable Clerk key", async (context) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "booze-cellar-browser-"));
+/** @param {import("node:test").TestContext} context */
+function temporaryDirectory(context) {
+  const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-"));
   context.after(() => {
     rmSync(directory, { recursive: true, force: true });
   });
+  return directory;
+}
+
+void it("builds the candidate at the origin root with only a publishable Clerk key", async (context) => {
+  const directory = temporaryDirectory(context);
   for (const invalid of ["", "sk_test_private"]) {
     await assert.rejects(buildCellar(directory, invalid), /publishable key/u);
   }
@@ -37,10 +43,7 @@ void it("builds the candidate at the origin root with only a publishable Clerk k
 });
 
 void it("reports large assets in the job summary without blocking the build", (context) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-build-"));
-  context.after(() => {
-    rmSync(directory, { recursive: true, force: true });
-  });
+  const directory = temporaryDirectory(context);
   const script = path.join(directory, "scripts/check-client-bundle.mjs");
   const client = path.join(directory, "dist/client");
   const summary = path.join(directory, "summary.md");
@@ -66,10 +69,7 @@ void it("reports large assets in the job summary without blocking the build", (c
 
 void describe("measureClientBundle", () => {
   void it("counts HTML script and module-preload assets once, excluding lazy chunks from initial bytes", (context) => {
-    const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-test-"));
-    context.after(() => {
-      rmSync(directory, { recursive: true, force: true });
-    });
+    const directory = temporaryDirectory(context);
     mkdirSync(path.join(directory, "assets"));
     const entry = 'import "./shared.js"; console.log("entry");';
     const shared = 'console.log("shared");';
@@ -113,10 +113,7 @@ void describe("measureClientBundle", () => {
   });
 
   void it("rejects missing preloaded JavaScript and a missing second stylesheet", (context) => {
-    const directory = mkdtempSync(path.join(tmpdir(), "booze-bundle-test-"));
-    context.after(() => {
-      rmSync(directory, { recursive: true, force: true });
-    });
+    const directory = temporaryDirectory(context);
     mkdirSync(path.join(directory, "assets"));
     writeFileSync(path.join(directory, "assets", "entry.js"), 'console.log("entry");');
     writeFileSync(path.join(directory, "assets", "style.css"), "body {}");
