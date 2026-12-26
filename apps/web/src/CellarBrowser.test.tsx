@@ -991,3 +991,82 @@ test("mixed identification offers one assignment per bottle and moves exact IDs"
     },
   });
 });
+
+test("a rejected addition stays editable but cannot save before refreshing the capture and rechecking its citation", async () => {
+  const version = crypto.randomUUID();
+  const readingId = crypto.randomUUID();
+  const region = { image_index: 1, x: 0, y: 0, width: 90, height: 90 };
+  const draft = {
+    ...fresh(),
+    captureId,
+    version,
+    readingId,
+    evidenceIds: [version],
+    groups: [
+      { ...group(), beverage: "wine", bottles: [{ ...part(), source: { readingId, region } }] },
+    ],
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  let posts = 0;
+  let reviews = 0;
+  let readings = 0;
+  const send: typeof fetch = async (url, init) => {
+    if (init?.method === "POST") {
+      posts += 1;
+      return Response.json({ error: "stale" }, { status: 409 });
+    }
+    if (typeof url === "string" && url.includes("?captureId=")) {
+      reviews += 1;
+      if (reviews === 1) throw new Error("offline");
+      return Response.json({
+        revision: "r1",
+        result: {
+          captureId,
+          version,
+          evidenceIds: [version],
+          requiresSelection: false,
+          reading: { id: readingId },
+        },
+      });
+    }
+    if (typeof url === "string" && url.includes("?readingId=")) {
+      readings += 1;
+      return Response.json({
+        captureId,
+        readingId,
+        evidenceIds: [version],
+        failed: false,
+        current: readings === 1,
+        result: {
+          warnings: [],
+          canonical_label_text_lines: ["Farm"],
+          raw_text_by_image: [],
+          subjects: [{ name: "Farm", uncertainties: [], regions: [region] }],
+        },
+      });
+    }
+    return Response.json({ ...workspace, data: { ...workspace.data, evidence: [] } });
+  };
+  const page = render(<CellarBrowser request={send} />);
+  await screen.findByText("On the label");
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
+  await screen.findByRole("button", { name: "Refresh cellar" });
+  expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", true);
+  expect(screen.queryByText("On the label")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Correction or review note"), {
+    target: { value: "Check vintage" },
+  });
+  page.unmount();
+  render(<CellarBrowser request={send} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh cellar" }));
+  await screen.findByText(/Another reading replaced/u);
+  expect(screen.getByLabelText("Correction or review note")).toHaveProperty(
+    "value",
+    "Check vintage",
+  );
+  expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "Continue without citation" }));
+  expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", false);
+  expect(posts).toBe(1);
+  expect(reviews).toBe(2);
+});
