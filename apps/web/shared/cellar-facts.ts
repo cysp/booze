@@ -71,53 +71,8 @@ export const labelSubject = z.strictObject({
   regions: z.array(labelRegion).min(1).max(16),
   uncertainties: z.array(z.string()),
 });
-const identity = z.union([
-  wording,
-  z.strictObject({
-    name: wording,
-    details: beverageDetails
-      .pick({ brand: true, designation: true, vintage: true, edition: true })
-      .optional(),
-  }),
-]);
-const source = z.strictObject({ readingId: z.uuid(), region: labelRegion }).optional();
-function groups<I extends z.ZodType, T extends z.ZodType>(beverage: I, part: T) {
-  return z
-    .array(
-      z.strictObject({
-        beverage,
-        selectionVersion: z.uuid().optional(),
-        bottles: z.array(part).min(1).max(32),
-      }),
-    )
-    .min(1)
-    .max(32);
-}
-export const proposal = z.discriminatedUnion("intent", [
-  z.strictObject({
-    intent: z.literal("add"),
-    locationId: wording.nullable(),
-    groups: groups(
-      identity.nullable(),
-      z.strictObject({
-        quantity: z.int().min(1).max(32),
-        volumeMl: z.number().positive().optional(),
-        source,
-      }),
-    ),
-  }),
-  z.strictObject({
-    intent: z.literal("identify"),
-    groups: groups(
-      identity,
-      z.strictObject({ bottleIds: z.array(wording).min(1).max(32), source }),
-    ),
-  }),
-]);
-export type Proposal = z.infer<typeof proposal>;
 export const note = z.strictObject({
   text: wording,
-  instruction: z.literal(true).optional(),
   evidence: z
     .strictObject({
       captureId: z.uuid(),
@@ -156,4 +111,9 @@ export const assessment = z
       .optional(),
   })
   .refine((a) => [a.text, a.rating, a.award, a.drinkingWindow].some((v) => v !== undefined));
-export const annotationBody = { note, observation, assessment };
+// The retired flag protects historical records during edits and backup only.
+export const annotationBody = {
+  note: note.extend({ instruction: z.literal(true).optional() }),
+  observation,
+  assessment,
+};

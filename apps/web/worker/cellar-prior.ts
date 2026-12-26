@@ -1,14 +1,14 @@
-import { currentViews, head, retainedReading } from "./cellar-selection.ts";
+import { currentViews, latestReading, keptReading } from "./cellar-selection.ts";
 import { sql, and, type SQL } from "drizzle-orm";
 import type { BoozeDatabase } from "@chikachow/booze-db";
 import { z } from "zod";
 import { inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
-import type { CellarAction } from "../shared/cellar-change.ts";
+import { maximumActions, type CellarAction } from "../shared/cellar-change.ts";
 import { cellarReader } from "./cellar-reader.ts";
 import {
   subjectsOf,
   ChangeError,
-  maximumActions,
+  limitError,
   type Inventory,
   type Effect,
   type Prior,
@@ -16,6 +16,7 @@ import {
 
 const placement = z
   .object({
+    status: z.string(),
     locationId: z.string().nullable(),
     position: z.string().nullable(),
     reservedFor: z.string().nullable(),
@@ -31,7 +32,7 @@ async function priorDecisions(
   const ids = actions.flatMap((a) => {
     if (a.kind === "create" || a.type === "location" || a.type === "beverage") return [];
     if (a.type === "bottle" && !a.fields.restore && !a.fields.void) return [];
-    return [a.id];
+    return a.type === "bottle" ? a.ids : [a.id];
   });
   if (ids.length === 0) return [];
   const rows = await db.all<{
@@ -87,7 +88,7 @@ export async function changeFacts(
       where ${inPersonalCellar(scope, sql`v.site_id`)}
       and v.id in (select value from json_each(${JSON.stringify(deleting)}))
       limit ${maximumActions + 1}`);
-    if (links.length > maximumActions) throw new ChangeError("limit");
+    if (links.length > maximumActions) throw limitError("annotationLinks");
     for (const link of links) {
       if (link.assigned !== null)
         throw new ChangeError(
@@ -134,7 +135,7 @@ function references(actions: CellarAction[]) {
   const beverages: string[] = [];
   for (const a of actions) {
     if (a.kind === "update") {
-      if (a.type === "bottle") targets.push(a.id);
+      if (a.type === "bottle") targets.push(...a.ids);
       if (a.type === "beverage") beverages.push(a.id);
       if (a.type === "location") destinations.push(a.id);
     }
@@ -158,24 +159,22 @@ function references(actions: CellarAction[]) {
   return { targets, destinations, beverages, annotations };
 }
 
-// Photos and recognition change independently of the stock revision. Use the
-// same conditions at review and inside the final atomic write.
-export function mediaGuard(
+// A temporary reading can validate the owner's choice, but only kept
+// evidence can be cited in the operation that outlives the photos.
+export async function mediaGuard(
+  db: BoozeDatabase,
   scope: PersonalCellar,
   effects: Effect[],
   captureId?: string,
-  views?: { captureId: string; version: string },
-  legacy?: CellarAction[],
-): SQL | undefined {
+  version?: string,
+): Promise<SQL | undefined> {
   const sources = [];
   const notes = [];
   for (const e of effects) {
-    if (e.type === "bottle" && e.readingId !== undefined)
-      sources.push({
-        reading: e.readingId,
-        bottle: e.before === null ? null : e.id,
-        region: e.region,
-      });
+    if (e.type === "bottle" && e.readingId !== undefined) {
+      if (captureId === undefined) throw new ChangeError("invalid", e.index);
+      sources.push({ reading: e.readingId, region: e.region, captureId });
+    }
     if (
       e.type === "annotation" &&
       !("detach" in e) &&
@@ -184,10 +183,15 @@ export function mediaGuard(
       e.after.body.evidence
     ) {
       const link = e.after.body.evidence;
-      if (link.region && link.readingId === undefined) throw new ChangeError("invalid");
+      if (link.region && link.readingId === undefined) throw new ChangeError("invalid", e.index);
       notes.push(link.captureId);
       if (link.readingId !== undefined)
-        sources.push({ reading: link.readingId, note: link.captureId, region: link.region });
+        sources.push({
+          reading: link.readingId,
+          captureId: link.captureId,
+          region: link.region,
+          note: true,
+        });
     }
   }
   const retainedNotes =
@@ -196,61 +200,34 @@ export function mediaGuard(
       : sql`not exists(select 1 from json_each(${JSON.stringify(notes)}) n where not exists(
     select 1 from cellar_evidence p where p.site_id=${scope.siteId} and p.capture_id=n.value and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null))`;
   const upload =
-    captureId === undefined
-      ? undefined
-      : sql`exists(select 1 from cellar_evidence where ${inPersonalCellar(scope, sql`site_id`)} and capture_id=${captureId} and source='photo' and ready_at is not null and withdrawn_at is null)`;
-  const readings =
-    sources.length === 0
-      ? undefined
-      : sql`not exists(
-   select 1 from json_each(${JSON.stringify(sources)}) link where not exists(
-     select 1 from cellar_evidence where ${inPersonalCellar(scope, sql`cellar_evidence.site_id`)}
+    captureId === undefined ? undefined : availableCapture(scope.siteId, captureId, version);
+  if (sources.length === 0) return and(upload, retainedNotes);
+  const rows = await db.all<{ id: string }>(sql`select id from cellar_evidence where
+    ${inPersonalCellar(scope, sql`site_id`)} and id in (select value from json_each(${JSON.stringify(sources.map((s) => s.reading))})) and ${keptReading}`);
+  const kept = new Set(rows.map((r) => r.id));
+  for (const e of effects) {
+    if (e.type === "bottle" && e.readingId !== undefined && !kept.has(e.readingId)) {
+      delete e.readingId;
+      delete e.region;
+    }
+  }
+  const links = sources.map((s) => ({ ...s, retain: "note" in s || kept.has(s.reading) }));
+  const readings = sql`not exists(
+   select 1 from json_each(${JSON.stringify(links)}) link where not exists(
+     select 1 from cellar_evidence where site_id=${scope.siteId}
        and source='reading' and id=json_extract(link.value,'$.reading')
-       and ready_at is not null and ${retainedReading}
+       and capture_id=json_extract(link.value,'$.captureId')
+       and ready_at is not null and ${latestReading}
+       and (not json_extract(link.value,'$.retain') or (${keptReading}))
        and (json_type(link.value,'$.region') is null or exists(
          select 1 from json_each(cellar_evidence.details_json,'$.result.subjects') s,json_each(s.value,'$.regions') r
          where json(r.value)=json_extract(link.value,'$.region')))
-       and case when json_type(link.value,'$.note') is not null then capture_id=json_extract(link.value,'$.note')
-       when json_extract(link.value,'$.bottle') is null then capture_id=${captureId ?? null}
-       else exists(select 1 from cellar_operations o,json_each(o.effects_json) e
-         where o.site_id=cellar_evidence.site_id and o.capture_id=cellar_evidence.capture_id
-           and json_extract(e.value,'$.captureId')=o.capture_id and json_extract(e.value,'$.id')=json_extract(link.value,'$.bottle')) end
     ))`;
-  const selection = views && currentViews(scope.siteId, views.captureId, views.version);
-  return and(
-    upload,
-    readings,
-    retainedNotes,
-    selection,
-    legacyGuard(scope.siteId, legacy, captureId, notes),
-  );
+  return and(upload, retainedNotes, readings);
 }
 
-// Old HTTP tabs submitted capture edits as ordinary actions. They lack
-// the current selection. Stock corrections and guided edits specify targets.
-function legacyGuard(
-  site: string,
-  actions: CellarAction[] | undefined,
-  captureId: string | undefined,
-  notes: string[],
-): SQL | undefined {
-  if (!actions) return undefined;
-  const ids = actions.flatMap((a) =>
-    a.kind === "update" && a.type === "bottle" && !a.selection && a.fields.beverageId !== undefined
-      ? [a.id]
-      : [],
-  );
-  const captures = captureId === undefined ? notes : [...notes, captureId];
-  return and(
-    captures.length === 0
-      ? undefined
-      : sql`not exists(select 1 from json_each(${JSON.stringify(captures)}) c where
- ${head(site, sql`c.value`)} is not null)`,
-    ids.length === 0
-      ? undefined
-      : sql`not exists(select 1 from cellar_operations o, json_each(o.effects_json) e
- where o.site_id=${site} and o.capture_id is not null and json_extract(e.value,'$.captureId')=o.capture_id
- and json_extract(e.value,'$.id') in (select value from json_each(${JSON.stringify(ids)}))
- and ${head(site, sql`o.capture_id`)} is not null)`,
-  );
+function availableCapture(site: string, captureId: string, version?: string) {
+  if (version !== undefined) return currentViews(site, captureId, version);
+  return sql`exists(select 1 from cellar_evidence where site_id=${site} and capture_id=${captureId}
+    and source in ('photo','lookup') and ready_at is not null and withdrawn_at is null)`;
 }

@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   labelRegion,
   note,
-  proposal,
   observation,
   assessment,
   subjectType,
@@ -14,6 +13,7 @@ import {
 import { dataset } from "./cellar.ts";
 import { entityIdSchema as id } from "./entity-id.ts";
 
+export const maximumActions = 32;
 const reference = z.union([id, z.strictObject({ created: z.int().nonnegative() })]);
 export const correction = z.strictObject({ corrects: id, reason: wording });
 export const removal = z.strictObject({
@@ -39,6 +39,18 @@ const stock = z.strictObject({
 const beverage = z.strictObject({ name: wording, details: beverageDetails.nullable().optional() });
 const update = { kind: z.literal("update"), id };
 const nonempty = (value: object) => Object.keys(value).length > 0;
+// Only direct children are editable. Arrays, prices and measured values are atomic.
+function edits<S extends z.ZodRawShape>(
+  schema: z.ZodObject<S>,
+): z.ZodOptional<
+  z.ZodNullable<z.ZodObject<{ [K in keyof S]: z.ZodOptional<z.ZodNullable<S[K]>> }>>
+>;
+function edits(schema: z.ZodObject<Record<string, z.ZodType>>) {
+  const fields = Object.fromEntries(
+    Object.entries(schema.shape).map(([key, value]) => [key, value.nullish()]),
+  );
+  return z.strictObject(fields).refine(nonempty).nullable().optional();
+}
 const subject = z.strictObject({ type: subjectType, id: reference });
 const annotationAction = z.union([
   z.strictObject({
@@ -79,8 +91,15 @@ export const cellarAction = z.union([
     ...update,
     type: z.literal("beverage"),
     fields: z.union([
-      beverage.partial().refine(nonempty),
-      z.strictObject({ delete: z.literal(true), discardNoteIds: z.array(id).max(32).optional() }),
+      beverage
+        .partial()
+        .extend({ details: edits(beverageDetails) })
+        .refine(nonempty),
+      z.strictObject({
+        delete: z.literal(true),
+        discardNoteIds: z.array(id).max(maximumActions).optional(),
+        detachNoteIds: z.array(id).max(maximumActions).optional(),
+      }),
     ]),
   }),
   z.strictObject({
@@ -96,16 +115,24 @@ export const cellarAction = z.union([
   z.strictObject({
     kind: z.literal("create"),
     type: z.literal("bottle"),
+    selectionVersion: z.uuid().optional(),
     quantity: z.int().positive().optional(),
     fields: stock,
   }),
   z.strictObject({
     kind: z.literal("update"),
     type: z.literal("bottle"),
-    id,
+    ids: z.array(id).min(1),
+    selectionVersion: z.uuid().optional(),
     selection: z.enum(["allocated", "identified"]).optional(),
     fields: stock
-      .extend({ restore: correction.optional(), void: correction.optional() })
+      .extend({
+        details: edits(bottleDetails),
+        purchase: edits(purchase),
+        expectedBeverageId: id.nullable().optional(),
+        restore: correction.optional(),
+        void: correction.optional(),
+      })
       .refine(nonempty),
   }),
 ]);
@@ -114,43 +141,34 @@ const change = {
   requestId: z.uuid(),
   expectedRevision: z.string().regex(/^r(?:0|[1-9]\d*)$/u),
 };
-const review = {
-  expectedEffects: z
-    .string()
-    .regex(/^[\da-f]{64}$/u)
-    .optional(),
-};
 export const datasetSelection = z
   .array(dataset)
   .refine((names) => new Set(names).size === names.length, "Duplicate dataset")
   .meta({ uniqueItems: true });
-export const guidedChange = z.strictObject({
-  requestId: change.requestId,
-  expectedRevision: change.expectedRevision,
-  intake: z.strictObject({
-    captureId: z.uuid(),
-    proposal,
-    note: wording.optional(),
-    instruction: wording.optional(),
-  }),
-});
-export const guidedWrite = guidedChange.extend(review);
-export type GuidedWrite = z.infer<typeof guidedWrite>;
-export const programChange = z.strictObject({
-  ...change,
-  datasets: datasetSelection,
-  code: z.string().regex(/\S/u),
-});
-export const programWrite = programChange.extend(review);
-const browserChange = z.strictObject({ ...change, actions: z.array(cellarAction) });
-export const browserWrite = browserChange.extend(review);
-export const browserRequest = z.union([
-  z.strictObject({ preview: z.union([browserChange, guidedChange]) }),
-  browserWrite,
-  guidedWrite,
-]);
+export const cellarWrite = z.strictObject({ ...change, actions: z.array(cellarAction) });
 export type CellarAction = z.infer<typeof cellarAction>;
-export type CellarChange =
-  | GuidedWrite
-  | z.infer<typeof programWrite>
-  | z.infer<typeof browserWrite>;
+export type CellarChange = z.infer<typeof cellarWrite>;
+
+export function actionSize(action: CellarAction): number {
+  if (action.type !== "bottle") return 1;
+  return action.kind === "create" ? (action.quantity ?? 1) : action.ids.length;
+}
+
+export const writeReceipt = z.strictObject({
+  operationId: z.string().nullable(),
+  revision: z.string(),
+  changed: z.int().nonnegative(),
+  updated: z.array(
+    z.strictObject({
+      index: z.int().nonnegative(),
+      members: z.array(z.int().nonnegative()),
+    }),
+  ),
+  created: z.array(
+    z.strictObject({
+      index: z.int().nonnegative(),
+      type: z.enum(["location", "bottle", "beverage", "annotation"]),
+      id: z.string(),
+    }),
+  ),
+});

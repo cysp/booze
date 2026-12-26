@@ -1,4 +1,3 @@
-import { expandIntake, reviewedSelection } from "./cellar-intake.ts";
 import {
   cellarBottles,
   cellarAnnotations,
@@ -11,7 +10,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import type { CellarChange } from "../shared/cellar-change.ts";
+import { maximumActions, type CellarChange } from "../shared/cellar-change.ts";
 
 import {
   cellarPermissionGuard,
@@ -22,19 +21,11 @@ import {
 import {
   ChangeError,
   calculateEffects,
-  effectsKey,
-  maximumActions,
-  reviewEffects,
+  limitError,
   validateActions,
   type Effect,
 } from "./cellar-effects.ts";
-import {
-  annotationSubjects,
-  cellarReader,
-  maximumResultBytes,
-  ProgramLimit,
-  type RunProgram,
-} from "./cellar-reader.ts";
+import { annotationSubjects, maximumResultBytes } from "./cellar-reader.ts";
 
 import { changeFacts, mediaGuard } from "./cellar-prior.ts";
 
@@ -42,20 +33,30 @@ export { ChangeError };
 export type WriterContext = {
   db: BoozeDatabase;
   scope: PersonalCellar;
-  run: RunProgram;
   client?: "mcp" | "http";
 };
 type Retry = { requestFingerprint: string; inputFingerprint: string };
 const receiptEffects = z.array(
   z.object({
     index: z.int().nonnegative(),
+    captureId: z.string().optional(),
+    member: z.int().nonnegative().optional(),
+    detach: z.array(z.string()).optional(),
     type: z.enum(["bottle", "beverage", "location", "annotation"]),
     id: z.string(),
     before: z.record(z.string(), z.unknown()).nullable(),
   }),
 );
 function receipt(id: string, revision: number, effects: z.infer<typeof receiptEffects>) {
+  const updated = new Map<number, number[]>();
+  for (const effect of effects) {
+    if (effect.before === null || effect.detach) continue;
+    const indices = updated.get(effect.index) ?? [];
+    indices.push(effect.member ?? 0);
+    updated.set(effect.index, indices);
+  }
   return {
+    updated: [...updated].map(([index, members]) => ({ index, members })),
     operationId: effects.length === 0 ? null : id,
     revision: "r" + revision,
     changed: effects.length,
@@ -87,99 +88,66 @@ async function recover({ db, scope }: WriterContext, retry: Retry) {
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
-function bound(value: unknown, maximum: number) {
+function bound(value: unknown, maximum: number, resource: string) {
   const text = JSON.stringify(value);
-  if (bytes(text) > maximum) throw new ChangeError("limit");
+  if (bytes(text) > maximum) throw limitError(resource);
   return text;
 }
 
-// A different retry key never settles the losing request, including any
-// unrelated creations. Offer only the actual winning operation and stock.
-async function checkClaim({ db, scope }: Pick<WriterContext, "db" | "scope">, captureId: string) {
+async function claimFor({ db, scope }: WriterContext, captureId: string, adding: boolean) {
   const existing = await db
     .select({ id: log.id, json: log.effectsJson })
     .from(log)
     .where(and(inPersonalCellar(scope, log.siteId), eq(log.captureId, captureId)))
     .get();
-  if (existing?.json !== undefined && existing.json !== null) {
-    const effects = receiptEffects.parse(JSON.parse(existing.json));
-    throw new ChangeError("captureClaimed", undefined, {
-      operationId: existing.id,
-      bottleIds: effects.filter((e) => e.type === "bottle" && e.before === null).map((e) => e.id),
-    });
-  }
-}
-async function linkSubmission(
-  db: BoozeDatabase,
-  scope: PersonalCellar,
-  effects: Effect[],
-  captureId: string | undefined,
-  views: ReturnType<typeof reviewedSelection>,
-  legacy?: ReturnType<typeof validateActions>,
-) {
-  if (captureId !== undefined) {
-    await checkClaim({ db, scope }, captureId);
-    let added = false;
-    for (const e of effects)
-      if (e.type === "bottle" && e.before === null) {
-        e.captureId = captureId;
-        added = true;
-      }
-    if (!added) throw new ChangeError("invalid");
-  }
-  const guard = mediaGuard(scope, effects, captureId, views, legacy);
-  if (guard) {
-    const [check] = await db.all<{ ok: number }>(sql`select ${guard} as ok`);
-    if (check?.ok !== 1) throw new ChangeError("unavailable");
-  }
-  return guard;
+  if (!existing) return captureId;
+  if (!adding) return null;
+  const bottles = receiptEffects
+    .parse(JSON.parse(existing.json ?? "[]"))
+    .filter((e) => e.type === "bottle" && e.captureId === captureId);
+  throw new ChangeError("captureClaimed", undefined, {
+    operationId: existing.id,
+    bottleIds: bottles.map((e) => e.id),
+    createdCount: bottles.filter((e) => e.before === null).length,
+  });
 }
 
-function claimOf(request: CellarChange) {
-  if ("intake" in request)
-    return request.intake.proposal.intent === "add" ? request.intake.captureId : undefined;
-  return request.captureId;
-}
-function browserActions(client: WriterContext["client"], request: CellarChange) {
-  return client !== "mcp" && "actions" in request ? request.actions : undefined;
-}
-async function prepare({ db, scope, run, client }: WriterContext, request: CellarChange) {
-  // Read only the requested arrays for the guest. Once targets are known, check
-  // them (including private reasons) under the same authority and revision.
-  const snapshot = "code" in request ? await cellarReader(db, scope)(request.datasets) : undefined;
-  if (snapshot && snapshot.revision !== request.expectedRevision) throw new ChangeError("stale");
-  const actions = validateActions(
-    "intake" in request
-      ? await expandIntake({ db, scope }, request)
-      : "actions" in request
-        ? request.actions
-        : await run(request.code, snapshot?.data ?? {}),
-  );
+async function prepare({ db, scope }: WriterContext, request: CellarChange) {
+  const { actions, captureId } = request;
+  validateActions(actions);
   const facts = await changeFacts(db, scope, actions, request.expectedRevision);
-  const effects = calculateEffects(actions, facts.inventory);
-  const views = "intake" in request ? reviewedSelection(request.intake) : undefined;
-  const guard = await linkSubmission(
-    db,
-    scope,
-    effects,
-    claimOf(request),
-    views,
-    browserActions(client, request),
-  );
+  const { effects, checks } = calculateEffects(actions, facts.inventory);
+  let version;
+  let used = false;
+  for (const effect of effects) {
+    if (effect.type !== "bottle") continue;
+    const action = actions[effect.index];
+    if (action?.type !== "bottle") throw new ChangeError("invalid", effect.index);
+    const assignment =
+      effect.after.beverageId !== null &&
+      (effect.before === null || effect.before.beverageId === null);
+    if (effect.readingId !== undefined && !assignment)
+      throw new ChangeError("invalid", effect.index);
+    if (action.selectionVersion !== undefined) {
+      if (captureId === undefined || !assignment) throw new ChangeError("invalid", effect.index);
+      if (version !== undefined && version !== action.selectionVersion)
+        throw new ChangeError("stale", effect.index);
+      version = action.selectionVersion;
+    }
+    if (captureId !== undefined && (effect.before === null || assignment)) {
+      used = true;
+      effect.captureId = captureId;
+    }
+  }
+  if (captureId !== undefined && !used) throw new ChangeError("invalid");
   const links = effects.filter(
     (e) =>
       e.type === "annotation" &&
       (e.after === null || (e.before === null && e.after.subjects.length > 0)),
   );
-  if (effects.length + links.length > maximumActions) throw new ChangeError("limit");
-  return {
-    actions,
-    effects,
-    views,
-    guard,
-    asOf: snapshot?.asOf ?? facts.asOf,
-    coverage: snapshot?.coverage ?? {},
-  };
+  if (effects.length + links.length > maximumActions) throw limitError("mutations");
+  const guard = await mediaGuard(db, scope, effects, captureId, version);
+  return { effects, guard, checks };
 }
 
 function resolve(effects: Effect[]): Effect<string>[] {
@@ -330,8 +298,8 @@ async function commit(
   { db, scope, client }: WriterContext,
   request: CellarChange,
   retry: Retry,
-  planned: Effect[],
-  media: ReturnType<typeof mediaGuard>,
+  { effects: planned, guard: media, checks }: Awaited<ReturnType<typeof prepare>>,
+  claim: string | null,
 ) {
   const { siteId, userId } = scope;
   const effects = resolve(planned);
@@ -339,15 +307,15 @@ async function commit(
   const base = Number(request.expectedRevision.slice(1));
   const revision = effects.length === 0 ? null : base + 1;
   const result = receipt(id, revision ?? base, effects);
-  bound(result, maximumResultBytes);
-  const effectsJson = effects.length === 0 ? null : bound(effects, 65536);
+  bound(result, maximumResultBytes, "receiptBytes");
+  const effectsJson = effects.length === 0 ? null : bound(effects, 65536, "effectBytes");
   // A failed prerequisite produces NULL for a NOT NULL column and aborts
   // the entire batch. No-op receipts must pass the same revision check.
   const guardedBase = sql`case when
    ${media ?? sql`1`} and
    (select coalesce(max(revision),0) from cellar_operations where site_id=${siteId})=${base}
    and not exists (
-     select 1 from json_each(${effectsJson}) e
+     select 1 from json_each(${JSON.stringify(checks)}) e
      left join cellar_bottles b on b.site_id=${siteId} and b.id=json_extract(e.value,'$.id')
      left join cellar_beverages v on v.site_id=${siteId} and v.id=json_extract(e.value,'$.id')
      left join cellar_locations l on l.site_id=${siteId} and l.id=json_extract(e.value,'$.id')
@@ -378,7 +346,7 @@ async function commit(
     userId,
     ...retry,
     client: client ?? "http",
-    captureId: claimOf(request) ?? null,
+    captureId: claim,
     baseRevision: guardedBase,
     revision,
     effectsJson,
@@ -389,84 +357,10 @@ async function commit(
   bound(
     batch.map((statement) => statement.toSQL()),
     128 * 1024,
+    "batchBytes",
   );
   await db.batch(batch);
   return result;
-}
-
-export async function previewChange(
-  context: WriterContext,
-  request: CellarChange,
-): Promise<{
-  revision: string;
-  asOf: string;
-  coverage: Record<string, number | undefined>;
-  result: { effectsKey: string; effects: object[] };
-}> {
-  const { actions, effects, asOf, coverage, views } = await prepare(context, request);
-  const revision = request.expectedRevision;
-  const key = await effectsKey(
-    context.scope,
-    await additionFingerprint(request.requestId),
-    revision,
-    actions,
-    effects,
-    views,
-  );
-  const summary = {
-    revision,
-    asOf,
-    coverage,
-    result: { effectsKey: key, effects: reviewEffects(effects) },
-  };
-  if (bytes(JSON.stringify(summary)) <= maximumResultBytes) return summary;
-  if ("intake" in request) {
-    // Group only identical new bottles. Keep the complete effect key and
-    // every original action position, including references to new releases.
-    const grouped = new Map<string, number[]>();
-    const compact: object[] = [];
-    for (const [index, e] of effects.entries()) {
-      // Guided Identify changes only beverageId. Omit unchanged stock fields,
-      // preserving each exact target, source and action position.
-      if (
-        e.type === "bottle" &&
-        e.before !== null &&
-        request.intake.proposal.intent === "identify"
-      ) {
-        const { id, type, selection, readingId, region } = e;
-        compact.push({
-          index: e.index,
-          id,
-          type,
-          selection,
-          protected: e.protected,
-          readingId,
-          region,
-          before: { beverageId: e.before.beverageId },
-          after: { beverageId: e.after.beverageId },
-        });
-        continue;
-      }
-      if (e.type !== "bottle" || e.before !== null) {
-        const v = summary.result.effects[index];
-        if (v) compact.push(v);
-        continue;
-      }
-      const { id: _, index: i, ...values } = e;
-      const signature = JSON.stringify(values);
-      const existing = grouped.get(signature);
-      if (existing) existing.push(i);
-      else {
-        const indices = [i];
-        grouped.set(signature, indices);
-        compact.push({ ...values, indices });
-      }
-    }
-    summary.result.effects = compact;
-    if (bytes(JSON.stringify(summary)) <= maximumResultBytes) return summary;
-    if (context.client === "mcp") throw new ProgramLimit("resultBytes");
-  }
-  throw new ChangeError("limit");
 }
 
 export async function writeChange(
@@ -475,50 +369,27 @@ export async function writeChange(
 ): Promise<ReturnType<typeof receipt>> {
   const retry = {
     requestFingerprint: await additionFingerprint(request.requestId),
-    inputFingerprint: await additionFingerprint(
-      "intake" in request ? [context.client ?? "http", request] : request,
-    ),
+    inputFingerprint: await additionFingerprint(request),
   };
   const previous = await recover(context, retry);
   if (previous) return previous;
+  const { captureId } = request;
+  const adding = request.actions.some((a) => a.kind === "create" && a.type === "bottle");
   try {
-    const { actions, effects, views, guard } = await prepare(context, request);
-    if (
-      request.expectedEffects === undefined &&
-      effects.some(
-        (e) =>
-          e.after === null ||
-          (context.client === "mcp" &&
-            e.type === "annotation" &&
-            "instruction" in e.after.body &&
-            e.after.body.instruction === true),
-      )
-    )
-      throw new ChangeError("reviewRequired");
-    if (
-      request.expectedEffects !== undefined &&
-      request.expectedEffects !==
-        (await effectsKey(
-          context.scope,
-          retry.requestFingerprint,
-          request.expectedRevision,
-          actions,
-          effects,
-          views,
-        ))
-    )
-      throw new ChangeError("reviewChanged");
-    return await commit(context, request, retry, effects, guard);
+    const claim = captureId === undefined ? null : await claimFor(context, captureId, adding);
+    const prepared = await prepare(context, request);
+    return await commit(context, request, retry, prepared, claim);
   } catch (error) {
     // A racing winner can appear between the first lookup and even the snapshot read.
     const winner = await recover(context, retry);
     if (winner) return winner;
-    const captureId = claimOf(request);
+
     if (
       captureId !== undefined &&
+      adding &&
       !(error instanceof ChangeError && error.message === "captureClaimed")
     )
-      await checkClaim(context, captureId);
+      await claimFor(context, captureId, true);
     if (
       operationConstraintFailed(
         error,
