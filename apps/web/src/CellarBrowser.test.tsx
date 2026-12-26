@@ -1,3 +1,4 @@
+import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { CellarBrowser } from "./CellarBrowser.tsx";
@@ -142,6 +143,33 @@ test("intake distinguishes otherwise identical choices without truncating their 
   expect(JSON.parse(sessionStorage.getItem(key) ?? "null")).toMatchObject({
     draft: { groups: [{ bottles: [{ selected: ["bottle_402"] }] }] },
   });
+});
+
+test("bottle history resolves destinations at the move and retains unknown location IDs", async () => {
+  const id = "bottle_401";
+  const place = { type: "location", id: "bar", before: null, after: { name: "Rack" } };
+  const lost = { locationId: "lost" };
+  const operations = history.parse(
+    [
+      [{ type: "bottle", id, before: null, after: lost }],
+      [{ type: "bottle", id, before: lost, after: { locationId: "bar" } }, place],
+      [{ ...place, before: place.after, after: { name: "Bar" } }],
+    ].map((changes, i) => ({
+      id: String(i),
+      revision: "r" + i,
+      recordedAt: "2026-01-01T00:00:00Z",
+      changes,
+    })),
+  );
+  const entries = bottleHistory(operations, id);
+  const fetchHistory = async (url: RequestInfo | URL) =>
+    Response.json(url === "/api/cellar?bottleId=" + id ? { entries } : workspace);
+  render(<CellarBrowser request={fetchHistory} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show history" }));
+  await screen.findByText(/Moved to Rack/u);
+  screen.getByText(/Added to stock · Unknown location \(lost\)/u);
 });
 
 test("catalogue and stock distinguish releases by brand and producer, without treating an importer as the producer", async () => {
