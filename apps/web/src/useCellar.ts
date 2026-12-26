@@ -51,9 +51,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     [workspace.data.beverages],
   );
   const [session, setSession] = useState(() => restore(initial, key));
-  const [message, setMessage] = useState(session.outcome?.message ?? "");
-  const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
+  const [message, setMessage] = useState<string>();
   const [refreshError, setRefreshError] = useState<string>();
+  const refreshRequired = refreshError !== undefined;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   // An earlier request can finish after sign-in recovery remounts this workspace.
@@ -75,13 +75,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setSession(next);
   }
   function edit(next: Draft) {
-    if (!lock.current && !pending) persist({ ...session, draft: next });
+    if (!lock.current && !pending)
+      persist({ ...session, draft: next }, refreshRequired ? session.outcome : undefined);
   }
   async function run(work: () => Promise<void>) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    setMessage("");
+    setMessage(undefined);
     try {
       await work();
     } catch {
@@ -107,8 +108,6 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     // Sign-in can fail on the refresh after a definitive reply. Keep the
     // result with the owner-scoped draft until the next interaction.
     persist(next, { message: summary, ids: bottleIds });
-    setMessage(summary);
-    setIds(bottleIds);
     try {
       await reload();
     } catch {
@@ -237,7 +236,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   }
   function review() {
     persist({ ...session, revision: workspace.revision });
-    setMessage("");
+    setMessage(undefined);
   }
   return {
     workspace,
@@ -245,9 +244,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     draft,
     pending,
     busy,
-    refreshRequired: refreshError !== undefined,
-    ids,
-    message: refreshError ?? message,
+    refreshRequired,
+    ids: session.outcome?.ids ?? [],
+    message: refreshError ?? message ?? session.outcome?.message ?? "",
     edit,
     review,
     photos,
