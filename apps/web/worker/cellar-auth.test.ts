@@ -214,11 +214,6 @@ await test("one configured cellar uses exact existing identities and current sol
   const browser = new Request("http://localhost/api", { headers: { "x-dev-user": "Alice" } });
   const subject = await verifiedClerkUserId(browser, {});
   const resolve = async () => requirePersonalCellar(database, subject, config);
-  assert.deepEqual(await requirePersonalCellar(database, subject, config), {
-    subject,
-    userId: "legacy/棚",
-    siteId: " home ",
-  });
   assert.deepEqual(await resolve(), { subject, userId: "legacy/棚", siteId: " home " });
   await assert.rejects(requirePersonalCellar(database, "dev:alice", config), { status: 403 });
   await assert.rejects(
@@ -231,7 +226,12 @@ await test("one configured cellar uses exact existing identities and current sol
       { status: 403 },
     );
   }
-  for (const incomplete of [{ CELLAR_OWNER_SUBJECT: subject }, { CELLAR_SITE_ID: " home " }]) {
+  for (const incomplete of [
+    { CELLAR_OWNER_SUBJECT: subject },
+    { CELLAR_SITE_ID: " home " },
+    { ...config, CELLAR_OWNER_SUBJECT: "" },
+    { ...config, CELLAR_SITE_ID: "" },
+  ]) {
     await assert.rejects(requirePersonalCellar(database, subject, incomplete), { status: 503 });
   }
   const scope = await resolve();

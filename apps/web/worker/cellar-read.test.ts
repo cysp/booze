@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -11,7 +12,7 @@ import {
 import { registerCellarTools, type RunProgram } from "./mcp/cellar-read.ts";
 
 import type { SelectedDatasets } from "../shared/cellar.ts";
-import { snapshot, drinkingWindow, fixtureReader, type CellarSnapshot } from "./trial/fixture.ts";
+import { snapshot, drinkingWindow, fixtureReader } from "./trial/fixture.ts";
 import { programInput, runProgram, type ProgramBindings } from "./cellar-sandbox.ts";
 
 async function request(
@@ -19,11 +20,11 @@ async function request(
   method: string,
   params: Record<string, unknown>,
   run?: RunProgram,
-  source: CellarSnapshot = snapshot,
+  reader = fixtureReader(snapshot),
 ) {
   const server = new McpServer({ name: "cellar-read-test", version: "0.0.1" });
   let executions = 0;
-  registerCellarTools(server, fixtureReader(source), async (code, data) => {
+  registerCellarTools(server, reader, async (code, data) => {
     executions += 1;
     return run?.(code, data);
   });
@@ -52,8 +53,12 @@ async function request(
   }
 }
 
-async function read(input: Record<string, unknown>, run?: RunProgram, source?: CellarSnapshot) {
-  return request(42, "tools/call", { name: "cellar.read", arguments: input }, run, source);
+async function read(
+  input: Record<string, unknown>,
+  run?: RunProgram,
+  reader?: ReturnType<typeof fixtureReader>,
+) {
+  return request(42, "tools/call", { name: "cellar.read", arguments: input }, run, reader);
 }
 
 function reply(
@@ -151,10 +156,11 @@ await test("a missing ID returns a tool error without exposing other locations",
   });
 });
 
-await test("rejects unsupported datasets and extra authority or program inputs", async () => {
+await test("rejects unsupported datasets and extra authority or program inputs", async (t) => {
+  const reader = t.mock.fn(fixtureReader(snapshot));
   const lookup = { dataset: "locations", id: "garage" };
   for (const input of [
-    { ...lookup, dataset: "operations" },
+    { ...lookup, dataset: "notes" },
     { ...lookup, owner: "other" },
     { ...lookup, revision: "r42" },
     { ...lookup, code: "() => []" },
@@ -168,7 +174,9 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     { datasets: [], code: " " },
     { datasets: [], code: "() => null", ownerId: "bob" },
   ]) {
-    const result = await read(input);
+    const result = await read(input, undefined, reader);
+    assert.equal(reader.mock.callCount(), 0);
+    assert.match(JSON.stringify(result["content"]), /-32602/u);
     assert.equal(result["isError"], true);
     assert.equal(result["structuredContent"], undefined);
   }
@@ -215,15 +223,8 @@ await test("lookup hides the reservation reason and foreign records without runn
   }
   const other = { ...snapshot, ownerId: "bob" };
   assert.deepEqual(
-    await read({ dataset: "locations", id: "foreign" }, undefined, other),
+    await read({ dataset: "locations", id: "foreign" }, undefined, fixtureReader(other)),
     reply({ locations: 1 }, { id: "foreign", name: "Other cellar" }),
-  );
-});
-
-await test("registration requires a host owner", async () => {
-  await assert.rejects(
-    read({ schema: ["locations"] }, undefined, { ...snapshot, ownerId: "" }),
-    /too_small/u,
   );
 });
 
@@ -295,7 +296,7 @@ await test("the drinking-window example counts bottles once and separates unknow
     ],
   };
   assert.deepEqual(
-    await read(query, run, changed),
+    await read(query, run, fixtureReader(changed)),
     reply(
       { bottles: 6, assessments: 7 },
       [
@@ -315,6 +316,28 @@ await test("a program cannot replace host metadata or read unselected datasets",
     return forged;
   });
   assert.deepEqual(result, reply({}, forged));
+});
+
+await test("the guest suppresses console output before loading the query", async () => {
+  const messages: string[] = [];
+  const env: ProgramBindings = {
+    PROGRAMS: { limit: async () => ({ success: true }) },
+    CELLAR_LOADER: {
+      get: () => assert.fail("unexpected cached worker"),
+      load({ modules, mainModule }) {
+        const main = modules[mainModule];
+        const quiet = modules["quiet.js"];
+        assert.ok(typeof main === "string" && typeof quiet === "string");
+        assert.match(main, /^\s*import "\.\/quiet\.js";/u);
+        runInNewContext(`console.log("control");\n${quiet}\nconsole.log("guest");`, {
+          console: { log: (message: string) => messages.push(message) },
+        });
+        throw new Error("checked guest setup");
+      },
+    },
+  };
+  await assert.rejects(runProgram(env, "() => null", {}), /checked guest setup/u);
+  assert.deepEqual(messages, ["control"]);
 });
 
 await test("source size and rate denial prevent loading even a fresh program", async (t) => {

@@ -12,7 +12,7 @@ import {
   recordedBottles,
 } from "./cellar-intake.ts";
 import type { Cellar } from "./useCellar.ts";
-import { CellarLabels } from "./CellarLabels.tsx";
+import { CellarLabels, useReading, type ReadingReview } from "./CellarLabels.tsx";
 
 function recordedChoices(bottles: Bottle[], { catalogue }: Cellar, locations: Map<string, string>) {
   const choices = bottles.map((b) => {
@@ -42,14 +42,20 @@ function Group({
   index,
   choices,
   catalogue,
+  review,
 }: {
   catalogue: ReturnType<typeof catalogueChoices>;
+  review: ReadingReview;
   cellar: Cellar;
   index: number;
   choices: { id: string; text: string }[];
 }) {
   const { draft, edit } = cellar;
   const { g, matches, outside, missing } = catalogue;
+  const { reading } = review;
+  const needsCitation = review.needsCitationReview(g);
+  const checkingCitation =
+    !reading && !review.disconnected && g.source?.readingId === draft.readingId;
   function change(patch: Partial<Allocation>) {
     edit({
       ...draft,
@@ -75,7 +81,10 @@ function Group({
           value={g.beverage}
           onChange={(e) => {
             const beverage = e.target.value;
-            change({ beverage, ...(beverage === "" ? { source: undefined } : {}) });
+            change({
+              beverage,
+              ...(beverage === "" && !needsCitation ? { source: undefined } : {}),
+            });
           }}
         >
           <option value="">Unidentified</option>
@@ -122,11 +131,48 @@ function Group({
           />
         </label>
       )}
-      {g.source && (
-        <small>
-          From view {g.source.region.image_index} · {g.source.region.x}% across, {g.source.region.y}
-          % down
-        </small>
+      {g.source && !checkingCitation && (
+        <>
+          {g.beverage === "" && (
+            <small>
+              Unidentified bottles keep the photos. Choose an identity to cite a reading on this
+              bottle.
+            </small>
+          )}
+          {needsCitation ? (
+            <div className="selection-warning">
+              <p role="alert">
+                This citation could not be confirmed. Choose a current label or continue without it.
+              </p>
+              {reading?.current === true &&
+                reading.result?.subjects?.map((s) =>
+                  s.regions.map((region) => (
+                    <button
+                      key={JSON.stringify([s.name, region])}
+                      onClick={() => {
+                        change({ source: { readingId: reading.readingId, region } });
+                      }}
+                    >
+                      Cite {s.name} · View {region.image_index} · {region.x}% across, {region.y}%
+                      down · {region.width}% wide, {region.height}% high
+                    </button>
+                  )),
+                )}
+              <button
+                onClick={() => {
+                  change({ source: undefined });
+                }}
+              >
+                Continue without citation
+              </button>
+            </div>
+          ) : (
+            <small>
+              From view {g.source.region.image_index} · {g.source.region.x}% across,{" "}
+              {g.source.region.y}% down
+            </small>
+          )}
+        </>
       )}
       {choices.length > 0 ? (
         <fieldset>
@@ -210,7 +256,12 @@ function IntakeSummary({
   function count(g: Allocation) {
     return identify ? g.selected.length : Number(g.quantity);
   }
-  const blocked = needsReview || unavailable || cellar.stale || draft.upload !== undefined;
+  const blocked =
+    needsReview ||
+    unavailable ||
+    cellar.stale ||
+    cellar.refreshRequired ||
+    draft.upload !== undefined;
   const total = draft.groups.reduce((sum, g) => sum + count(g), 0);
   function save(later: boolean) {
     try {
@@ -286,6 +337,7 @@ export function CellarIntake({
     edit,
     workspace: { data },
   } = cellar;
+  const review = useReading(cellar);
   const linked =
     draft.captureId === undefined ? undefined : recordedBottles(data).get(draft.captureId);
   if (linked?.length === 0)
@@ -328,11 +380,18 @@ export function CellarIntake({
             </button>
           </div>
         )}
-        <CellarLabels cellar={cellar} findMatches={findMatches} />
+        <CellarLabels cellar={cellar} review={review} findMatches={findMatches} />
         {!draft.find && (
           <>
             {options.map((option, i) => (
-              <Group key={i} cellar={cellar} index={i} choices={choices} catalogue={option} />
+              <Group
+                key={i}
+                cellar={cellar}
+                review={review}
+                index={i}
+                choices={choices}
+                catalogue={option}
+              />
             ))}
             <button
               onClick={() => {
@@ -383,7 +442,7 @@ export function CellarIntake({
           locations={locations}
           recorded={choices.length}
           needsReview={options.some((o) => o.outside || o.missing)}
-          unavailable={unavailable}
+          unavailable={unavailable || draft.groups.some(review.needsCitationReview)}
         />
       )}
     </div>

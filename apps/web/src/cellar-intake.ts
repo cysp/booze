@@ -175,26 +175,58 @@ export function stockTitle(
 export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
   const styles = makerStyles(beverages);
   const entries = beverages.map((v) => ({ v, title: title(v, styles), ...stockTitle(v, styles) }));
-  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
-    if (matches.length === 1) continue;
-    for (const entry of matches) {
-      const details = entry.v.details;
-      const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
-        .filter(Boolean)
-        .join(" · ");
-      if (extra) {
-        entry.title += " · " + extra;
-        entry.maker = [entry.maker, extra].filter(Boolean).join(" · ");
+  type Entry = (typeof entries)[number];
+  // Stock folds a vintage into the name and puts makers on a separate line.
+  function keys(entry: Entry) {
+    return [
+      "choice " + entry.title,
+      "stock " + entry.name + (entry.maker ? " " + entry.maker + " ·" : ""),
+    ].map((text) => clean(text).replaceAll(/\s+/gu, " "));
+  }
+  function collisions() {
+    const used = new Map<string, Entry | null>([
+      ["choice Unidentified", null],
+      ["stock Unidentified", null],
+      ["choice Describe a new beverage", null],
+      ["choice Unavailable beverage", null],
+    ]);
+    const matches = new Set<Entry>();
+    for (const entry of entries) {
+      for (const key of keys(entry)) {
+        const prior = used.get(key);
+        if (prior) matches.add(prior);
+        if (prior !== undefined) matches.add(entry);
+        used.set(key, entry);
       }
     }
+    return { used, matches };
   }
-  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
-    if (matches.length === 1) continue;
-    for (const entry of matches) {
-      const key = "Catalogue " + entry.v.id;
-      entry.title += " · " + key;
-      entry.maker = [entry.maker, key].filter(Boolean).join(" · ");
+  function append(entry: Entry, text: string) {
+    return {
+      ...entry,
+      title: entry.title + " · " + text,
+      maker: [entry.maker, text].filter(Boolean).join(" · "),
+    };
+  }
+  for (const entry of collisions().matches) {
+    const details = entry.v.details;
+    const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
+      .filter(Boolean)
+      .join(" · ");
+    if (extra) Object.assign(entry, append(entry, extra));
+  }
+  const { used, matches } = collisions();
+  for (const entry of matches) {
+    const id = "Catalogue " + entry.v.id;
+    let candidate = append(entry, id);
+    // A literal title or maker can already contain the generated suffix.
+    let suffix = 1;
+    while (keys(candidate).some((key) => used.has(key))) {
+      candidate = append(entry, id + " (" + suffix + ")");
+      suffix += 1;
     }
+    Object.assign(entry, candidate);
+    for (const key of keys(entry)) used.set(key, entry);
   }
   return new Map(entries.map(({ v, ...display }) => [v.id, display]));
 }
@@ -290,6 +322,8 @@ function appendStock(
     if (identify && g.beverage === "")
       throw new Error("Choose an identity for the selected bottles.");
     const volume = Number(g.size);
+    if (g.size !== "" && (!Number.isFinite(volume) || volume <= 0))
+      throw new Error("Enter a positive size in mL.");
     const beverageId = resolveBeverage(g, names, actions);
     const identity = { beverageId, ...(beverageId === null ? {} : g.source) };
     if (identify) {
@@ -314,9 +348,6 @@ function appendStock(
 }
 function resolveBeverage(g: Allocation, names: Map<string, number>, actions: CellarAction[]) {
   const name = g.name.trim();
-  const volume = Number(g.size);
-  if (g.size !== "" && (!Number.isFinite(volume) || volume <= 0))
-    throw new Error("Enter a positive size in mL.");
   let beverageId: string | { created: number } | null = g.beverage || null;
   if (g.beverage === "new") {
     if (name === "") throw new Error("Describe the new beverage.");
@@ -327,9 +358,52 @@ function resolveBeverage(g: Allocation, names: Map<string, number>, actions: Cel
   }
   return beverageId;
 }
+function appendNotes(
+  actions: CellarAction[],
+  draft: Draft,
+  data: Workspace["data"],
+  identify: boolean,
+  later: boolean,
+) {
+  const { captureId, groups, location, note } = draft;
+  function addNote(text: string, source?: Allocation["source"]) {
+    actions.push({
+      kind: "create",
+      type: "note",
+      fields: { text, ...(captureId === undefined ? {} : { evidence: { captureId, ...source } }) },
+    });
+  }
+  const summary = [note.trim()];
+  if (later) {
+    const catalogue = catalogueDisplay(data.beverages);
+    const place = data.locations.find((l) => l.id === location)?.name;
+    for (const g of groups) {
+      const line = [
+        identify ? g.selected.join(", ") : g.quantity,
+        label(g, catalogue),
+        g.size === "" ? "" : g.size + " mL",
+        place,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      if (groups.length > 1 && g.source) addNote(line, g.source);
+      else summary.push(line);
+    }
+  }
+  const text = summary.filter(Boolean).join("\n");
+  if (text) addNote(text, groups.length === 1 ? groups[0]?.source : undefined);
+  const instruction = draft.instruction?.trim() ?? "";
+  if (instruction && captureId !== undefined) {
+    actions.push({
+      kind: "create",
+      type: "note",
+      fields: { text: instruction, instruction: true, evidence: { captureId } },
+    });
+  }
+}
 export function batch(draft: Draft, workspace: Workspace, later = false): Write {
   const { data, revision } = workspace;
-  const { captureId, groups, location, note } = draft;
+  const { captureId, groups, location } = draft;
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
   const linked = captureId === undefined ? undefined : recordedBottles(data).get(captureId);
   const identify = linked !== undefined;
@@ -337,47 +411,10 @@ export function batch(draft: Draft, workspace: Workspace, later = false): Write 
     throw new Error("A selected bottle is unavailable. Review your selection.");
   const actions: CellarAction[] = [];
   if (!later) appendStock(actions, groups, identify, location);
-  const catalogue = later ? catalogueDisplay(data.beverages) : undefined;
-  const summary = catalogue
-    ? groups
-        .map((g) =>
-          [
-            identify ? g.selected.join(", ") : g.quantity,
-            label(g, catalogue),
-            g.size === "" ? "" : g.size + " mL",
-            data.locations.find((l) => l.id === location)?.name,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        )
-        .join("\n")
-    : "";
-  const text = [note.trim(), summary].filter(Boolean).join("\n");
-  if (text !== "") {
-    const citation = groups.length === 1 ? groups[0]?.source : undefined;
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: {
-        text,
-        ...(captureId === undefined ? {} : { evidence: { captureId, ...citation } }),
-      },
-    });
-  }
-  if (
-    draft.instruction !== undefined &&
-    draft.instruction.trim() !== "" &&
-    captureId !== undefined
-  ) {
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: { text: draft.instruction.trim(), instruction: true, evidence: { captureId } },
-    });
-  }
+  appendNotes(actions, draft, data, identify, later);
   if (actions.length > 32)
     throw new Error(
-      "Use at most 32 changes in a single save, including new beverages and corrections.",
+      "Use at most 32 changes in a single save, including new beverages, notes and instructions.",
     );
   return browserWrite.parse({
     actions,

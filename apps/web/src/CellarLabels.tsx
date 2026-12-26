@@ -2,11 +2,11 @@ import { matchesTitle, offer } from "./cellar-match.ts";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { fresh, group, type Allocation, type Draft } from "./cellar-intake.ts";
+import { fresh, group, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
-import { MAX_CAPTURE_FILES } from "./capture-files.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
+const MAX_CAPTURE_FILES = 4;
 const review = z.object({
   readingId: z.uuid(),
   failed: z.boolean(),
@@ -26,10 +26,23 @@ const review = z.object({
     .optional(),
 });
 type Review = z.infer<typeof review>;
-function useReading({ draft, request }: Cellar) {
-  const { readingId } = draft;
-  const [detail, setDetail] = useState<Review>();
-  const [problem, setProblem] = useState<string>();
+export type ReadingReview = {
+  reading: Review | undefined;
+  needsCitationReview: (group: Allocation) => boolean;
+  disconnected: boolean;
+  loading: boolean;
+  reconnect: () => void;
+};
+function pending(reading?: Review) {
+  return reading?.current === true && !reading.result && !reading.failed;
+}
+export function useReading({ draft, request, workspace, refreshRequired }: Cellar): ReadingReview {
+  const readingId = refreshRequired ? undefined : draft.readingId;
+  const [detail, setDetail] = useState<{
+    workspace: Cellar["workspace"];
+    id: string;
+    reading?: Review;
+  }>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -43,14 +56,13 @@ function useReading({ draft, request }: Cellar) {
         if (!response.ok) throw new Error("Reading unavailable");
         const data = review.parse(await response.json());
         if (controller.signal.aborted || data.readingId !== id) return;
-        setProblem(undefined);
-        setDetail(data);
-        if (data.current && !data.result && !data.failed)
+        setDetail({ workspace, id, reading: data });
+        if (pending(data))
           timer = window.setTimeout(() => {
             void poll(id);
           }, 1200);
       } catch {
-        if (!controller.signal.aborted) setProblem(id);
+        if (!controller.signal.aborted) setDetail({ workspace, id });
       }
     }
     if (readingId !== undefined) void poll(readingId);
@@ -58,12 +70,18 @@ function useReading({ draft, request }: Cellar) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [readingId, request, attempt]);
+  }, [readingId, request, attempt, workspace]);
+  const current = detail?.workspace === workspace && detail.id === readingId ? detail : undefined;
+  const reading = current?.reading;
   return {
-    reading: detail?.readingId === readingId ? detail : undefined,
-    disconnected: problem !== undefined && problem === readingId,
+    reading,
+    needsCitationReview: (g: Allocation) =>
+      !!g.source &&
+      (g.source.readingId !== reading?.readingId || !reading.current || !reading.result),
+    disconnected: !!current && !reading,
+    loading: readingId !== undefined && (!current || pending(reading)),
     reconnect: () => {
-      setProblem(undefined);
+      setDetail(undefined);
       setAttempt((n) => n + 1);
     },
   };
@@ -79,9 +97,6 @@ export function Photo({ id, index }: { id: string; index: number }): React.React
     </a>
   );
 }
-function withoutCitations(draft: Draft) {
-  return { ...draft, groups: draft.groups.map((g) => ({ ...g, source: undefined })) };
-}
 function Capture({ cellar }: { cellar: Cellar }) {
   const { draft, edit, photos, setMessage } = cellar;
   const n = draft.evidenceIds.length;
@@ -92,7 +107,7 @@ function Capture({ cellar }: { cellar: Cellar }) {
       setMessage("Use up to four views. Choose fewer photos or retake.");
       return;
     }
-    void photos({ ...withoutCitations(draft), upload: { id: crypto.randomUUID(), extend } }, files);
+    void photos({ ...draft, upload: { id: crypto.randomUUID(), extend } }, files);
   }
   function picker(label: string, camera: boolean, extend: boolean) {
     return (
@@ -145,17 +160,20 @@ function Capture({ cellar }: { cellar: Cellar }) {
 
 export function CellarLabels({
   cellar,
+  review: status,
   findMatches,
 }: {
   cellar: Cellar;
+  review: ReadingReview;
   findMatches: (text: string, beverageId?: string) => void;
 }): React.ReactElement {
   const {
     workspace: { data },
     draft,
     edit,
+    refreshRequired,
   } = cellar;
-  const { reading, disconnected, reconnect } = useReading(cellar);
+  const { reading, disconnected, loading, reconnect } = status;
   const result = reading?.current === true ? reading.result : undefined;
   const notes = data.annotations.filter(
     (a) => a.current && a.kind === "note" && a.body.evidence?.captureId === draft.captureId,
@@ -169,7 +187,7 @@ export function CellarLabels({
   }
   return (
     <section className="labels" aria-label="Label photos">
-      <Capture cellar={cellar} />
+      {!refreshRequired && <Capture cellar={cellar} />}
       {draft.evidenceIds.length > 0 && (
         <>
           <div className="images">
@@ -179,16 +197,14 @@ export function CellarLabels({
           </div>
           {disconnected && <button onClick={reconnect}>Reconnect to reading</button>}
           {reading?.current === false && (
-            <p role="alert">Another reading replaced this one. Open Photos to review it.</p>
+            <p role="alert">
+              This reading is no longer current. Open Photos to review the capture.
+            </p>
           )}
           {reading?.failed === true && (
             <p role="alert">Reading failed. The photos are still available.</p>
           )}
-          {!disconnected &&
-            draft.readingId !== undefined &&
-            reading?.current !== false &&
-            !result &&
-            reading?.failed !== true && <p role="status">Reading label… You can keep working.</p>}
+          {loading && <p role="status">Reading label… You can keep working.</p>}
           {result && (
             <div className="reading">
               <h2>On the label</h2>
@@ -269,9 +285,7 @@ export function CellarLabels({
                 </p>
               ),
           )}
-          {!draft.upload && (
-            <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
-          )}
+          {!refreshRequired && !draft.upload && <ReviewActions cellar={cellar} review={status} />}
         </>
       )}
     </section>
@@ -280,15 +294,12 @@ export function CellarLabels({
 
 function ReviewActions({
   cellar,
-  reading,
-  disconnected,
+  review: { reading, disconnected, loading },
 }: {
   cellar: Cellar;
-  reading: Review | undefined;
-  disconnected: boolean;
+  review: ReadingReview;
 }) {
   const { draft, decide, edit, photos } = cellar;
-  const result = reading?.result;
   return (
     <div className="actions">
       {draft.find && (
@@ -300,21 +311,19 @@ function ReviewActions({
           Keep these photos
         </button>
       )}
-      {!disconnected &&
-        reading?.current !== false &&
-        (draft.readingId === undefined || reading?.failed === true || result !== undefined) && (
-          <button
-            onClick={() => {
-              void photos({
-                ...withoutCitations(draft),
-                readingId: undefined,
-                launch: draft.launch ?? crypto.randomUUID(),
-              });
-            }}
-          >
-            {reading?.failed === true || !result ? "Retry recognition" : "Read again"}
-          </button>
-        )}
+      {!loading && !disconnected && reading?.current !== false && (
+        <button
+          onClick={() => {
+            void photos({
+              ...draft,
+              readingId: undefined,
+              launch: draft.launch ?? crypto.randomUUID(),
+            });
+          }}
+        >
+          {reading?.result ? "Read again" : "Retry recognition"}
+        </button>
+      )}
       <button
         onClick={() => {
           edit(

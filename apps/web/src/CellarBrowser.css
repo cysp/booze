@@ -52,8 +52,7 @@ nav,
     serif;
 }
 .personal header span,
-.personal small,
-.personal summary span {
+.personal small {
   color: var(--quiet);
   font-size: 0.9rem;
 }
@@ -74,7 +73,6 @@ nav,
 .personal nav {
   margin-top: 18px;
   border-bottom: 1px solid var(--rule);
-  gap: clamp(4px, 2vw, 20px);
 }
 .personal button,
 .pick,
@@ -230,9 +228,6 @@ nav,
 }
 .personal summary {
   padding-block: 10px;
-}
-.personal summary span {
-  display: block;
 }
 .personal .status:not(:empty),
 .personal [role="alert"] {

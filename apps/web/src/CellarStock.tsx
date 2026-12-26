@@ -154,6 +154,7 @@ const entries = z.object({
       recordedAt: z.string(),
       oldName: z.string().nullable().optional(),
       newName: z.string().nullable().optional(),
+      locationName: z.string().nullable().optional(),
       change: z.object({
         type: z.string(),
         before: historyState,
@@ -172,28 +173,25 @@ function identityChange({ change: { before, after }, oldName, newName }: History
   if (!before) return "";
   return after.beverageId === null ? "Identity cleared" : "Identity changed";
 }
-function locationChange(
-  { before, after }: HistoryEntry["change"],
-  locations: Workspace["data"]["locations"],
-) {
+function locationChange({ change: { before, after }, locationName }: HistoryEntry) {
   if (after?.locationId === undefined || after.locationId === before?.locationId) return "";
-  const place = locations.find((l) => l.id === after.locationId)?.name;
-  if (place !== undefined) return (before ? "Moved to " : "") + place;
-  if (!before) return "";
-  return after.locationId === null ? "Location cleared" : "Location changed";
+  if (after.locationId === null) return before ? "Location cleared" : "";
+  return (
+    (before ? "Moved to " : "") + (locationName ?? "Unknown location (" + after.locationId + ")")
+  );
 }
 function reservationChange({ before, after }: HistoryEntry["change"]) {
   if (after?.reserved === true && before?.reserved !== true) return "Reserved";
   if (before?.reserved === true && after?.reserved === false) return "Reservation released";
   return "";
 }
-function describe(entry: HistoryEntry, locations: Workspace["data"]["locations"]) {
+function describe(entry: HistoryEntry) {
   const { type, before, after, current, kind } = entry.change;
   if (type === "annotation")
     return (current === false ? "Withdrew " : "Recorded ") + (kind ?? "annotation");
   if (type === "beverage")
     return after ? "Catalogue updated · " + (after.name ?? "Beverage") : "Catalogue entry removed";
-  const labels = [identityChange(entry), locationChange(entry.change, locations)];
+  const labels = [identityChange(entry), locationChange(entry)];
   if (entry.imported === true) labels.unshift("Imported");
   else if (!before) labels.unshift("Added to stock");
   if (after?.status !== undefined && after.status !== (before?.status ?? "inStock"))
@@ -225,8 +223,7 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
         <ol>
           {rows.map((r, i) => (
             <li key={i}>
-              <time dateTime={r.recordedAt}>{r.recordedAt.slice(0, 10)}</time> ·{" "}
-              {describe(r, cellar.workspace.data.locations)}
+              <time dateTime={r.recordedAt}>{r.recordedAt.slice(0, 10)}</time> · {describe(r)}
             </li>
           ))}
         </ol>
@@ -398,7 +395,7 @@ function BottleSheet({
     <dialog
       ref={sheet}
       className="bottle-sheet"
-      aria-labelledby="bottle-name"
+      aria-labelledby="bottle-name bottle-release"
       aria-describedby="bottle-description"
       onCancel={close}
     >
@@ -407,7 +404,7 @@ function BottleSheet({
           Close
         </button>
         <h2 id="bottle-name">{release?.name ?? "Unidentified"}</h2>
-        <small>
+        <small id="bottle-release">
           {[release?.maker, b.volumeMl === null ? "Size unknown" : b.volumeMl + " mL"]
             .filter(Boolean)
             .join(" · ")}

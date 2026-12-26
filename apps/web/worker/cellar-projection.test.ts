@@ -53,9 +53,11 @@ function fixture(t: TestContext) {
     const response = await mcp(args, "Alice", name);
     assert.equal(response.status, 200);
     return z
-      .object({
-        result: z.object({
-          content: z.array(z.object({ text: z.string() })),
+      .strictObject({
+        jsonrpc: z.literal("2.0"),
+        id: z.literal(1),
+        result: z.strictObject({
+          content: z.array(z.strictObject({ type: z.literal("text"), text: z.string() })),
           structuredContent: z.unknown().optional(),
           isError: z.boolean().optional(),
         }),
@@ -170,7 +172,7 @@ await test("exact ID bypasses large selections, preserves coverage and never rev
   const limited = await call({ datasets: ["bottles"], code: "data => data" });
   assert.deepEqual(limited, {
     isError: true,
-    content: [{ text: '{"error":"limit","limit":"datasetRows"}' }],
+    content: [{ type: "text", text: '{"error":"limit","limit":"datasetRows"}' }],
   });
   const one = await call({ dataset: "bottles", id: "one" });
   const found = z
@@ -203,7 +205,7 @@ await test("invalid stored effects cannot expose diagnostics or masquerade as a 
   );
   assert.deepEqual(await call({ dataset: "operations", id: "change" }), {
     isError: true,
-    content: [{ text: "Cellar read failed." }],
+    content: [{ type: "text", text: "Cellar read failed." }],
   });
 });
 
@@ -387,7 +389,7 @@ await test("guest failures never disclose program text or create receipts", asyn
   };
   for (const response of [await call({ preview: request }), await call(request, "cellar.write")]) {
     assert.equal(response.isError, true);
-    assert.deepEqual(response.content, [{ text: '{"error":"execution"}' }]);
+    assert.deepEqual(response.content, [{ type: "text", text: '{"error":"execution"}' }]);
   }
   assert.equal(db.prepare("SELECT count(*) as n FROM cellar_operations").get()?.["n"], 3);
 });
@@ -566,10 +568,9 @@ await test("equal-count swap resolves both names at that revision and keeps priv
     JSON.stringify(history),
     /PRIVATE|47\.61|reservedFor|purchase|requestId|Fingerprint/u,
   );
-  const { result } = z
-    .object({ result: z.object({ changes: z.array(z.object({ before: z.null() })).length(5) }) })
-    .parse(history.structuredContent);
-  assert.equal(result.changes.length, 5);
+  z.object({
+    result: z.object({ changes: z.array(z.object({ before: z.null() })).length(5) }),
+  }).parse(history.structuredContent);
   const notes = await call({ datasets: ["annotations"], code: "data => data" });
   assert.match(JSON.stringify(notes.structuredContent), /PRIVATE label/u);
   assert.equal((await call({ schema: ["annotations", "history"] })).isError, undefined);

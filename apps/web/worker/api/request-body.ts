@@ -1,5 +1,3 @@
-import { z } from "zod";
-import { entityIdSchema } from "../../shared/entity-id.ts";
 import { HTTPException } from "hono/http-exception";
 
 const maximumJsonBytes = 512 * 1024;
@@ -47,35 +45,13 @@ async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promi
   }
 }
 
-export async function readRequestJson(
-  request: Request,
-  options?: { readonly allowEmpty: boolean },
-): Promise<unknown> {
+export async function readRequestJson(request: Request): Promise<unknown> {
   const bytes = await readRequestBytes(request);
-  if (options?.allowEmpty === true && bytes.length === 0) return {};
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch (cause) {
     throw new HTTPException(400, { cause, message: "Request body must be valid UTF-8 JSON" });
   }
-}
-
-export async function readDetailId(request: Request, pathId: string | undefined): Promise<string> {
-  if (pathId !== undefined) return pathId;
-  return z.object({ id: entityIdSchema }).parse(await readRequestJson(request)).id;
-}
-
-export async function readMutationId(
-  request: Request,
-  pathId: string | undefined,
-): Promise<string> {
-  if (pathId !== undefined) return pathId;
-  return (await readMutation(request)).id;
-}
-
-export async function readMutation(request: Request): Promise<{ id: string; patch: unknown }> {
-  requireMutationJson(request);
-  return readEntityPatch(request);
 }
 
 export function requireMutationJson(request: Request): void {
@@ -87,16 +63,6 @@ export function requireMutationJson(request: Request): void {
   ) {
     throw new HTTPException(415, { message: "Use application/json for this mutation" });
   }
-}
-
-export async function readEntityPatch(
-  request: Request,
-  pathId?: string,
-): Promise<{ id: string; patch: unknown }> {
-  const body = await readRequestJson(request);
-  if (pathId !== undefined) return { id: pathId, patch: body };
-  const { id, ...patch } = z.looseObject({ id: entityIdSchema }).parse(body);
-  return { id, patch };
 }
 
 export async function readCaptureFormData(request: Request): Promise<FormData> {

@@ -1,4 +1,4 @@
-import { browserWrite, programWrite } from "../shared/cellar-change.ts";
+import { programWrite } from "../shared/cellar-change.ts";
 import { writeChange, previewChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -7,7 +7,7 @@ import { cellarRoutes } from "./routes/cellar.ts";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ReadingWorkflow } from "./cellar-reading.ts";
-import { files, fixture, pngs } from "./cellar-media-support.ts";
+import { bottleClaim, files, fixture, pngs } from "./cellar-media-support.ts";
 await test("a lost completion hides both photos until retry and keeps ordered identity across filename changes", async (t) => {
   let lose = true;
   const { ctx, raw, storage, read } = fixture(t, {
@@ -149,10 +149,10 @@ await test("browser and Codex claim a submission once across keys, quantity diff
   const stock = { kind: "create", type: "bottle", fields: {} };
   const location = { kind: "create", type: "location", fields: { name: "New" } };
   const writer = { ...ctx, run: async () => [stock, stock, location] };
-  const base = { expectedRevision: "r1", captureId };
-  const browser = browserWrite.parse({ ...base, actions: [stock], requestId: crypto.randomUUID() });
+  const browser = bottleClaim(captureId);
   const codex = programWrite.parse({
-    ...base,
+    expectedRevision: "r1",
+    captureId,
     datasets: [],
     code: "reviewed",
     requestId: crypto.randomUUID(),
@@ -211,27 +211,21 @@ await test("review binds the exact capture and a failed final action cannot cons
   const { ctx, raw } = fixture(t);
   const a = await stagePhotos(ctx, crypto.randomUUID(), files);
   const b = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const writer = { ...ctx, run: async () => [] };
-  const request = browserWrite.parse({
-    captureId: a.captureId,
-    expectedRevision: "r1",
-    requestId: crypto.randomUUID(),
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
-  });
-  const { result } = await previewChange(writer, request);
+  const request = bottleClaim(a.captureId);
+  const { result } = await previewChange(ctx, request);
   const reviewed = { ...request, expectedEffects: result.effectsKey };
-  await assert.rejects(writeChange(writer, { ...reviewed, captureId: b.captureId }), {
+  await assert.rejects(writeChange(ctx, { ...reviewed, captureId: b.captureId }), {
     message: "reviewChanged",
   });
-  await assert.rejects(writeChange(writer, { ...reviewed, captureId: crypto.randomUUID() }), {
+  await assert.rejects(writeChange(ctx, { ...reviewed, captureId: crypto.randomUUID() }), {
     message: "unavailable",
   });
   raw.exec(
     "CREATE TRIGGER fail_photo BEFORE INSERT ON cellar_bottles BEGIN SELECT RAISE(ABORT,'failed');END",
   );
-  await assert.rejects(writeChange(writer, reviewed));
+  await assert.rejects(writeChange(ctx, reviewed));
   raw.exec("DROP TRIGGER fail_photo");
-  assert.equal((await writeChange(writer, reviewed)).changed, 1);
+  assert.equal((await writeChange(ctx, reviewed)).changed, 1);
 });
 
 await test("revoking membership during multipart completion prevents publication and leaves recoverable ownership", async (t) => {
@@ -278,8 +272,14 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
       env,
     );
   };
+  const stock = () => ({
+    bottles: raw.prepare("select site_id,id from cellar_bottles order by site_id,id").all(),
+    operations: raw.prepare("select site_id,id from cellar_operations order by site_id,id").all(),
+  });
+  const initial = stock();
   assert.equal((await request("")).status, 400);
   assert.equal((await request("find")).status, 200);
+  assert.deepEqual(stock(), initial);
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
     2,

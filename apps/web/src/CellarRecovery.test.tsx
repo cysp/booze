@@ -63,9 +63,7 @@ it("keeps the same pending save through failed authentication and waits for expl
     .mockResolvedValueOnce(Response.json(inventory))
     .mockResolvedValueOnce(Response.json({ error: "unauthorized" }, { status: 401 }))
     .mockResolvedValueOnce(Response.json(inventory))
-    .mockResolvedValueOnce(
-      Response.json({ revision: "r4", changed: 1, created: [{ id: "one", type: "bottle" }] }),
-    )
+    .mockResolvedValueOnce(Response.json(success))
     .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
   render(<CellarSession publishableKey="fixture" />);
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
@@ -79,6 +77,11 @@ it("keeps the same pending save through failed authentication and waits for expl
   expect(send.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(write));
   expect(send.mock.calls[3]?.[1]?.body).toBe(JSON.stringify(write));
   expect(sessionStorage.getItem(key)).not.toContain(write.requestId);
+  screen.getByText("bottle-one");
+  send.mockRejectedValueOnce(new Error("lost reply"));
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
+  await screen.findByRole("button", { name: "Recover save" });
+  expect(screen.queryByText("bottle-one")).toBeNull();
 });
 
 it("offers retries on outages and an account switch on denial without showing the cellar", async () => {

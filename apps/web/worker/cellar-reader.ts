@@ -1,5 +1,5 @@
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { latestReading } from "./cellar-reading.ts";
+import { currentReading } from "./cellar-reading.ts";
 import {
   cellarAnnotations as annotations,
   cellarEvidence as evidence,
@@ -78,10 +78,7 @@ function projection(
         .select({
           id: evidence.id,
           captureId: evidence.captureId,
-          current:
-            sql`${latestReading} and not exists(select 1 from cellar_evidence p,json_each(cellar_evidence.details_json,'$.evidenceIds') f where p.id=f.value and p.withdrawn_at is not null)`
-              .mapWith(Boolean)
-              .as("current"),
+          current: currentReading("retained").mapWith(Boolean).as("current"),
           failed: sql`coalesce(json_extract(details_json,'$.failed'),0)`
             .mapWith(Boolean)
             .as("failed"),
@@ -213,6 +210,8 @@ function projection(
             sql`(select json_group_array(json_remove(case when json_extract(value,'$.type')='bottle'
          then json_set(value,'$.after.reserved',json(case when json_type(value,'$.after.reservedFor')='text' then 'true' else 'false' end),
           '$.before.reserved',json(case when json_type(value,'$.before.reservedFor')='text' then 'true' else 'false' end))
+         when json_extract(value,'$.after.kind')='note' and json_type(value,'$.after.body.evidence')='object'
+         then json_insert(value,'$.evidence',json_extract(value,'$.after.body.evidence'))
          else value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
          '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason')) from json_each(effects_json))`
               .mapWith(parseJson)

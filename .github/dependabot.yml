@@ -31,9 +31,6 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     groups:
-      astryx-design:
-        patterns:
-          - "@astryxdesign/*"
       clerk:
         patterns:
           - "@clerk/*"

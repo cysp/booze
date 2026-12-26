@@ -187,7 +187,6 @@ await test("closure stops token verification, scheduled reconciliation and readi
   await worker.scheduled(tick, bindings);
   await worker.scheduled(tick, bindings);
   assert.deepEqual(started, [readingId]);
-  // Transparent step runner, with the same invocation shape as the legacy workflow test.
   // oxlint-disable typescript/no-unsafe-type-assertion -- Only the env and two-argument do method are used.
   const workflow = new CellarReadingWorkflow({} as ExecutionContext, env);
   const step = {

@@ -53,24 +53,36 @@ describe("physical additions", () => {
       }),
     ).toEqual({ ...fresh("garage"), groups: [{ ...group(), beverage: "v", size: "750" }] });
   });
-  it("sends one reviewed mixed claim or just a note, including the same immutable citation", () => {
+  it("saves mixed groups as stock or splits cited notes from the capture summary", () => {
     const draft = fresh();
-    draft.captureId = crypto.randomUUID();
+    const captureId = crypto.randomUUID();
+    draft.captureId = captureId;
     draft.note = "glare";
+    const readingId = crypto.randomUUID();
+    const region = { image_index: 1, x: 10, y: 0, width: 20, height: 80 };
+    const left = { readingId, region };
+    const right = { readingId, region: { ...region, x: 50 } };
     draft.groups = ["4", "3", "2", "3"].map((quantity, i) => ({
       ...group(),
       quantity,
       beverage: i === 3 ? "" : "new",
       name: "Release " + i,
+      source: [left, right][i],
     }));
     const write = batch(draft, workspace());
     expect(write.captureId).toBe(draft.captureId);
     expect(write.actions.filter((a) => a.type === "bottle")).toHaveLength(12);
     const review = batch(draft, workspace(), true);
     expect(review.captureId).toBeUndefined();
-    expect(review.actions).toMatchObject([
-      { type: "note", fields: { evidence: { captureId: draft.captureId } } },
+    expect(review.actions.map((a) => a.fields)).toEqual([
+      { text: "4 · Release 0", evidence: { captureId, ...left } },
+      { text: "3 · Release 1", evidence: { captureId, ...right } },
+      { text: "glare\n2 · Release 2\n3 · Unidentified", evidence: { captureId } },
     ]);
+    draft.groups = Array.from({ length: 31 }, () => ({ ...group(), source: left }));
+    expect(batch(draft, workspace(), true).actions).toHaveLength(32);
+    draft.instruction = "Check the year";
+    expect(() => batch(draft, workspace(), true)).toThrow(/at most 32 changes/u);
   });
   it("keeps exact pending writes separate from local edits and other owners", () => {
     const draft = fresh();

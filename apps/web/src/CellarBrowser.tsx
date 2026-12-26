@@ -79,12 +79,17 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       setScreen("Add bottles");
       return;
     }
-    if (
-      draft.captureId !== undefined &&
-      draft.captureId === next.captureId &&
-      draft.readingId === next.readingId &&
-      draft.evidenceIds.join() === next.evidenceIds.join()
-    ) {
+    if (draft.captureId !== undefined && draft.captureId === next.captureId) {
+      const withdrawn = workspace.data.evidence.some(
+        (p) => p.withdrawn && draft.evidenceIds.includes(p.id),
+      );
+      if (draft.launch === undefined || withdrawn)
+        edit({
+          ...draft,
+          launch: undefined,
+          readingId: next.readingId,
+          evidenceIds: next.evidenceIds,
+        });
       setScreen("Add bottles");
       return;
     }
@@ -109,7 +114,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     else start({ ...fresh(draft.location), find: true });
   }
   function headingAction() {
-    if (pending) return null;
+    if (pending || cellar.refreshRequired) return null;
     if (screen === "Stock")
       return (
         <button className="find-stock" disabled={busy} onClick={find}>
@@ -166,7 +171,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             key={s}
             className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={busy || !!pending}
+            disabled={busy || !!pending || cellar.refreshRequired}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
@@ -195,12 +200,21 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           ))}
         </details>
       )}
+      {cellar.refreshRequired && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            void cellar.refresh();
+          }}
+        >
+          Refresh cellar
+        </button>
+      )}
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
           <p>Recover the original result before making another change.</p>
           <button
-            disabled={busy}
             className="primary"
             onClick={() => {
               void cellar.submit(pending.write, pending.reset);
