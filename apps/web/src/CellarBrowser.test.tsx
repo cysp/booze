@@ -490,6 +490,25 @@ test("a claimed photo never offers voided bottles for identification or re-addit
   expect(screen.queryByRole("button", { name: /Identify|Review addition/u })).toBeNull();
 });
 
+test("a competing addition leaves an unidentified draft waiting for a real identity", async () => {
+  const draft = { ...fresh(), captureId, groups: [{ ...group(), beverage: null }] };
+  const data = {
+    ...workspace.data,
+    bottles: workspace.data.bottles.map((b) => ({ ...b, beverageId: null })),
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r0", draft }));
+  render(<CellarBrowser request={async (url) => reply(data, url)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Review latest choices" }));
+  await screen.findByRole("button", { name: "Identify 0 bottles" });
+  const [first] = screen.getAllByRole("checkbox");
+  if (!first) throw new Error("Expected an eligible bottle");
+  fireEvent.click(first);
+  const identify = screen.getByRole("button", { name: "Identify 1 bottle" });
+  expect(identify).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "wine" } });
+  expect(identify).toHaveProperty("disabled", false);
+});
+
 test("a restored photo draft cannot write a voided bottle, even on a mixed capture", async () => {
   const draft = {
     ...fresh(),

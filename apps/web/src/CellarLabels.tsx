@@ -1,6 +1,6 @@
 import { lookupId, MAX_PHOTO_BYTES } from "../shared/cellar-capture.ts";
 import { searchFor } from "./cellar-search.ts";
-import { guidance, needsComparison } from "../shared/cellar-match.ts";
+import { guidance } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
@@ -218,9 +218,10 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
   );
 }
 
+type CaptureNote = Extract<Cellar["workspace"]["data"]["annotations"][number], { kind: "note" }>;
 type LabelReview = ReturnType<typeof useReading> & {
   result: Review["result"];
-  notes: Cellar["workspace"]["data"]["annotations"];
+  notes: CaptureNote[];
   choices: (ReturnType<typeof guidance> & { search: string })[];
 };
 export function useLabelReview(cellar: Cellar): LabelReview {
@@ -228,30 +229,39 @@ export function useLabelReview(cellar: Cellar): LabelReview {
   const { reading } = status;
   const result = reading?.current === true ? reading.result : undefined;
   const { beverages, annotations } = cellar.workspace.data;
-  const { captureId } = cellar.draft;
+  const { captureId, find, groups } = cellar.draft;
   const notes = useMemo(
     () =>
       captureId === undefined
         ? []
         : annotations.filter(
-            (a) => a.current && a.kind === "note" && a.body.evidence?.captureId === captureId,
+            (a): a is CaptureNote =>
+              a.current && a.kind === "note" && a.body.evidence?.captureId === captureId,
           ),
     [annotations, captureId],
   );
-  const compare = cellar.draft.find || needsComparison(result?.subjects, cellar.draft.groups);
+  // A single catalogue choice settles this draft. Find searches independently.
+  const selected = groups[0]?.beverage;
+  const settled =
+    !find &&
+    result?.subjects?.length === 1 &&
+    groups.length === 1 &&
+    typeof selected === "string" &&
+    selected !== "" &&
+    selected !== "new";
   const choices = useMemo(
     () =>
-      compare
-        ? (result?.subjects?.map((s) => {
+      settled
+        ? []
+        : (result?.subjects?.map((s) => {
             const choice = guidance(s, result, beverages);
             const matches = searchFor(s.name);
             const search =
               choice.compare?.name ??
               (!choice.repeat && beverages.some((v) => matches(v)) ? s.name : "");
             return { ...choice, search };
-          }) ?? [])
-        : [],
-    [compare, result, beverages],
+          }) ?? []),
+    [settled, result, beverages],
   );
   return { ...status, result, choices, notes };
 }
@@ -483,14 +493,11 @@ export function CellarLabels({
               </details>
             </div>
           )}
-          {notes.map(
-            (a) =>
-              a.kind === "note" && (
-                <p key={a.id}>
-                  {a.body.instruction === true ? "Standing instruction" : "Note"} · {a.body.text}
-                </p>
-              ),
-          )}
+          {notes.map((a) => (
+            <p key={a.id}>
+              {a.body.instruction === true ? "Standing instruction" : "Note"} · {a.body.text}
+            </p>
+          ))}
           <ReviewActions
             start={start}
             cellar={cellar}

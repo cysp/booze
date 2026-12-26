@@ -338,13 +338,11 @@ export function needsConfirmation(g: Allocation, draft: Draft): boolean {
 function draftProposal(draft: Draft, identify: boolean): Proposal {
   const { groups, location } = draft;
   function decision(g: Allocation) {
-    if (g.beverage === "") throw new Error("Choose a beverage for each group.");
+    if (g.beverage === "" || g.beverage === null)
+      throw new Error("Choose a beverage for each group.");
     if (g.beverage === "new" && !g.name.trim()) throw new Error("Describe the new beverage.");
     if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
-    return {
-      beverage: g.beverage === "new" ? release(g) : g.beverage,
-      selectionVersion: g.selectionVersion,
-    };
+    return g.beverage === "new" ? release(g) : g.beverage;
   }
   let count = 0;
   for (const g of groups) {
@@ -356,10 +354,11 @@ function draftProposal(draft: Draft, identify: boolean): Proposal {
     ? {
         intent: "identify",
         groups: groups.map((g) => ({
-          ...decision(g),
+          beverage: decision(g),
+          selectionVersion: g.selectionVersion,
           bottles: g.bottles.map((b) => ({
             bottleIds: b.selected,
-            source: g.beverage === null ? undefined : b.source,
+            source: b.source,
           })),
         })),
       }
@@ -367,7 +366,8 @@ function draftProposal(draft: Draft, identify: boolean): Proposal {
         intent: "add",
         locationId: location || null,
         groups: groups.map((g) => ({
-          ...decision(g),
+          beverage: g.beverage === null ? null : decision(g),
+          selectionVersion: g.selectionVersion,
           bottles: g.bottles.map((b) => {
             const quantity = Number(b.quantity);
             if (!Number.isInteger(quantity) || quantity < 1 || quantity > 32)
