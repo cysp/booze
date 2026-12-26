@@ -254,5 +254,6 @@ it("preserves a rejected Stock move and the exact blocker through failed refresh
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   fireEvent.click(retry);
   await screen.findByText(/Nothing saved.*bottle 1 \(moved\)\.$/u);
+  expect(screen.queryByText(/Review the latest details before saving this addition/u)).toBeNull();
   expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
