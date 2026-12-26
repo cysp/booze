@@ -2,7 +2,7 @@
 import { checkMarker, inventoryBucket, restoreBucketCopy } from "./recovery-bucket.ts";
 import { insertRow, quoteIdentifier, saveDatabaseCopy } from "./recovery-database.ts";
 import { stagePhotos, loadPhoto } from "../worker/cellar-media.ts";
-import { browserWrite } from "../shared/cellar-change.ts";
+import { guidedWrite } from "../shared/cellar-change.ts";
 import { writeChange } from "../worker/cellar-writer.ts";
 import { requirePersonalCellar } from "../worker/api/auth.ts";
 import { maintenanceKey, maintenanceMode } from "../worker/maintenance.ts";
@@ -200,18 +200,30 @@ function writer({ DB, IMAGE_BUCKET: bucket }: DrillBindings, identity = scope) {
     run: async () => assert.fail("unexpected program"),
   };
 }
+const keep = { mode: "keep", append: false, version: null } as const;
 async function addBottle(env: DrillBindings, identity = scope) {
   const ctx = writer(env, identity);
   const uploadId = crypto.randomUUID();
-  const { captureId, evidenceIds } = await stagePhotos(ctx, uploadId, [
-    new File([photo], "new.png", { type: "image/png" }),
-  ]);
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    uploadId,
+    [new File([photo], "new.png", { type: "image/png" })],
+    null,
+    "retain",
+    keep,
+  );
   const { revision } = await cellarReader(ctx.db, identity)(["bottles"]);
-  const request = browserWrite.parse({
+  const request = guidedWrite.parse({
     requestId: crypto.randomUUID(),
     expectedRevision: revision,
-    captureId,
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
+    intake: {
+      captureId,
+      proposal: {
+        intent: "add",
+        locationId: null,
+        groups: [{ beverage: null, bottles: [{ quantity: 1 }] }],
+      },
+    },
   });
   const receipt = await writeChange(ctx, request);
   const bottle = receipt.created[0]?.id;
@@ -354,9 +366,19 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
   assert.equal(await maintenanceMode(bucket), "open");
   for (const addition of [first, later]) {
     assert.deepEqual(await writeChange(restored, addition.request), addition.receipt);
-    const upload = await stagePhotos(restored, addition.uploadId, [
-      new File([photo], "new.png", { type: "image/png" }),
-    ]);
+    const upload = await stagePhotos(
+      restored,
+      addition.uploadId,
+      [new File([photo], "new.png", { type: "image/png" })],
+      null,
+      "retain",
+      keep,
+    );
+    assert.deepEqual(upload.selection, {
+      ids: [addition.original],
+      origin: "browser",
+      readingId: null,
+    });
     assert.deepEqual(upload.evidenceIds, [addition.original]);
     assert.deepEqual(new Uint8Array((await loadPhoto(restored, addition.original)).bytes), photo);
   }

@@ -392,7 +392,7 @@ await test("guest failures never disclose program text or create receipts", asyn
   assert.equal(db.prepare("SELECT count(*) as n FROM cellar_operations").get()?.["n"], 3);
 });
 
-await test("only the authorised owner discovers preview and the program-only write contract", async (t) => {
+await test("only the authorised owner discovers preview and the disjoint program and guided forms", async (t) => {
   const { rpc, call } = fixture(t);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
   const init = await rpc("initialize", {
@@ -410,7 +410,12 @@ await test("only the authorised owner discovers preview and the program-only wri
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
   assert.deepEqual(tools.map((tool) => tool.name).toSorted(), ["cellar.read", "cellar.write"]);
   const write = tools.find((tool) => tool.name === "cellar.write");
-  assert.deepEqual(write?.inputSchema.required?.toSorted(), [
+  const forms = z
+    .array(z.object({ required: z.array(z.string()), additionalProperties: z.literal(false) }))
+    .length(2)
+    .parse(write?.inputSchema["oneOf"]);
+  assert.deepEqual(forms[1]?.required.toSorted(), ["expectedRevision", "intake", "requestId"]);
+  assert.deepEqual(forms[0]?.required.toSorted(), [
     "code",
     "datasets",
     "expectedRevision",

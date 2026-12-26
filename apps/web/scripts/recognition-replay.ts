@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { z } from "zod";
 import { readExport, manifest, type archive } from "./cellar-transfer/format.ts";
-import { offer, wording } from "../src/cellar-match.ts";
-import { title, type Beverage } from "../src/cellar-intake.ts";
+import { guidance, wording } from "../shared/cellar-match.ts";
+import { catalogueTitle, type Beverage } from "../src/cellar-intake.ts";
 
 type Bundle = z.infer<typeof archive>;
 type Observation = Saved["result"];
@@ -113,16 +113,18 @@ function references(input: Input, trial: Trial, blocked: Set<string>, earliest: 
     if (
       !subject ||
       !record ||
-      extended.some((v) => v.id === record.id && wording(title(v)) === wording(subject.name))
+      extended.some(
+        (v) => v.id === record.id && wording(catalogueTitle(v)) === wording(subject.name),
+      )
     )
       continue;
     // Deliberately test the risk of accepting wording from a previous
     // independent encounter as an alias. Never persist it or use it live.
-    const suffix = wording(title(record).slice(record.name.length).replace(/^ · /u, ""));
+    const suffix = wording(catalogueTitle(record).slice(record.name.length).replace(/^ · /u, ""));
     const printed = wording(subject.name);
     if (!suffix || !printed.endsWith(" " + suffix)) continue;
     const alias = { ...record, name: printed.slice(0, -suffix.length).trim() };
-    if (offer(subject, r.result, [alias])) extended.push(alias);
+    if (guidance(subject, r.result, [alias]).repeat) extended.push(alias);
   }
   return { catalogue, extended };
 }
@@ -145,7 +147,7 @@ function evaluate(
 ) {
   const subject = single(saved.result);
   const choose = (records: Beverage[]) =>
-    subject ? offer(subject, saved.result, records)?.id : undefined;
+    subject ? guidance(subject, saved.result, records).repeat?.id : undefined;
   const id = choose(refs.catalogue);
   const prior = choose(refs.extended);
   const without = refs.catalogue.filter((b) => check.acceptable?.includes(b.id) !== true);

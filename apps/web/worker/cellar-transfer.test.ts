@@ -598,3 +598,131 @@ await test("a missing, altered or mistyped unassigned original prevents a comple
     assert.equal(existsSync(path.join(out, "manifest.json")), false);
   }
 });
+
+await test("export carries ordered selections and deferred structured releases, excluding transport authority", async (t) => {
+  const scopeFixture = fixture(t);
+  const { ctx } = scopeFixture;
+  const a = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), null, "retain", {
+    mode: "keep",
+    append: false,
+    version: null,
+  });
+  const b = await stagePhotos(ctx, crypto.randomUUID(), files.slice(1), a.captureId, "retain", {
+    mode: "read",
+    append: true,
+    version: a.evidenceIds[0] ?? null,
+  });
+  const proposal = {
+    intent: "add" as const,
+    locationId: null,
+    groups: [
+      {
+        bottles: [{ quantity: 6 }],
+        selectionVersion: b.evidenceIds[0],
+        beverage: { name: "Estate", details: { vintage: "NV" as const, edition: "Reserve" } },
+      },
+    ],
+  };
+  await writeChange(ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r0",
+    intake: { captureId: a.captureId, saveForLater: true, proposal },
+  });
+  const directory = await frozenExport(t, scopeFixture);
+  const bundle = readExport(directory);
+  assert.deepEqual(bundle.data.evidence[1]?.selection, {
+    origin: "browser",
+    ids: [...a.evidenceIds, ...b.evidenceIds],
+    readingId: b.selection?.readingId,
+  });
+  assert.partialDeepStrictEqual(bundle.data.annotations[0], {
+    kind: "note",
+    body: { review: { version: 1, proposal } },
+  });
+  assert.doesNotMatch(JSON.stringify(bundle.data), /challenge|proof|uploadId/u);
+  const reading = bundle.data.readings[0];
+  assert.ok(reading);
+  const file = path.join(directory, "manifest.json");
+  const info = manifest.parse(JSON.parse(readFileSync(file, "utf8")));
+  for (const invalid of [reading.evidenceIds.toReversed(), reading.evidenceIds.slice(1)]) {
+    const json = JSON.stringify({
+      ...bundle,
+      data: { ...bundle.data, readings: [{ ...reading, evidenceIds: invalid }] },
+    });
+    writeFileSync(path.join(directory, "cellar.json"), json);
+    writeFileSync(file, JSON.stringify({ ...info, dataSha256: sha(json) }));
+    assert.throws(() => readExport(directory), /Invalid selected reading/u);
+  }
+
+  const annotation = bundle.data.annotations[0];
+  assert.ok(annotation?.kind === "note");
+  for (const invalid of [
+    { ...proposal, locationId: "absent" },
+    { ...proposal, groups: [{ ...proposal.groups[0], beverage: "absent" }] },
+    { ...proposal, groups: [{ ...proposal.groups[0], selectionVersion: crypto.randomUUID() }] },
+    { intent: "identify", groups: [{ beverage: "wine", bottles: [{ bottleIds: ["other"] }] }] },
+  ]) {
+    const json = JSON.stringify({
+      ...bundle,
+      data: {
+        ...bundle.data,
+        annotations: [
+          {
+            ...annotation,
+            body: { ...annotation.body, review: { version: 1, proposal: invalid } },
+          },
+        ],
+      },
+    });
+    writeFileSync(path.join(directory, "cellar.json"), json);
+    writeFileSync(file, JSON.stringify({ ...info, dataSha256: sha(json) }));
+    assert.throws(() => readExport(directory), /Invalid review/u);
+  }
+});
+
+await test("a deferred identification survives withdrawal and a later assignment", async (t) => {
+  const a = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(
+    a.ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    { mode: "keep", append: false, version: null },
+  );
+  const [photoId] = evidenceIds;
+  assert.ok(photoId !== undefined);
+  const stock = await writeChange(a.ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r0",
+    intake: {
+      captureId,
+      proposal: {
+        intent: "add",
+        locationId: null,
+        groups: [{ beverage: null, bottles: [{ quantity: 2 }] }],
+      },
+    },
+  });
+  const ids = stock.created.map((b) => b.id);
+  const proposal = {
+    intent: "identify" as const,
+    groups: [
+      { beverage: { name: "White" }, selectionVersion: photoId, bottles: [{ bottleIds: ids }] },
+    ],
+  };
+  const save = await writeChange(a.ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision: stock.revision,
+    intake: { captureId, proposal, saveForLater: true },
+  });
+  await writeChange(a.ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision: save.revision,
+    intake: { captureId, proposal, baseReviewId: save.created[0]?.id },
+  });
+  await decidePhoto(a.ctx, { action: "withdraw", photoId, readingIds: [] });
+  const { data } = readExport(await frozenExport(t, a));
+  assert.partialDeepStrictEqual(data.annotations[0], { body: { review: { proposal } } });
+  assert.equal(data.evidence[0]?.withdrawn, true);
+});

@@ -1,0 +1,260 @@
+// oxlint-disable import/max-dependencies -- Assemble the capture, reading, catalogue and claim for both clients.
+import { sql } from "drizzle-orm";
+import { beverageDetails } from "../shared/cellar-facts.ts";
+import { z } from "zod";
+import { additionFingerprint } from "../shared/addition-operation.ts";
+import { selection, type uploadReceipt } from "../shared/cellar-capture.ts";
+import { guidance, needsComparison } from "../shared/cellar-match.ts";
+import { inPersonalCellar } from "./api/auth.ts";
+import { ChangeError } from "./cellar-effects.ts";
+import { claim, checkpoint } from "./cellar-intake.ts";
+import type { MediaContext } from "./cellar-media.ts";
+import { cellarReader, maximumProgramRows } from "./cellar-reader.ts";
+import { latestReading, selected } from "./cellar-selection.ts";
+import { reviewReading, type ReadingDetail } from "./cellar-reading.ts";
+
+export const reviewQuery = z.union([
+  z.strictObject({ captureId: z.uuid(), waitFor: z.uuid().optional() }),
+  z.strictObject({ uploadId: z.uuid() }),
+]);
+export async function receipt(
+  ctx: MediaContext,
+  id: string,
+): Promise<
+  | { status: "unknown" | "pending" | "withdrawn" }
+  | ({ status: "published" } & z.infer<typeof uploadReceipt>)
+> {
+  const fingerprint = await additionFingerprint([ctx.scope.userId, id]);
+  const rows = await ctx.db.all<{
+    id: string;
+    captureId: string;
+    ready: string | null;
+    withdrawn: string | null;
+    selection: string | null;
+  }>(sql`
+ select id,capture_id captureId,ready_at ready,withdrawn_at withdrawn,json_extract(details_json,'$.selection') selection from cellar_evidence
+ where ${inPersonalCellar(ctx.scope, sql`site_id`)} and source in ('photo','lookup') and request_fingerprint=${fingerprint} order by ordinal`);
+  const first = rows[0];
+  if (!first) return { status: "unknown" as const };
+  if (rows.some((r) => r.withdrawn !== null)) return { status: "withdrawn" as const };
+  if (rows.some((r) => r.ready === null)) return { status: "pending" as const };
+  return {
+    status: "published" as const,
+    captureId: first.captureId,
+    evidenceIds: rows.map((r) => r.id),
+    ...(first.selection === null
+      ? {}
+      : { selection: selection.parse(JSON.parse(first.selection)) }),
+  };
+}
+
+async function attempt(ctx: MediaContext, id: string) {
+  const [row] = await ctx.db.all<{ id: string; ready: number; failed: number }>(sql`
+ select id,ready_at is not null ready,coalesce(json_extract(details_json,'$.failed'),0) failed from cellar_evidence
+ where ${inPersonalCellar(ctx.scope, sql`site_id`)} and capture_id=${id} and source='reading' and withdrawn_at is null and ${latestReading}`);
+  return row;
+}
+
+export async function captureReview(
+  ctx: MediaContext,
+  query: z.infer<typeof reviewQuery>,
+  signal?: AbortSignal,
+  browser = false,
+): Promise<{
+  revision: string;
+  asOf: string;
+  coverage: Record<string, never>;
+  result:
+    | Awaited<ReturnType<typeof receipt>>
+    | Awaited<ReturnType<typeof reviewState>>
+    | { captureId: string; reading: { id: string; status: "pending" } };
+}> {
+  const read = cellarReader(ctx.db, ctx.scope);
+  if ("uploadId" in query) {
+    const { revision, asOf } = await read([]);
+    return { revision, asOf, coverage: {}, result: await receipt(ctx, query.uploadId) };
+  }
+  const current = await waitForReading(ctx, query.captureId, query.waitFor, signal);
+  const { revision, asOf } = await read([]);
+  signal?.throwIfAborted();
+  if (current && current.id === query.waitFor && !current.ready && !current.failed)
+    return {
+      revision,
+      asOf,
+      coverage: {},
+      result: { captureId: query.captureId, reading: { id: current.id, status: "pending" } },
+    };
+  const result = await reviewState(ctx, query.captureId, current, browser);
+  if ((await read([])).revision !== revision) throw new ChangeError("stale");
+  return { revision, asOf, coverage: {}, result };
+}
+async function waitForReading(
+  ctx: MediaContext,
+  id: string,
+  waitFor?: string,
+  signal?: AbortSignal,
+) {
+  const deadline = Date.now() + 5000;
+  signal?.throwIfAborted();
+  let current = await attempt(ctx, id);
+  signal?.throwIfAborted();
+  if (waitFor === undefined) return current;
+  while (current?.id === waitFor && current.ready === 0 && current.failed === 0) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(finish, Math.min(1200, left));
+      function finish() {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      }
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+    signal?.throwIfAborted();
+    current = await attempt(ctx, id);
+    signal?.throwIfAborted();
+  }
+  return current;
+}
+async function reviewNotes(ctx: MediaContext, id: string) {
+  const notes = await ctx.db.all<{
+    id: string;
+    text: string;
+    instruction: number | null;
+  }>(sql`select id,json_extract(body_json,'$.text') text,json_extract(body_json,'$.instruction') instruction from cellar_annotations where
+  ${inPersonalCellar(ctx.scope, sql`site_id`)} and withdrawn_at is null and kind='note'
+  and json_extract(body_json,'$.evidence.captureId')=${id} and json_type(body_json,'$.review') is null order by id`);
+  const instructions: { id: string; text: string }[] = [];
+  const corrections: typeof instructions = [];
+  for (const n of notes)
+    (n.instruction === 1 ? instructions : corrections).push({ id: n.id, text: n.text });
+  return { instructions, corrections };
+}
+async function reviewState(
+  ctx: MediaContext,
+  id: string,
+  current: Awaited<ReturnType<typeof attempt>>,
+  browser: boolean,
+) {
+  const [choice, bottles, photos] = await Promise.all([
+    selected(ctx, id),
+    claim(ctx, id),
+    ctx.db.all<{
+      id: string;
+      source: string;
+      batch: string;
+      withdrawn: number;
+    }>(sql`select id,source,request_fingerprint batch,withdrawn_at is not null withdrawn from cellar_evidence where ${inPersonalCellar(ctx.scope, sql`site_id`)}
+ and capture_id=${id} and source in ('photo','lookup') and ready_at is not null order by sequence,ordinal`),
+  ]);
+  if (photos.every((p) => p.withdrawn) && bottles.length === 0)
+    throw new ChangeError("unavailable");
+  const [saved, detail, notes] = await Promise.all([
+    checkpoint(ctx, id, bottles.length > 0),
+    current && (!browser || !choice) ? reviewReading(ctx, current.id) : undefined,
+    browser ? { instructions: [], corrections: [] } : reviewNotes(ctx, id),
+  ]);
+  const views = availableViews(photos, choice, detail);
+  let reading;
+  if (!views.requiresSelection && current) {
+    if (browser) reading = { id: current.id };
+    else if (detail)
+      reading = await readingSummary(
+        ctx,
+        detail,
+        saved?.proposal.groups,
+        notes.instructions.length + notes.corrections.length > 0,
+      );
+  }
+  await checkCurrent(ctx, id, current, choice, detail);
+  return {
+    captureId: id,
+    version: choice?.version,
+    origin: choice?.origin,
+    ...views,
+    temporary: photos[0]?.source === "lookup",
+    operationId: bottles[0]?.operation,
+    bottles: bottles.map((b) => ({ id: b.id, status: b.status, beverageId: b.beverageId })),
+    ...notes,
+    saved,
+    reading: reading ?? null,
+  };
+}
+// Media can change without advancing the stock revision.
+async function checkCurrent(
+  ctx: MediaContext,
+  id: string,
+  current: Awaited<ReturnType<typeof attempt>>,
+  choice: Awaited<ReturnType<typeof selected>>,
+  detail?: ReadingDetail,
+) {
+  const [end, latest] = await Promise.all([attempt(ctx, id), selected(ctx, id)]);
+  if (end?.id !== current?.id || latest?.version !== choice?.version || detail?.current === false)
+    throw new ChangeError("stale");
+}
+async function readingSummary(
+  ctx: MediaContext,
+  detail: ReadingDetail,
+  groups: Parameters<typeof needsComparison>[1],
+  corrected: boolean,
+) {
+  const result = detail.result;
+  const subjects = result && "subjects" in result ? result.subjects : undefined;
+  const catalogue = needsComparison(subjects, groups) ? await releases(ctx) : undefined;
+  const choices =
+    result &&
+    subjects?.map((s) => {
+      const comparison = catalogue && guidance(s, result, catalogue);
+      return {
+        name: s.name,
+        region: s.regions.find((r) => r.image_index === comparison?.supportingView) ?? s.regions[0],
+        field: comparison?.field,
+        options: comparison?.options ?? [],
+        repeat: corrected ? undefined : comparison?.repeat?.id,
+        compare: comparison?.compare && {
+          id: comparison.compare.id,
+          reason: "Check extra wording on the label before choosing this release.",
+        },
+        uncertainties: s.uncertainties,
+      };
+    });
+  return {
+    id: detail.readingId,
+    inputs: detail.evidenceIds,
+    status: detail.failed ? "failed" : result ? "ready" : "pending",
+    catalogueComplete: catalogue === undefined ? undefined : catalogue !== null,
+    choices,
+    warnings: result?.warnings,
+  };
+}
+
+function availableViews(
+  photos: { id: string; batch: string; withdrawn: number }[],
+  choice: Awaited<ReturnType<typeof selected>>,
+  detail?: ReadingDetail,
+) {
+  const ids = choice?.ids ?? detail?.evidenceIds;
+  if (!ids) {
+    const intact =
+      photos.length > 0 &&
+      photos.length <= 4 &&
+      photos.every((p) => !p.withdrawn && p.batch === photos[0]?.batch);
+    return { evidenceIds: intact ? photos.map((p) => p.id) : [], requiresSelection: !intact };
+  }
+  const evidenceIds = ids.filter((id) => photos.some((p) => p.id === id && !p.withdrawn));
+  return { evidenceIds, requiresSelection: evidenceIds.length !== ids.length };
+}
+
+// Matching needs only distinguishing release facts. In particular, avoid
+// collecting every bottle ID for each release when answering a single label.
+async function releases(ctx: MediaContext) {
+  const rows = await ctx.db.all<{ id: string; name: string; details: string | null }>(sql`
+ select id,name,details_json details from cellar_beverages where ${inPersonalCellar(ctx.scope, sql`site_id`)} order by id limit ${maximumProgramRows + 1}`);
+  if (rows.length > maximumProgramRows) return null;
+  return rows.map(({ id, name, details }) => ({
+    id,
+    name,
+    details: details === null ? null : beverageDetails.parse(JSON.parse(details)),
+  }));
+}

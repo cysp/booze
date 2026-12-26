@@ -119,7 +119,7 @@ await test("late readings cannot publish over a newer request, after access loss
     false,
   );
   const superseded = await reviewReading(ctx, first.readingId);
-  assert.ok("current" in superseded && superseded.current === false);
+  assert.equal(superseded.current, false);
   const next = await start();
   assert.equal(await publishReading(ctx, next.readingId, async () => extraction()), true);
   assert.deepEqual(

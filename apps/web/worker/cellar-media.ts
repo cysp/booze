@@ -1,3 +1,18 @@
+import {
+  capturePlan,
+  freshLookup,
+  selection,
+  MAX_PHOTO_BYTES,
+  type CapturePlan,
+} from "../shared/cellar-capture.ts";
+import {
+  head,
+  latestReading,
+  overtaken,
+  nextSequence,
+  publishSelection,
+  selected,
+} from "./cellar-selection.ts";
 import { cellarEvidence as evidence, type BoozeDatabase } from "@chikachow/booze-db";
 import { and, eq, isNull, isNotNull, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
@@ -5,6 +20,7 @@ import { z } from "zod";
 import { additionFingerprint, contentDigest } from "../shared/addition-operation.ts";
 import { cellarPermissionGuard, inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
 
+import { requireOpen } from "./maintenance.ts";
 import { ChangeError } from "./cellar-effects.ts";
 
 export type MediaContext = {
@@ -14,15 +30,15 @@ export type MediaContext = {
   images?: ImagesBinding | undefined;
 };
 type Row = typeof evidence.$inferSelect;
-const photo = z.strictObject({
+export const photo = z.strictObject({
   contentType: z.string(),
-  size: z
-    .int()
-    .positive()
-    .max(8 * 1024 * 1024),
+  size: z.int().positive().max(MAX_PHOTO_BYTES),
   digest: z.string(),
   parent: z.uuid().nullable(),
   lookup: z.boolean(),
+  guide: capturePlan.optional(),
+  origin: z.enum(["browser", "codex"]).optional(),
+  selection: selection.optional(),
 });
 const objectKey = (row: Row) => `sites/${row.siteId}/cellar/${row.id}`;
 const photoSource = sql`source in ('photo','lookup')`;
@@ -37,10 +53,6 @@ const retained = and(
   isNotNull(evidence.readyAt),
   isNull(evidence.withdrawnAt),
 );
-export function nextSequence(site: string, capture: string): ReturnType<typeof sql> {
-  return sql`(select coalesce(max(sequence),0)+1 from cellar_evidence where site_id=${site} and capture_id=${capture})`;
-}
-
 // Check the body independently of the declared MIME type. No URL or original
 // filename participates in identity. Only ordered, bounded files enter storage.
 function matchesImage(type: string, bytes: Uint8Array) {
@@ -81,44 +93,70 @@ export async function stagePhotos(
   files: File[],
   parent: string | null = null,
   purpose: "retain" | "find" = "retain",
-): Promise<{ captureId: string; evidenceIds: string[] }> {
-  validateCaptureFiles(files);
-  if (purpose === "find" && parent !== null) throw new ChangeError("invalid");
+  guide?: CapturePlan,
+  delegation?: { authority: ReturnType<typeof sql> },
+): Promise<{ captureId: string; evidenceIds: string[]; selection?: z.infer<typeof selection> }> {
+  const origin = delegation ? "codex" : "browser";
+  const details = await manifest(files, parent, purpose, requestId, origin, guide);
   const { db, scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
-  const details: string[] = [];
-  for (const file of files) {
-    const bytes = await file.arrayBuffer();
-    if (!matchesImage(file.type, new Uint8Array(bytes))) throw new HTTPException(415);
-    details.push(
-      JSON.stringify(
-        photo.parse({
-          parent,
-          lookup: purpose === "find",
-          contentType: file.type,
-          size: file.size,
-          digest: await contentDigest(bytes),
-        }),
-      ),
-    );
-  }
-  const { rows, lookup, find } = await reservePhotos(ctx, fingerprint, details, parent, purpose);
+  const { rows, lookup, find } = await reservePhotos(
+    ctx,
+    fingerprint,
+    details,
+    parent,
+    purpose,
+    guide,
+  );
   const captureId = rows[0]?.captureId;
   if (typeof captureId !== "string") throw new ChangeError("unavailable");
-  if (rows.length !== files.length || rows.some((row, i) => row.detailsJson !== details[i]))
-    throw new ChangeError("retryConflict");
+  verifyManifest(rows, details);
   if (rows.some((row) => row.withdrawnAt !== null)) throw new ChangeError("unavailable");
   for (const [i, row] of rows.entries()) {
     const file = files[i];
     if (file && row.readyAt === null) await savePhoto(ctx, row, file);
   }
-  // The whole upload becomes visible together. Expiry wins by withdrawing
-  // the entire unfinished request before aborting any registered uploads.
-  if (rows.some((row) => row.readyAt === null)) {
-    await db
-      .update(evidence)
-      .set({ readyAt: sql`CURRENT_TIMESTAMP`, uploadId: null })
-      .where(and(lookup, pending));
+  await publish(captureId);
+  async function publish(targetId: string) {
+    // The whole upload becomes visible together. Expiry wins by withdrawing
+    // the entire unfinished request before aborting any registered uploads.
+    if (rows.some((row) => row.readyAt === null)) {
+      try {
+        if (delegation) await requireOpen(ctx.bucket);
+        if (guide) {
+          const valid =
+            purpose === "find"
+              ? sql`unixepoch('subsec')*1000<=${Number.parseInt(requestId.slice(0, 13).replace("-", ""), 16) + 900000}`
+              : sql`1`;
+          await publishSelection(
+            ctx,
+            guide,
+            origin,
+            targetId,
+            rows.map((r) => r.id),
+            fingerprint,
+            sql`${valid} and ${delegation?.authority ?? sql`1`}`,
+          );
+        } else
+          await db.batch([
+            cellarPermissionGuard(db, scope, sql`${head(scope.siteId, targetId)} is null`),
+            db
+              .update(evidence)
+              .set({ readyAt: sql`CURRENT_TIMESTAMP`, uploadId: null })
+              .where(and(lookup, pending)),
+            db
+              .update(evidence)
+              .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+              .where(and(overtaken(scope.siteId, targetId), sql`not (${latestReading})`)),
+          ]);
+      } catch (error) {
+        if ((await find()).some((r) => r.readyAt === null)) {
+          if ((await selected(ctx, targetId))?.version !== (guide?.version ?? undefined))
+            throw new ChangeError("stale");
+          throw error;
+        }
+      }
+    }
   }
   const published = await find();
   if (
@@ -126,16 +164,35 @@ export async function stagePhotos(
     published.some((r) => r.readyAt === null || r.withdrawnAt !== null)
   )
     throw new ChangeError("unavailable");
-  return { captureId, evidenceIds: published.map((r) => r.id) };
+  const order = photo.parse(JSON.parse(published[0]?.detailsJson ?? "null")).selection;
+  return {
+    captureId,
+    evidenceIds: published.map((r) => r.id),
+    ...(order ? { selection: order } : {}),
+  };
 }
 
-async function reservePhotos(
+export function verifyManifest(rows: Row[], details: string[]): void {
+  if (
+    rows.length !== details.length ||
+    rows.some((row, i) => {
+      if (row.detailsJson === null) return true;
+      const stored = z.record(z.string(), z.unknown()).parse(JSON.parse(row.detailsJson));
+      delete stored["selection"];
+      delete stored["grant"];
+      return JSON.stringify(stored) !== details[i];
+    })
+  )
+    throw new ChangeError("retryConflict");
+}
+export async function reservePhotos(
   { db, scope }: MediaContext,
   fingerprint: string,
   details: string[],
   parent: string | null,
   purpose: "retain" | "find",
-) {
+  guide?: CapturePlan,
+): Promise<{ lookup: ReturnType<typeof and>; find: () => Promise<Row[]>; rows: Row[] }> {
   const lookup = and(
     inPersonalCellar(scope, evidence.siteId),
     eq(evidence.requestFingerprint, fingerprint),
@@ -151,7 +208,15 @@ async function reservePhotos(
           and(inPersonalCellar(scope, evidence.siteId), eq(evidence.captureId, parent), retained),
         )
         .get();
-      if (!capture) throw new ChangeError("unavailable");
+      if (!capture) {
+        // A recorded addition survives withdrawal of its last photo. Only a
+        // replacement can start a new selection for that existing claim.
+        if (purpose !== "retain" || guide?.append !== false) throw new ChangeError("unavailable");
+        const [claim] = await db.all(
+          sql`select 1 from cellar_operations where ${inPersonalCellar(scope, sql`site_id`)} and capture_id=${parent}`,
+        );
+        if (!claim) throw new ChangeError("unavailable");
+      }
     }
     const captureId = parent ?? crypto.randomUUID();
     const siteId = scope.siteId;
@@ -323,7 +388,10 @@ export async function expireUploads(
   const visible = inPersonalCellar(scope, evidence.siteId);
   await db
     .update(evidence)
-    .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+    .set({
+      withdrawnAt: sql`CURRENT_TIMESTAMP`,
+      detailsJson: sql`json_remove(details_json,'$.grant')`,
+    })
     .where(
       and(
         visible,
@@ -457,7 +525,7 @@ function validateCaptureFiles(files: readonly File[]): void {
       throw new HTTPException(415, {
         message: "Only JPEG, PNG, WebP, HEIC, or HEIF images are supported",
       });
-    if (file.size > 8 * 1024 * 1024)
+    if (file.size > MAX_PHOTO_BYTES)
       throw new HTTPException(413, { message: "Images must be smaller than 8MB" });
   }
 }
@@ -478,4 +546,38 @@ export function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCodePoint(...chunk);
   }
   return btoa(binary);
+}
+
+async function manifest(
+  files: File[],
+  parent: string | null,
+  purpose: "retain" | "find",
+  requestId: string,
+  origin: "codex" | "browser",
+  guide?: CapturePlan,
+) {
+  if (guide && purpose === "find" && !freshLookup(requestId)) throw new ChangeError("unavailable");
+  if (guide && parent === null && (guide.append || guide.version !== null))
+    throw new ChangeError("invalid");
+  validateCaptureFiles(files);
+  if (purpose === "find" && parent !== null) throw new ChangeError("invalid");
+  const details: string[] = [];
+  for (const file of files) {
+    const bytes = await file.arrayBuffer();
+    if (!matchesImage(file.type, new Uint8Array(bytes))) throw new HTTPException(415);
+    details.push(
+      JSON.stringify(
+        photo.parse({
+          parent,
+          guide,
+          origin: guide ? origin : undefined,
+          lookup: purpose === "find",
+          contentType: file.type,
+          size: file.size,
+          digest: await contentDigest(bytes),
+        }),
+      ),
+    );
+  }
+  return details;
 }

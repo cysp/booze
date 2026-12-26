@@ -159,13 +159,14 @@ export function inPersonalCellar(scope: PersonalCellar, siteId: SQLWrapper): SQL
 export function cellarPermissionGuard(
   database: BoozeDatabase,
   scope: PersonalCellar,
+  condition: SQL = sql`1`,
 ): Parameters<BoozeDatabase["batch"]>[0][number] & { toSQL(): { sql: string; params: unknown[] } } {
   return database
     .insert(siteMemberships)
     .values({
       siteId: scope.siteId,
       userId: scope.userId,
-      role: sql`case when ${currentCellarOwner(scope)} then 'owner' end`,
+      role: sql`case when ${currentCellarOwner(scope)} and ${condition} then 'owner' end`,
     })
     .onConflictDoNothing({ target: [siteMemberships.siteId, siteMemberships.userId] });
 }

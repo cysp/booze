@@ -1,16 +1,18 @@
 import { cellarEvidence as evidence } from "@chikachow/booze-db";
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import {
+  overtaken,
+  head,
+  latestReading,
+  managedIntent,
+  nextSequence,
+  selected,
+} from "./cellar-selection.ts";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { inPersonalCellar, cellarPermissionGuard } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
-import {
-  bytesToBase64,
-  nextSequence,
-  available,
-  viewPhoto,
-  type MediaContext,
-} from "./cellar-media.ts";
+import { bytesToBase64, available, viewPhoto, type MediaContext } from "./cellar-media.ts";
 
 import {
   cellarExtraction,
@@ -19,15 +21,13 @@ import {
   type BottleExtractorStepResult,
 } from "./bottle-ocr.ts";
 
-const ids = z
-  .array(z.uuid())
-  .min(1)
-  .max(4)
-  .refine((values) => new Set(values).size === values.length);
+import { viewIds } from "../shared/cellar-capture.ts";
 export const readingRequest = z.strictObject({
   requestId: z.uuid(),
   recogniseLabels: z.literal(true),
-  evidenceIds: ids,
+  version: z.uuid().optional(),
+  predecessor: z.uuid().nullable().optional(),
+  evidenceIds: viewIds,
 });
 export type ReadingWorkflow = {
   createBatch(input: { instances: { id: string; params: { readingId: string } }[] }): Promise<{
@@ -35,11 +35,7 @@ export type ReadingWorkflow = {
     errors: { id?: string; code: number }[];
   }>;
 };
-const intent = z.object({ evidenceIds: ids, ownerId: z.string() });
-export const latestReading: SQL = sql`not exists(select 1 from cellar_evidence newer
- where newer.site_id=cellar_evidence.site_id and newer.capture_id=cellar_evidence.capture_id
- and newer.source='reading' and newer.sequence>cellar_evidence.sequence)`;
-
+const intent = z.object({ evidenceIds: viewIds, ownerId: z.string(), ...managedIntent });
 async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRequest>) {
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
@@ -75,9 +71,28 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
     photos.some((p) => p.captureId !== captureId)
   )
     throw new ChangeError("unavailable");
+  const current = await selected(ctx, captureId);
+  if (
+    current?.version !== input.version ||
+    (current &&
+      (input.predecessor === undefined ||
+        JSON.stringify(current.ids) !== JSON.stringify(input.evidenceIds)))
+  )
+    throw new ChangeError("stale");
+  // A live attempt occupies the slot. Only a terminal predecessor or an
+  // empty slot admits another request for this exact selection.
+  const predecessor = sql`(select case when ready_at is not null or json_extract(details_json,'$.failed')=1 then id else 'pending' end from cellar_evidence where site_id=${siteId} and capture_id=${captureId} and source='reading' and ${latestReading} limit 1)`;
   try {
     await db.batch([
-      cellarPermissionGuard(db, scope),
+      cellarPermissionGuard(
+        db,
+        scope,
+        sql`${head(siteId, captureId)} is ${current?.version ?? null} and ${current ? sql`${predecessor} is ${input.predecessor ?? null}` : sql`1`}`,
+      ),
+      db
+        .update(evidence)
+        .set({ detailsJson: sql`json_set(details_json,'$.failed',json('true'))` })
+        .where(overtaken(siteId, captureId)),
       db.insert(evidence).values({
         siteId,
         // Expiry can win between the input lookup and this transaction.
@@ -86,11 +101,19 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
         requestFingerprint: fingerprint,
         ordinal: 0,
         sequence: nextSequence(siteId, captureId),
-        detailsJson: JSON.stringify({ evidenceIds: input.evidenceIds, ownerId }),
+        detailsJson: JSON.stringify({
+          evidenceIds: input.evidenceIds,
+          ownerId,
+          version: current?.version,
+          predecessor: input.predecessor,
+        }),
       }),
     ]);
   } catch (error) {
-    if (!(await find())) throw error;
+    if (!(await find())) {
+      if (current) throw new ChangeError("stale");
+      throw error;
+    }
   }
   return find();
 }
@@ -103,10 +126,12 @@ export async function requestReading(
   const row = await reserveReading(ctx, input);
   if (!row || row.captureId === null || row.detailsJson === null || row.withdrawnAt !== null)
     throw new ChangeError("unavailable");
+  const prior = intent.parse(JSON.parse(row.detailsJson));
   if (
     row.source !== "reading" ||
-    JSON.stringify(intent.parse(JSON.parse(row.detailsJson)).evidenceIds) !==
-      JSON.stringify(input.evidenceIds)
+    prior.version !== input.version ||
+    prior.predecessor !== input.predecessor ||
+    JSON.stringify(prior.evidenceIds) !== JSON.stringify(input.evidenceIds)
   )
     throw new ChangeError("retryConflict");
   if (row.readyAt === null) await launchPending(ctx, workflow, row.id);
@@ -242,10 +267,21 @@ export const combinedText = z.object({
 
 // The browser can inspect its exact lookup without publishing transient
 // results into the retained catalogue or returning provider diagnostics.
+const readingFields = intent.pick({ evidenceIds: true }).extend({
+  result: z.union([cellarExtraction.partial({ subjects: true }), combinedText]).optional(),
+  model: z.string().optional(),
+  failed: z.boolean().default(false),
+});
+
+export type ReadingDetail = z.infer<typeof readingFields> & {
+  readingId: string;
+  captureId: string | null;
+  current: boolean;
+};
 export async function reviewReading(
   { db, scope }: MediaContext,
   readingId: string,
-): Promise<object> {
+): Promise<ReadingDetail> {
   const row = await db
     .select({
       detailsJson: evidence.detailsJson,
@@ -264,14 +300,7 @@ export async function reviewReading(
     )
     .get();
   if (typeof row?.detailsJson !== "string") throw new ChangeError("unavailable");
-  const { evidenceIds, result, model, failed } = intent
-    .pick({ evidenceIds: true })
-    .extend({
-      result: z.union([cellarExtraction.partial({ subjects: true }), combinedText]).optional(),
-      model: z.string().optional(),
-      failed: z.boolean().default(false),
-    })
-    .parse(JSON.parse(row.detailsJson));
+  const { evidenceIds, result, model, failed } = readingFields.parse(JSON.parse(row.detailsJson));
   return {
     captureId: row.captureId,
     readingId,

@@ -70,6 +70,53 @@ export const labelSubject = z.strictObject({
   regions: z.array(labelRegion).min(1).max(16),
   uncertainties: z.array(z.string()),
 });
+const identity = z.union([
+  wording,
+  z.null(),
+  z.strictObject({
+    name: wording,
+    details: beverageDetails
+      .pick({ brand: true, designation: true, vintage: true, edition: true })
+      .optional(),
+  }),
+]);
+const source = z.strictObject({ readingId: z.uuid(), region: labelRegion }).optional();
+function groups<T extends z.ZodType>(part: T) {
+  return z
+    .array(
+      z.strictObject({
+        beverage: identity.optional(),
+        selectionVersion: z.uuid().optional(),
+        bottles: z.array(part).min(1).max(32),
+      }),
+    )
+    .min(1)
+    .max(32);
+}
+export const proposal = z.discriminatedUnion("intent", [
+  z.strictObject({
+    intent: z.literal("add"),
+    locationId: wording.nullable(),
+    groups: groups(
+      z.strictObject({
+        quantity: z.int().min(1).max(32),
+        volumeMl: z.number().positive().optional(),
+        source,
+      }),
+    ),
+  }),
+  z.strictObject({
+    intent: z.literal("identify"),
+    groups: groups(z.strictObject({ bottleIds: z.array(wording).min(1).max(32), source })),
+  }),
+]);
+export type Proposal = z.infer<typeof proposal>;
+export function reviewSources(review?: Proposal): NonNullable<z.infer<typeof source>>[] {
+  const sources = [];
+  for (const group of review?.groups ?? [])
+    for (const part of group.bottles) if (part.source) sources.push(part.source);
+  return sources;
+}
 export const note = z.strictObject({
   text: wording,
   instruction: z.literal(true).optional(),
@@ -80,6 +127,7 @@ export const note = z.strictObject({
       region: labelRegion.optional(),
     })
     .optional(),
+  review: z.strictObject({ version: z.literal(1), proposal }).optional(),
 });
 export const observation = z
   .strictObject({

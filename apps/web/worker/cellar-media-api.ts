@@ -1,6 +1,9 @@
+import { capturePlan } from "../shared/cellar-capture.ts";
+import { captureReview, receipt } from "./cellar-review.ts";
 import {
-  readingRequest,
   reviewReading,
+  readingRequest,
+  launchPending,
   requestReading,
   type ReadingWorkflow,
 } from "./cellar-reading.ts";
@@ -25,7 +28,10 @@ export type MediaBindings = {
   IMAGES?: ImagesBinding;
   CELLAR_READING_WORKFLOW?: ReadingWorkflow;
 };
-type Media = MediaContext & { workflow: ReadingWorkflow | undefined };
+export type Media = MediaContext & {
+  defer?: (task: Promise<void>) => boolean;
+  workflow: ReadingWorkflow | undefined;
+};
 const view = z.strictObject({ evidenceId: z.uuid(), size: z.enum(["original", "preview"]) });
 export function registerPhotoView(server: McpServer, ctx: MediaContext): void {
   server.registerTool(
@@ -70,27 +76,22 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
       if (!ctx.workflow) throw new ChangeError("unavailable");
       return Response.json(await requestReading(ctx, ctx.workflow, input));
     }
-    // A custom header prevents a cross-origin form from submitting with ambient credentials.
-    const requestId = z.uuid().parse(request.headers.get("x-cellar-request-id"));
-    if (request.headers.get("content-type")?.split(";")[0] !== "multipart/form-data")
-      throw new ChangeError("invalid");
-    const form = await readCaptureFormData(request);
-    if (
-      [...form.keys()].some((k) => k !== "files" && k !== "captureId") ||
-      form.getAll("captureId").length > 1
-    )
-      throw new ChangeError("invalid");
-    const parent = z.uuid().nullable().parse(form.get("captureId"));
-    const files = form.getAll("files").map((v) => {
-      if (typeof v === "string") throw new ChangeError("invalid");
-      return v;
-    });
-    const purpose = z.enum(["find", "retain"]).parse(request.headers.get("x-cellar-purpose"));
-    return Response.json(await stagePhotos(ctx, requestId, files, parent, purpose));
+    return upload(ctx, request);
   }
   const params = new URL(request.url).searchParams;
   if (params.size === 0)
     return Response.json(await cellarReader(ctx.db, ctx.scope)(["evidence", "readings"]));
+  if (params.has("captureId"))
+    return Response.json(
+      await captureReview(
+        ctx,
+        { captureId: z.uuid().parse(params.get("captureId")) },
+        undefined,
+        true,
+      ),
+    );
+  if (params.has("uploadId"))
+    return Response.json(await receipt(ctx, z.uuid().parse(params.get("uploadId"))));
   if (params.has("readingId"))
     return Response.json(await reviewReading(ctx, z.uuid().parse(params.get("readingId"))));
   const { evidenceId, size } = view.parse(Object.fromEntries(params));
@@ -102,4 +103,53 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
       "cache-control": "private, no-store",
     },
   });
+}
+
+export async function dispatch(ctx: Media, id?: string | null): Promise<void> {
+  if (id === undefined || id === null || !ctx.workflow) return;
+  // The scheduled worker will retry any unacknowledged launch.
+  const job = (async (workflow: ReadingWorkflow, readingId: string) => {
+    try {
+      await launchPending(ctx, workflow, readingId);
+    } catch {
+      /* scheduled recovery */
+    }
+  })(ctx.workflow, id);
+  if (ctx.defer?.(job) === true) return;
+  await job;
+}
+
+async function upload(ctx: Media, request: Request) {
+  // A custom header prevents a cross-origin form from submitting with ambient credentials.
+  const requestId = z.uuid().parse(request.headers.get("x-cellar-request-id"));
+  if (request.headers.get("content-type")?.split(";")[0] !== "multipart/form-data")
+    throw new ChangeError("invalid");
+  const form = await readCaptureFormData(request);
+  if (
+    [...form.keys()].some((k) => k !== "files" && k !== "captureId") ||
+    form.getAll("captureId").length > 1
+  )
+    throw new ChangeError("invalid");
+  const parent = z.uuid().nullable().parse(form.get("captureId"));
+  const files = form.getAll("files").map((v) => {
+    if (typeof v === "string") throw new ChangeError("invalid");
+    return v;
+  });
+  const purpose = z.enum(["find", "retain"]).parse(request.headers.get("x-cellar-purpose"));
+  const header = request.headers.get("x-cellar-plan");
+  if (header === null && purpose === "find") throw new ChangeError("invalid");
+  if (header === null)
+    return Response.json(await stagePhotos(ctx, requestId, files, parent, purpose));
+  const plan = capturePlan.safeParse(await new Response(header).json().catch(() => null));
+  if (!plan.success) throw new ChangeError("invalid");
+  const stored = await stagePhotos(
+    ctx,
+    requestId,
+    files,
+    parent,
+    purpose,
+    ctx.workflow ? plan.data : { ...plan.data, mode: "keep" },
+  );
+  await dispatch(ctx, stored.selection?.readingId);
+  return Response.json(stored);
 }

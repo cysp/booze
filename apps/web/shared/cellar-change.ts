@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   labelRegion,
   note,
+  proposal,
   observation,
   assessment,
   subjectType,
@@ -118,6 +119,21 @@ export const datasetSelection = z
   .array(dataset)
   .refine((names) => new Set(names).size === names.length, "Duplicate dataset")
   .meta({ uniqueItems: true });
+export const guidedChange = z.strictObject({
+  requestId: change.requestId,
+  expectedRevision: change.expectedRevision,
+  intake: z.strictObject({
+    captureId: z.uuid(),
+    proposal,
+    saveForLater: z.literal(true).optional(),
+    baseReviewId: z.uuid().nullable().optional(),
+    baseProgress: z.int().positive().optional(),
+    note: wording.optional(),
+    instruction: wording.optional(),
+  }),
+});
+export const guidedWrite = guidedChange.extend(review);
+export type GuidedWrite = z.infer<typeof guidedWrite>;
 export const programChange = z.strictObject({
   ...change,
   datasets: datasetSelection,
@@ -126,6 +142,13 @@ export const programChange = z.strictObject({
 export const programWrite = programChange.extend(review);
 const browserChange = z.strictObject({ ...change, actions: z.array(cellarAction) });
 export const browserWrite = browserChange.extend(review);
-export const browserRequest = z.union([z.strictObject({ preview: browserChange }), browserWrite]);
+export const browserRequest = z.union([
+  z.strictObject({ preview: z.union([browserChange, guidedChange]) }),
+  browserWrite,
+  guidedWrite,
+]);
 export type CellarAction = z.infer<typeof cellarAction>;
-export type CellarChange = z.infer<typeof programWrite> | z.infer<typeof browserWrite>;
+export type CellarChange =
+  | GuidedWrite
+  | z.infer<typeof programWrite>
+  | z.infer<typeof browserWrite>;

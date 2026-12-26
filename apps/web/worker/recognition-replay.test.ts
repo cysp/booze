@@ -136,7 +136,8 @@ await test("frozen encounters separate correct, missed, wrong and withheld offer
       "correct",
       "withheld",
       "withheld",
-      "correct",
+      // No separate release fact for the decimal in the product name.
+      "withheld",
       "wrong",
       "withheld",
       "withheld",
@@ -236,7 +237,7 @@ await test("extra views require distinct, configuration-matched runs and a check
   assert.equal(replay(input, plan)[0]?.front, "missing");
 });
 
-await test("matched synthetic pairs distinguish a resolved edition, a conflict, a regression and an unchanged offer", () => {
+await test("matched synthetic pairs distinguish a resolved edition, a conflict and unchanged offers", () => {
   const input = records();
   const cases: Check[] = [];
   const pairs = [
@@ -278,9 +279,12 @@ await test("matched synthetic pairs distinguish a resolved edition, a conflict, 
     result.map((r) => [typeof r.front === "object" ? r.front?.offer : null, r.offer]),
     [
       ["withheld", "correct"],
-      ["correct", "correct"],
+      // The base gin has no recorded edition.
+      ["withheld", "withheld"],
+      // A number in a name alone is insufficient.
+      ["withheld", "withheld"],
+      // Junmai on the front contradicts Dry on the second view.
       ["correct", "withheld"],
-      ["correct", "wrong"],
     ],
   );
 });

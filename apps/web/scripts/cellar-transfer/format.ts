@@ -1,3 +1,4 @@
+import { reviewSources } from "../../shared/cellar-facts.ts";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -95,9 +96,48 @@ function verifyLinks(data: CellarData) {
     if (a.kind === "note" && a.body.evidence) {
       const e = a.body.evidence;
       link(e.captureId, e.readingId, e.region?.image_index);
+      for (const source of reviewSources(a.body.review?.proposal))
+        link(e.captureId, source.readingId, source.region.image_index);
     }
   }
-  verifyHistory(data, subjects, link);
+  const origins = verifyHistory(data, subjects, link);
+  // Saved choices can outlive both the selected photos and the release.
+  // Resolve references against retained history, regardless of current status.
+  verifyReviews(data, beverages, locations, origins);
+}
+
+function verifyReviews(
+  data: CellarData,
+  beverages: Set<string>,
+  locations: Set<string>,
+  origins: Map<string, string>,
+) {
+  const versions = new Map(
+    data.evidence.filter((p) => p.ordinal === 0).map((p) => [p.id, p.captureId]),
+  );
+  for (const r of data.readings) versions.set(r.id, r.captureId);
+  for (const a of data.annotations) {
+    if (a.kind !== "note" || !a.body.review) continue;
+    const capture = a.body.evidence?.captureId;
+    assert.ok(capture !== undefined, "Invalid review capture");
+    const proposal = a.body.review.proposal;
+    if (proposal.intent === "add" && proposal.locationId !== null)
+      assert.ok(locations.has(proposal.locationId), "Invalid review location");
+    const seen = new Set<string>();
+    for (const group of proposal.groups) {
+      if (typeof group.beverage === "string")
+        assert.ok(beverages.has(group.beverage), "Invalid review beverage");
+      if (group.selectionVersion !== undefined)
+        assert.equal(versions.get(group.selectionVersion), capture, "Invalid review selection");
+      for (const part of group.bottles) {
+        if (!("bottleIds" in part)) continue;
+        for (const id of part.bottleIds) {
+          assert.ok(origins.get(id) === capture && !seen.has(id), "Invalid review target");
+          seen.add(id);
+        }
+      }
+    }
+  }
 }
 
 // Current links must resolve first. Walk backwards so only a documented
@@ -107,6 +147,7 @@ function verifyHistory(
   subjects: Record<"beverage" | "bottle" | "location" | "annotation", Set<string>>,
   link: ReturnType<typeof verifyReadings>,
 ) {
+  const origins = new Map<string, string>();
   const prior = new Set(data.history.map((op) => op.id));
   for (const op of data.history.toReversed()) {
     prior.delete(op.id);
@@ -119,6 +160,7 @@ function verifyHistory(
       } else assert.ok(records.has(c.id), "Missing historical subject");
       if (c.type === "bottle") {
         link(c.captureId, c.readingId, c.region?.image_index);
+        if (c.before === null && c.captureId !== undefined) origins.set(c.id, c.captureId);
         const correction = c.void ?? c.restore;
         if (correction) assert.ok(prior.has(correction.corrects));
       }
@@ -129,6 +171,7 @@ function verifyHistory(
       }
     }
   }
+  return origins;
 }
 
 const byFileId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
@@ -211,6 +254,24 @@ function verifyReadings(data: CellarData) {
   const photos = new Map(data.evidence.map((p) => [p.id, p.captureId]));
   const readings = new Map(data.readings.map((r) => [r.id, r]));
   const captures = new Set(photos.values());
+  for (const p of data.evidence) {
+    if (!p.selection) continue;
+    const { ids, readingId } = p.selection;
+    assert.ok(
+      p.ordinal === 0 && ids.includes(p.id) && ids.every((id) => photos.get(id) === p.captureId),
+      "Invalid selection",
+    );
+    if (readingId !== null) {
+      const reading = readings.get(readingId);
+      assert.ok(
+        reading &&
+          reading.captureId === p.captureId &&
+          reading.evidenceIds.length === ids.length &&
+          reading.evidenceIds.every((id, i) => id === ids[i]),
+        "Invalid selected reading",
+      );
+    }
+  }
   for (const r of data.readings) {
     assert.ok(
       r.evidenceIds.length > 0 && r.evidenceIds.every((id) => photos.get(id) === r.captureId),
