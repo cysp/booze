@@ -1,4 +1,5 @@
 import { labelSubject } from "../shared/cellar-facts.ts";
+import { MAX_CAPTURE_FILES } from "../shared/cellar-capture.ts";
 import { z } from "zod";
 
 export type BottleExtractorResult = z.infer<typeof extractorResultSchema> & {
@@ -55,7 +56,7 @@ export const extractorResultSchema = z.object({
   bottle_same_across_images: z.boolean(),
   raw_text_by_image: z.array(
     z.object({
-      image_index: z.number().int().min(1).max(4),
+      image_index: z.number().int().min(1).max(MAX_CAPTURE_FILES),
       text: z.string(),
       notes: z.array(z.string()),
     }),

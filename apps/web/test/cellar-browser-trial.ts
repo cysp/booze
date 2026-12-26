@@ -709,7 +709,20 @@ async function reviewChoices(
   await page.reload();
   await expect(identity).toHaveValue("");
   await button(page, "Choose existing").click();
-  await page.getByLabel("Retake").setInputFiles(label);
+  const retake = page.getByLabel("Retake");
+  const four = [label, label, label, label];
+  await retake.setInputFiles([...four, label]);
+  await expect(page.locator(".status")).toContainText("Use up to four views");
+  await page.context().setOffline(true);
+  try {
+    await retake.setInputFiles(four);
+    await button(page, "Cancel upload").click();
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await expect(page.getByText(/Reading image 1/u)).toBeVisible();
+  await expect(add).toBeEnabled();
+  await retake.setInputFiles(four);
   await expect(button(page, "Continue without citation")).toBeVisible();
   await expect(add).toBeDisabled();
   await button(page, "Continue without citation").click();

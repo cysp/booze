@@ -3,6 +3,7 @@ import {
   freshLookup,
   lookupWindow,
   selection,
+  MAX_CAPTURE_FILES,
   MAX_PHOTO_BYTES,
   type CapturePlan,
 } from "../shared/cellar-capture.ts";
@@ -542,7 +543,8 @@ async function finishRemoval({ db, scope, bucket }: MediaContext, id?: string) {
 function validateCaptureFiles(files: readonly Photo[]): void {
   if (files.length === 0)
     throw new HTTPException(400, { message: "At least one image is required" });
-  if (files.length > 4) throw new HTTPException(400, { message: "Choose up to 4 images" });
+  if (files.length > MAX_CAPTURE_FILES)
+    throw new HTTPException(400, { message: "Choose up to 4 images" });
   for (const file of files) {
     if (!supportedImageTypes.has(file.type))
       throw new HTTPException(415, {

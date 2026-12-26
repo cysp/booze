@@ -1,7 +1,12 @@
 import { HTTPException } from "hono/http-exception";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { freshLookup, MAX_PHOTO_BYTES, uploadReceipt } from "../../shared/cellar-capture.ts";
+import {
+  freshLookup,
+  MAX_CAPTURE_FILES,
+  MAX_PHOTO_BYTES,
+  uploadReceipt,
+} from "../../shared/cellar-capture.ts";
 import { readBodyBytes } from "../api/request-body.ts";
 import { ChangeError } from "../cellar-effects.ts";
 import { downloadedPhoto, stagePhotos, type MediaContext } from "../cellar-media.ts";
@@ -20,7 +25,7 @@ const input = z.strictObject({
       }),
     )
     .min(1)
-    .max(4),
+    .max(MAX_CAPTURE_FILES),
   target: z
     .strictObject({
       captureId: z.uuid(),
@@ -64,7 +69,8 @@ function rejected(error: string, message?: string) {
 function photoUrls({ requestId, purpose, photos, target }: z.infer<typeof input>) {
   if (
     (purpose === "find" && target) ||
-    (target?.action === "append" && (target.version === null || photos.length === 4)) ||
+    (target?.action === "append" &&
+      (target.version === null || photos.length === MAX_CAPTURE_FILES)) ||
     new Set(photos.map((p) => p.file_id)).size !== photos.length
   )
     return rejected("invalid");

@@ -1,11 +1,12 @@
 import { z } from "zod";
 
+export const MAX_CAPTURE_FILES = 4;
 export const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 
 export const viewIds = z
   .array(z.uuid())
   .min(1)
-  .max(4)
+  .max(MAX_CAPTURE_FILES)
   .refine((ids) => new Set(ids).size === ids.length);
 export const capturePlan = z.strictObject({
   mode: z.enum(["read", "keep"]),

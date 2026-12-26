@@ -1,3 +1,4 @@
+import { MAX_CAPTURE_FILES } from "./cellar-capture.ts";
 import { z } from "zod";
 
 export const wording = z.string().regex(/\S/u);
@@ -58,7 +59,7 @@ export const subjectType = z.enum(["beverage", "bottle", "location"]);
 // image_index is one-based within a specific, immutable ordered reading.
 export const labelRegion = z
   .strictObject({
-    image_index: z.int().min(1).max(4),
+    image_index: z.int().min(1).max(MAX_CAPTURE_FILES),
     x: z.int().min(0).max(99),
     y: z.int().min(0).max(99),
     width: z.int().min(1).max(100),
