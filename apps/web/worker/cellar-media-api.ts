@@ -1,4 +1,4 @@
-import { capturePlan } from "../shared/cellar-capture.ts";
+import { capturePlan, retain } from "../shared/cellar-capture.ts";
 import { captureReview, receipt } from "./cellar-review.ts";
 import {
   reviewReading,
@@ -16,6 +16,7 @@ import {
   bytesToBase64,
   decidePhoto,
   photoDecision,
+  removalImpact,
   retainLookup,
   stagePhotos,
   viewPhoto,
@@ -32,8 +33,7 @@ export type Media = MediaContext & {
   defer?: (task: Promise<void>) => boolean;
   workflow: ReadingWorkflow | undefined;
 };
-export const retain = z.strictObject({ retain: z.uuid() });
-export { retainLookup };
+export { retain, retainLookup };
 const view = z.strictObject({ evidenceId: z.uuid(), size: z.enum(["original", "preview"]) });
 export function registerPhotoView(server: McpServer, ctx: MediaContext): void {
   server.registerTool(
@@ -74,7 +74,7 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
         .union([photoDecision, readingRequest, retain])
         .parse(await readRequestJson(request));
       if ("photoId" in input) return Response.json(await decidePhoto(ctx, input));
-      if ("retain" in input) return Response.json(await retainLookup(ctx, input.retain));
+      if ("captureId" in input) return Response.json(await retainLookup(ctx, input));
       if (!ctx.workflow) throw new ChangeError("unavailable");
       return Response.json(await requestReading(ctx, ctx.workflow, input));
     }
@@ -83,6 +83,8 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
   const params = new URL(request.url).searchParams;
   if (params.size === 0)
     return Response.json(await cellarReader(ctx.db, ctx.scope)(["evidence", "readings"]));
+  if (params.has("photoId"))
+    return Response.json(await removalImpact(ctx, z.uuid().parse(params.get("photoId"))));
   if (params.has("captureId"))
     return Response.json(
       await captureReview(
@@ -123,16 +125,16 @@ async function upload(ctx: Media, request: Request) {
     if (typeof v === "string") throw new ChangeError("invalid");
     return v;
   });
-  const purpose = z.enum(["find", "retain"]).parse(request.headers.get("x-cellar-purpose"));
+  const purpose = z
+    .enum(["find", "retain"])
+    .parse(request.headers.get("x-cellar-purpose") ?? "find");
   const header = request.headers.get("x-cellar-plan");
-  if (header === null && purpose === "find") throw new ChangeError("invalid");
-  if (header === null)
-    return Response.json(await stagePhotos(ctx, requestId, files, parent, purpose));
+  if (header === null) throw new ChangeError("invalid");
   const plan = capturePlan.safeParse(await new Response(header).json().catch(() => null));
   if (!plan.success) throw new ChangeError("invalid");
   const stored = await stagePhotos(ctx, requestId, files, parent, purpose, plan.data, {
     readerAvailable: ctx.workflow !== undefined,
   });
-  await dispatch(ctx, ctx.workflow, stored.selection?.readingId);
+  await dispatch(ctx, ctx.workflow, stored.selection.readingId);
   return Response.json(stored);
 }

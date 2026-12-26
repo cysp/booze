@@ -14,7 +14,7 @@ import { requireOpen } from "../maintenance.ts";
 
 const input = z.strictObject({
   requestId: z.uuid(),
-  purpose: z.enum(["find", "retain"]),
+  purpose: z.enum(["find", "retain"]).default("find"),
   photos: z
     .array(
       z.strictObject({
@@ -31,6 +31,7 @@ const input = z.strictObject({
       captureId: z.uuid(),
       version: z.uuid().nullable(),
       action: z.enum(["append", "replace"]),
+      replaceId: z.uuid().optional(),
     })
     .optional(),
 });
@@ -68,7 +69,8 @@ function rejected(error: string, message?: string) {
 }
 function photoUrls({ requestId, purpose, photos, target }: z.infer<typeof input>) {
   if (
-    (purpose === "find" && target) ||
+    (target?.replaceId !== undefined &&
+      (target.action !== "replace" || target.version === null || photos.length !== 1)) ||
     (target?.action === "append" &&
       (target.version === null || photos.length === MAX_CAPTURE_FILES)) ||
     new Set(photos.map((p) => p.file_id)).size !== photos.length
@@ -97,7 +99,7 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
     {
       title: "Import selected photos into Booze",
       description:
-        "Import only owner-selected conversation photos into Booze, in order (1–4, 8 MiB each). When visible facts suffice, skip unless the owner asks to keep photos. Use native file references only. Never construct or repeat links. Use find for an authorised temporary lookup (eligible for cleanup after 24h) with a fresh UUIDv7 requestId (15 min), retain only on explicit request with a fresh UUID. Omit target for new photos. For a retained capture, use the reviewed version (null for unversioned). Append only new angles or explicitly replace the selection, up to four total. A change supersedes any current reading. No recognition or stock change. On uncertainty check cellar.read review:{uploadId:requestId} before retrying. If native files are unavailable, use the browser picker.",
+        "Import only owner-selected conversation photos into Booze, in order (1–4, 8 MiB each). When visible facts suffice, skip unless the owner asks to keep photos. Use native file references only. Never construct or repeat links. Default find is temporary (24h from last new photo). Use a fresh UUIDv7 requestId (15 min), retain only on explicit request to keep the selected set. Omit target for new photos. For follow-up use reviewed version (null for unversioned). Append only new angles or replace the selection. To retake one angle, replace with replaceId and its new file. A change supersedes any current reading. No recognition or stock change. On uncertainty check cellar.read review:{uploadId:requestId} before retrying. If native files are unavailable, use the browser picker.",
       _meta: { "openai/fileParams": ["photos"] },
       annotations: {
         readOnlyHint: false,
@@ -127,9 +129,10 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
           target?.captureId ?? null,
           purpose,
           {
-            mode: "keep",
+            mode: "skip",
             append: target?.action === "append",
             version: target?.version ?? null,
+            replaceId: target?.replaceId,
           },
           { origin: "codex" },
         );

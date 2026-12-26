@@ -2,7 +2,7 @@
 import { maintenanceMode, unavailable } from "./maintenance.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { type ClerkConfig, requirePersonalCellar } from "./api/auth.ts";
-import { expireUploads } from "./cellar-media.ts";
+import { expireUploads, finishRemoval } from "./cellar-media.ts";
 import { launchPending, type ReadingWorkflow } from "./cellar-reading.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 import { runProgram, type ProgramBindings } from "./cellar-sandbox.ts";
@@ -29,7 +29,11 @@ export default {
       .slice(0, 19)
       .replace("T", " ");
     await expireUploads(ctx, cutoff);
-    if (env.CELLAR_READING_WORKFLOW) await launchPending(ctx, env.CELLAR_READING_WORKFLOW);
+    try {
+      if (env.CELLAR_READING_WORKFLOW) await launchPending(ctx, env.CELLAR_READING_WORKFLOW);
+    } finally {
+      await finishRemoval(ctx);
+    }
   },
   async fetch(
     request: Request,
