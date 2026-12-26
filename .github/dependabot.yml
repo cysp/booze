@@ -37,7 +37,9 @@ updates:
       cloudflare-workers-sdk:
         patterns:
           - "@cloudflare/workers-types"
-          - wrangler
+          - "@cloudflare/vite-plugin"
+          - cf
+          - miniflare
       drizzle:
         patterns:
           - drizzle-kit

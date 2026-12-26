@@ -24,12 +24,9 @@ Therefore, do not use gradual traffic splitting or a Worker-only rollback to the
    ```sh
    umask 077
    BOOZE_REHEARSAL=$(mktemp -d)
-   pnpm --filter @chikachow/booze-web exec wrangler d1 execute booze --local --persist-to "$BOOZE_REHEARSAL" --file /absolute/private/backup/recovery/before-bounded.sql
-   pnpm --filter @chikachow/booze-web exec wrangler d1 execute booze --local --persist-to "$BOOZE_REHEARSAL" --command 'SELECT id, name, applied_at FROM d1_migrations ORDER BY id' --json
-   pnpm --filter @chikachow/booze-web exec wrangler d1 migrations apply booze --local --persist-to "$BOOZE_REHEARSAL"
-   pnpm --filter @chikachow/booze-web exec wrangler d1 execute booze --local --persist-to "$BOOZE_REHEARSAL" --command 'PRAGMA foreign_key_check' --json
-   pnpm --filter @chikachow/booze-web exec wrangler d1 migrations apply booze --local --persist-to "$BOOZE_REHEARSAL"
    ```
+
+   Restore into that directory using the procedure above. Use the [local migration command](drizzle-migrations.md#authoring-and-parallel-changes) with `--persist-to "$BOOZE_REHEARSAL"` and the same database ID used for restoration. Keep `--local` and the same persistence directory on every command. Inspect the ledger before and after the upgrade with `cf d1 raw`, check `PRAGMA foreign_key_check`, then run the migration command again.
 
    Stop if the imported ledger differs from the captured ledger. Compare every original wine/bottle ID and all unaffected row data before/after, including composition measurements, reviews, awards, extraction evidence, capture runs, image links, and the deletion queue. Check that known years remain known; every legacy yearless wine becomes unknown; existing names, timestamps, and relationships remain intact; review revisions start at zero with no corrections. Require an empty foreign-key result, the exact expected new ledger entry, schema parity, and a no-op second application. Row counts and foreign-key checks alone cannot detect value changes or valid-but-wrong reassignment. If schema or application code changes after rehearsal, repeat the affected checks against the new release SHA.
 
