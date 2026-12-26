@@ -65,7 +65,7 @@ const isolation = process.argv.includes("--isolation");
 const scale = process.argv.includes("--scale");
 const browserOnly = process.argv.includes("--browser");
 const withBrowser = !scale && !isolation;
-const offline = process.argv.includes("--without-reader");
+const withoutReader = process.argv.includes("--without-reader");
 const directory = mkdtempSync(path.join(tmpdir(), "booze-move-"));
 const state = path.join(directory, "state");
 async function setup() {
@@ -112,13 +112,13 @@ async function startTrial() {
       modules: { [entry.fileName]: { type: "esm", contents: entry.code } },
     },
     assets: withBrowser ? { directory: assets, hasUserWorker: true } : undefined,
-    exports: offline ? {} : { TrialReading: { type: "workflow", name: workflow } },
+    exports: withoutReader ? {} : { TrialReading: { type: "workflow", name: workflow } },
     env: {
       CELLAR_SITE_ID: { type: "text", value: "home" },
       CELLAR_OWNER_SUBJECT: { type: "text", value: "dev:" + owner },
       PROGRAMS: { type: "rate-limit", namespace: "1001", simple: { limit: 20, period: 60 } },
       ...(browserOnly ? {} : { CELLAR_LOADER: { type: "worker-loader" } }),
-      ...(offline
+      ...(withoutReader
         ? {}
         : {
             CELLAR_READING_WORKFLOW: {
@@ -441,7 +441,7 @@ try {
     const port = Number((await worker.ready).port);
     if (browserOnly) {
       const { exerciseBrowser } = await import("../test/cellar-browser-trial.ts");
-      await exerciseBrowser(port, owner, rows, offline);
+      await exerciseBrowser(port, owner, rows, withoutReader);
     } else if (scale) await exerciseScale(port, owner);
     else if (isolation) {
       const { checkIsolation } = await import("../test/isolation.ts");

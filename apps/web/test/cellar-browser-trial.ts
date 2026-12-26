@@ -20,7 +20,7 @@ export async function exerciseBrowser(
   port: number,
   owner: string,
   rows: Rows,
-  offline: boolean,
+  withoutReader: boolean,
 ): Promise<void> {
   const browser = process.argv.includes("--webkit")
     ? await webkit.launch()
@@ -41,6 +41,38 @@ export async function exerciseBrowser(
   try {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Stock", exact: true })).toBeVisible();
+    const label = {
+      name: "label.png",
+      mimeType: "image/png",
+      buffer: await page.locator("h1").screenshot(),
+    };
+    if (withoutReader) {
+      await button(page, "Add bottles").click();
+      await page.getByLabel("Quantity", { exact: true }).fill("6");
+      const photo = await dropUploadReply(page, label);
+      await page.reload();
+      await button(page, "Retry upload").click();
+      await expect(page.locator(".status")).toContainText("Recognition unavailable");
+      await expect(button(page, "Add 6 bottles")).toBeDisabled();
+      await page
+        .getByRole("combobox", { name: "Identity" })
+        .selectOption({ label: "Unidentified" });
+      await button(page, "Add 6 bottles").click();
+      await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+      assert.deepEqual(rows("SELECT COUNT(*) n FROM cellar_bottles WHERE beverage_id IS NULL"), [
+        { n: 6 },
+      ]);
+      assert.deepEqual(
+        rows("SELECT id FROM cellar_evidence WHERE source='photo' AND ready_at IS NOT NULL"),
+        [{ id: photo }],
+      );
+      await assignSix(await context.newPage(), rows);
+      assert.deepEqual(rows("SELECT id FROM cellar_evidence WHERE source='reading'"), []);
+      process.stdout.write(
+        "Verified upload recovery and manual identification without recognition.\n",
+      );
+      return;
+    }
     await clickFind(page);
     await accessible(page);
     assert.equal(
@@ -120,11 +152,6 @@ export async function exerciseBrowser(
       rows("select count(distinct id) n,count(distinct beverage_id) v from cellar_bottles"),
       [{ n: 3, v: 1 }],
     );
-    const label = {
-      name: "label.png",
-      mimeType: "image/png",
-      buffer: await page.locator("h1").screenshot(),
-    };
     await field("Quantity").fill("6");
     const initialId = await dropUploadReply(page, label);
     const originals = () =>
@@ -143,12 +170,9 @@ export async function exerciseBrowser(
     await expect(page.locator(".status")).toContainText("Retry or cancel");
     await expect(field("Quantity")).toHaveValue("6");
     await click("Retry upload");
-    if (offline) await expect(page.locator(".status")).toContainText("Recognition unavailable");
-    else {
-      await expect(button(page, "Choose existing")).toBeVisible();
-      await expect(button(page, "Add 6 bottles")).toHaveCount(0);
-      await expect(button(page, "Add 6 × Producer Reserve · 2020 · Rack A")).toBeVisible();
-    }
+    await expect(button(page, "Choose existing")).toBeVisible();
+    await expect(button(page, "Add 6 bottles")).toHaveCount(0);
+    await expect(button(page, "Add 6 × Producer Reserve · 2020 · Rack A")).toBeVisible();
     await field("Identity").selectOption({ label: "Unidentified" });
     assert.deepEqual(originals(), retained);
     await click("Add 6 bottles");
@@ -176,23 +200,20 @@ export async function exerciseBrowser(
       if (route !== "/mcp") assert.match(rejection.text, /Reload the cellar/u);
     }
     await old.close();
-    if (!offline) {
-      await reviewStock(page, rows, label);
-      const desktopContext = await browser.newContext({
-        baseURL: "http://127.0.0.1:" + port,
-        extraHTTPHeaders: { "x-dev-user": owner },
-        colorScheme: "dark",
-        viewport: { width: 1200, height: 830 },
-      });
-      const desktop = await desktopContext.newPage();
-      desktop.setDefaultTimeout(6500);
-      await delayed(desktop, rows, label);
-      await timeReview(await context.newPage(), rows);
-      await guideVintage(await context.newPage(), rows);
-      await reviewChoices(await context.newPage(), rows, label);
-    }
+    await reviewStock(page, rows, label);
+    const desktopContext = await browser.newContext({
+      baseURL: "http://127.0.0.1:" + port,
+      extraHTTPHeaders: { "x-dev-user": owner },
+      colorScheme: "dark",
+      viewport: { width: 1200, height: 830 },
+    });
+    const desktop = await desktopContext.newPage();
+    desktop.setDefaultTimeout(6500);
+    await delayed(desktop, rows, label);
+    await timeReview(await context.newPage(), rows);
+    await guideVintage(await context.newPage(), rows);
+    await reviewChoices(await context.newPage(), rows, label);
     await draftSizes(await context.newPage(), rows, label);
-    if (offline) await assignSix(await context.newPage(), rows);
     const recovery = await context.newPage();
     await recovery.goto("/");
     await button(recovery, "Add bottles").click();
@@ -222,9 +243,7 @@ export async function exerciseBrowser(
     await expect(recovered.locator("img")).not.toHaveJSProperty("naturalWidth", 0);
     assert.deepEqual(originals(), published);
     process.stdout.write(
-      "Verified browser recovery, Add more, six unidentified, keyboard, axe and legacy exclusion. Reader disabled: " +
-        String(offline) +
-        "\n",
+      "Verified browser recovery, Add more, six unidentified, keyboard, axe and legacy exclusion.\n",
     );
   } catch (error) {
     process.stderr.write((await page.locator("body").innerText()).slice(0, 1200) + "\n");
@@ -983,14 +1002,11 @@ async function draftSizes(
   await page.close();
 }
 
-// Reuse the six unidentified bottles in the run without recognition.
 async function assignSix(page: Page, rows: Rows) {
   page.setDefaultTimeout(6000);
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto("/");
   await button(page, "Photos").click();
-  const readings = () => rows("select id from cellar_evidence where source='reading' order by id");
-  const before = readings();
   const start = performance.now();
   await button(page, "Identify 6 recorded").click();
   const boxes = page.getByRole("checkbox");
@@ -1020,7 +1036,6 @@ async function assignSix(page: Page, rows: Rows) {
     ),
     ids.map((id, i) => ({ id, name: names[i] })),
   );
-  assert.deepEqual(readings(), before);
   process.stdout.write(
     "Mixed Identify fixture " +
       JSON.stringify({
