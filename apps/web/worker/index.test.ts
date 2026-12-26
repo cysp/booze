@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import type { WorkflowStep } from "cloudflare:workers";
-import { files, fixture } from "./cellar-media-support.ts";
-import { stagePhotos } from "./cellar-media.ts";
+import { files, fixture, skipReading } from "./cellar-media-support.ts";
+import { lookupId } from "../shared/cellar-capture.ts";
+import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 import { requestReading } from "./cellar-reading.ts";
 import { maintenanceKey } from "./maintenance.ts";
 import type { CellarBindings } from "./index.ts";
@@ -98,7 +99,14 @@ await test("only the authorised owner can submit fresh code to the worker limite
 
 await test("Keep works at the authenticated Worker entrypoint during a reader outage", async (t) => {
   const { ctx, env } = fixture(t);
-  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    lookupId(),
+    files,
+    null,
+    "find",
+    skipReading,
+  );
   const bindings = workerBindings(env, []);
   delete bindings.CELLAR_READING_WORKFLOW;
   t.mock.method(globalThis, "fetch", async () =>
@@ -114,12 +122,17 @@ await test("Keep works at the authenticated Worker entrypoint during a reader ou
   assert.equal(list.status, 200);
   assert.doesNotMatch(await list.text(), /cellar.recognise/u);
   const kept = await worker.fetch(
-    mcpRequest("tools/call", { name: "cellar.write", arguments: { media: { retain: captureId } } }),
+    mcpRequest("tools/call", {
+      name: "cellar.keep_photos",
+      arguments: { captureId, evidenceIds, version: evidenceIds[0], readingId: null },
+    }),
     bindings,
   );
   assert.equal(kept.status, 200);
   assert.partialDeepStrictEqual(await kept.json(), {
-    result: { structuredContent: { media: { captureId }, changed: 0 } },
+    result: {
+      structuredContent: { captureId, evidenceIds, version: evidenceIds[0], readingId: null },
+    },
   });
 });
 
@@ -131,7 +144,7 @@ await test("MCP returns an accepted reading before dispatch and recovers its ID 
     files,
     null,
     "retain",
-    { mode: "keep", append: false, version: null },
+    skipReading,
   );
   const started: string[] = [];
   const bindings = workerBindings(env, started);
@@ -183,7 +196,13 @@ await test("MCP returns an accepted reading before dispatch and recovers its ID 
   await worker.scheduled(scheduledTick(Date.now()), bindings);
   assert.equal(started.length, 1);
   assert.partialDeepStrictEqual(await response.json(), {
-    result: { structuredContent: { captureId, readingId: started[0] } },
+    result: {
+      structuredContent: {
+        captureId,
+        readingId: started[0],
+        result: { captureId, reading: { id: started[0], status: "pending" } },
+      },
+    },
   });
 });
 await test("scheduled expiry recovers after lookup object deletion and a failed database commit", async (t) => {
@@ -191,10 +210,14 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
   const started: string[] = [];
   const bindings = workerBindings(env, started);
   const single = files.slice(0, 1);
-  const retained = await stagePhotos(ctx, crypto.randomUUID(), single);
-  const lookup = await stagePhotos(ctx, crypto.randomUUID(), single, null, "find");
+  const retained = await stagePhotos(ctx, crypto.randomUUID(), single, null, "retain", skipReading);
+  const lookup = await stagePhotos(ctx, lookupId(), single, null, "find", skipReading);
+  const version = lookup.evidenceIds[0];
+  assert.ok(version !== undefined);
   const intent = {
     evidenceIds: lookup.evidenceIds,
+    version,
+    predecessor: null,
     recogniseLabels: true as const,
     requestId: crypto.randomUUID(),
   };
@@ -208,7 +231,7 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
       .prepare("SELECT count(*) n FROM cellar_evidence WHERE capture_id=?")
       .get(lookup.captureId)?.["n"];
   raw.exec(`
-    UPDATE cellar_evidence SET recorded_at='2026-12-20 03:04:05';
+    UPDATE cellar_evidence SET ready_at='2026-12-20 03:04:05' WHERE source='lookup';
     CREATE TRIGGER interrupt BEFORE DELETE ON cellar_evidence WHEN old.source='lookup'
       BEGIN SELECT RAISE(ABORT, 'interrupted cleanup'); END;
   `);
@@ -220,13 +243,19 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
   await worker.scheduled(expired, bindings);
   assert.ok(storage.objects.has(temporary));
   await ctx.bucket.delete(maintenanceKey);
-  await assert.rejects(worker.scheduled(expired, bindings), /interrupted cleanup/u);
+  await assert.rejects(
+    worker.scheduled(expired, bindings),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.cause instanceof Error &&
+      error.cause.message === "interrupted cleanup",
+  );
   assert.equal(storage.objects.has(temporary), false);
-  assert.equal(rows(), 2);
+  assert.equal(rows(), 1);
   raw.exec("DROP TRIGGER interrupt");
   await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
   await worker.scheduled(expired, bindings);
-  assert.equal(rows(), 2);
+  assert.equal(rows(), 1);
   await ctx.bucket.delete(maintenanceKey);
   await worker.scheduled(expired, bindings);
   await worker.scheduled(expired, bindings);
@@ -239,19 +268,14 @@ await test("closure stops token verification, scheduled reconciliation and readi
   const { ctx, env, read } = fixture(t);
   const started: string[] = [];
   const bindings = workerBindings(env, started);
-  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const intent = { evidenceIds, recogniseLabels: true as const, requestId: crypto.randomUUID() };
-  const accepted = await requestReading(
-    ctx,
-    {
-      async createBatch() {
-        throw new Error("offline");
-      },
-    },
-    intent,
-  );
-  const readingId = (await read(["readings"])).data.readings?.[0]?.id;
-  assert.equal(readingId, accepted.readingId);
+  const { selection } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", {
+    mode: "read",
+    append: false,
+    version: null,
+  });
+  const { readingId } = selection;
+  assert.ok(readingId !== null);
+  assert.equal((await read(["readings"])).data.readings?.[0]?.id, readingId);
   const call = async () => worker.fetch(mcpRequest("tools/list", {}), bindings);
   let subject = ctx.scope.subject;
   const verify = t.mock.method(globalThis, "fetch", async () =>
@@ -338,7 +362,14 @@ async function verifyOnly(bucket: R2Bucket) {
 
 await test("verification admits owner reads and photos, blocks cached writes and can close or reopen", async (t) => {
   const { ctx, env, raw, storage } = fixture(t);
-  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const { evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
   const bindings = workerBindings(env, []);
   const send = async (request: Request) => worker.fetch(request, bindings);
   const list = async () => send(mcpRequest("tools/list", {}));
@@ -374,7 +405,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.match(tools, /"name":"cellar.view_photo"/u);
   assert.doesNotMatch(
     tools,
-    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.write"|"preview":/u,
+    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.write"|"name":"cellar.keep_photos"|"preview":/u,
   );
   const read = await call("cellar.read", { dataset: "locations", id: "garage" });
   assert.match(await read.text(), /Garage/u);
@@ -394,6 +425,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   }
   const write = { requestId: crypto.randomUUID(), expectedRevision: "r1" };
   assert.match(await (await call("cellar.import_photos", {})).text(), /not found/iu);
+  assert.match(await (await call("cellar.keep_photos", {})).text(), /not found/iu);
   const blocked = await call("cellar.write", { ...write, datasets: [], code: "() => []" });
   assert.match(await blocked.text(), /not found/iu);
   const save = async () =>
@@ -413,6 +445,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
       headers: {
         "x-dev-user": "Alice",
         "x-cellar-purpose": "retain",
+        "x-cellar-plan": JSON.stringify(skipReading),
         "x-cellar-request-id": crypto.randomUUID(),
       },
     });
@@ -490,4 +523,40 @@ await test("native file requests require current OAuth owner, rate allowance and
   assert.match(await (await call()).text(), /evidenceIds/u);
   assert.equal(storage.counts.created, 1);
   assert.deepEqual(started, []);
+});
+
+await test("a stuck removal cannot prevent expiry, other deletions or pending launches", async (t) => {
+  const { ctx, env, raw, storage } = fixture(t);
+  const first = files.slice(0, 1);
+  const stuck = await stagePhotos(ctx, crypto.randomUUID(), first, null, "retain", skipReading);
+  const [photoId] = stuck.evidenceIds;
+  assert.ok(photoId !== undefined);
+  const key = "sites/personal/cellar/" + photoId;
+  const remove = ctx.bucket.delete.bind(ctx.bucket);
+  t.mock.method(ctx.bucket, "delete", async (keys: string | string[]) => {
+    if (keys === key) throw new Error("R2 unavailable");
+    await remove(keys);
+  });
+  await assert.rejects(
+    decidePhoto(ctx, { action: "removeWithReadings", photoId, readingIds: [] }),
+    /R2 unavailable/u,
+  );
+  const plan = { ...skipReading, mode: "read" as const };
+  const expired = await stagePhotos(ctx, lookupId(), first, null, "find", plan);
+  raw.exec("update cellar_evidence set ready_at='2000-01-01' where source='lookup'");
+  const pending = await stagePhotos(ctx, crypto.randomUUID(), first, null, "retain", plan);
+  const started: string[] = [];
+  await assert.rejects(
+    worker.scheduled(scheduledTick(Date.now()), workerBindings(env, started)),
+    /R2 unavailable/u,
+  );
+  assert.equal(
+    raw
+      .prepare("select count(*) n from cellar_evidence where capture_id=?")
+      .get(expired.captureId)?.["n"],
+    0,
+  );
+  assert.equal(storage.objects.has(key), true);
+  assert.equal(storage.objects.has("sites/personal/cellar/" + expired.evidenceIds[0]), false);
+  assert.deepEqual(started, [pending.selection.readingId]);
 });

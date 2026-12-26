@@ -9,11 +9,18 @@ export const viewIds = z
   .max(MAX_CAPTURE_FILES)
   .refine((ids) => new Set(ids).size === ids.length);
 export const capturePlan = z.strictObject({
-  mode: z.enum(["read", "keep"]),
+  mode: z.enum(["read", "skip"]),
   append: z.boolean(),
+  replaceId: z.uuid().optional(),
   version: z.uuid().nullable(),
 });
 export type CapturePlan = z.infer<typeof capturePlan>;
+export const retain = z.strictObject({
+  captureId: z.uuid(),
+  version: z.uuid(),
+  evidenceIds: viewIds,
+  readingId: z.uuid().nullable(),
+});
 export const selection = z.strictObject({
   ids: viewIds,
   readingId: z.uuid().nullable(),

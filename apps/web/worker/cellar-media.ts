@@ -6,11 +6,14 @@ import {
   MAX_CAPTURE_FILES,
   MAX_PHOTO_BYTES,
   type CapturePlan,
+  type retain,
 } from "../shared/cellar-capture.ts";
 import {
-  head,
+  exactSelection,
+  versionOf,
+  pinViews,
   latestReading,
-  overtaken,
+  temporaryReading,
   nextSequence,
   publishSelection,
   previousViews,
@@ -33,15 +36,23 @@ export type MediaContext = {
   images?: ImagesBinding | undefined;
 };
 type Row = typeof evidence.$inferSelect;
-const photo = z.strictObject({
+const photo = z.object({
   contentType: z.string(),
   size: z.int().positive().max(MAX_PHOTO_BYTES),
   digest: z.string(),
+});
+// Compare only the immutable request fields, excluding subsequent selection,
+// expiry and retention decisions. Older uploads called skip-reading "keep".
+const photoManifest = photo.extend({
   parent: z.uuid().nullable(),
   lookup: z.boolean(),
-  guide: capturePlan.optional(),
-  origin: z.enum(["browser", "codex"]).optional(),
-  selection: selection.optional(),
+  guide: capturePlan,
+  origin: z.enum(["browser", "codex"]),
+});
+const storedManifest = photoManifest.extend({
+  guide: capturePlan.extend({
+    mode: z.preprocess((mode) => (mode === "keep" ? "skip" : mode), capturePlan.shape.mode),
+  }),
 });
 const objectKey = (row: Row) => `sites/${row.siteId}/cellar/${row.id}`;
 const photoSource = sql`source in ('photo','lookup')`;
@@ -107,18 +118,18 @@ export async function stagePhotos(
   ctx: MediaContext,
   requestId: string,
   files: Photo[],
-  parent: string | null = null,
-  purpose: "retain" | "find" = "retain",
-  guide?: CapturePlan,
+  parent: string | null,
+  purpose: "retain" | "find",
+  guide: CapturePlan,
   {
     origin = "browser",
     readerAvailable = true,
   }: { origin?: "codex" | "browser"; readerAvailable?: boolean } = {},
-): Promise<{ captureId: string; evidenceIds: string[]; selection?: z.infer<typeof selection> }> {
+): Promise<{ captureId: string; evidenceIds: string[]; selection: z.infer<typeof selection> }> {
   const details = await manifest(files, parent, purpose, requestId, origin, guide);
-  const { db, scope } = ctx;
+  const { scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
-  const { rows, lookup, find, previous } = await reservePhotos(
+  const { rows, find, previous } = await reservePhotos(
     ctx,
     fingerprint,
     details,
@@ -138,37 +149,24 @@ export async function stagePhotos(
         const file = files[i];
         if (file && row.readyAt === null) await savePhoto(ctx, row, file);
       }
-      if (origin === "codex") await requireOpen(ctx.bucket);
-      if (guide) {
-        const window = purpose === "find" ? lookupWindow(requestId) : undefined;
-        // The manifest records the requested plan. Only publication decides
-        // whether this browser upload can also start a reading.
-        await publishSelection(ctx, {
-          plan: readerAvailable ? guide : { ...guide, mode: "keep" },
-          origin,
-          capture: targetId,
-          previous,
-          ids: rows.map((r) => r.id),
-          fingerprint,
-          window,
-        });
-      } else
-        await db.batch([
-          cellarPermissionGuard(db, scope, sql`${head(scope.siteId, targetId)} is null`),
-          db
-            .update(evidence)
-            .set({ readyAt: sql`CURRENT_TIMESTAMP`, uploadId: null })
-            .where(and(lookup, pending)),
-          db
-            .update(evidence)
-            .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
-            .where(and(overtaken(scope.siteId, targetId), sql`not (${latestReading})`)),
-        ]);
+      await requireOpen(ctx.bucket);
+      // A retry keeps its requested plan even if the reader has come online
+      // or gone offline. Only publication decides whether a reading starts.
+      await publishSelection(ctx, {
+        plan: readerAvailable ? guide : { ...guide, mode: "skip" },
+        origin,
+        capture: targetId,
+        previous,
+        ids: rows.map((r) => r.id),
+        fingerprint,
+        window: purpose === "find" ? lookupWindow(requestId) : undefined,
+      });
     } catch (error) {
       const current = await find();
       if (current.some((r) => r.readyAt === null)) {
         if (
-          (await selected(ctx, targetId, guide?.append))?.version !== (guide?.version ?? undefined)
+          (await selected(ctx, targetId, guide.append || guide.replaceId !== undefined))
+            ?.version !== (guide.version ?? undefined)
         )
           throw new ChangeError("stale");
         throw error;
@@ -182,11 +180,13 @@ export async function stagePhotos(
     published.some((r) => r.readyAt === null || r.withdrawnAt !== null)
   )
     throw new ChangeError("unavailable");
-  const order = photo.parse(JSON.parse(published[0]?.detailsJson ?? "null")).selection;
+  const { selection: order } = z
+    .object({ selection })
+    .parse(JSON.parse(published[0]?.detailsJson ?? "null"));
   return {
     captureId,
     evidenceIds: published.map((r) => r.id),
-    ...(order ? { selection: order } : {}),
+    selection: order,
   };
 }
 
@@ -195,9 +195,8 @@ function verifyManifest(rows: Row[], details: string[]): void {
     rows.length !== details.length ||
     rows.some((row, i) => {
       if (row.detailsJson === null) return true;
-      const stored = z.record(z.string(), z.unknown()).parse(JSON.parse(row.detailsJson));
-      delete stored["selection"];
-      return JSON.stringify(stored) !== details[i];
+      const stored = storedManifest.safeParse(JSON.parse(row.detailsJson));
+      return !stored.success || JSON.stringify(stored.data) !== details[i];
     })
   )
     throw new ChangeError("retryConflict");
@@ -208,9 +207,8 @@ async function reservePhotos(
   details: string[],
   parent: string | null,
   purpose: "retain" | "find",
-  guide?: CapturePlan,
+  guide: CapturePlan,
 ): Promise<{
-  lookup: ReturnType<typeof and>;
   find: () => Promise<Row[]>;
   rows: Row[];
   previous: string[];
@@ -224,7 +222,7 @@ async function reservePhotos(
   let previous: string[] = [];
   // Check the target before reserving anything. A rejected reservation
   // would otherwise look like an interrupted upload and block export.
-  if (parent !== null && guide && (rows.length === 0 || rows.some((r) => r.readyAt === null))) {
+  if (parent !== null && (rows.length === 0 || rows.some((r) => r.readyAt === null))) {
     if (rows.length > 0) verifyManifest(rows, details);
     try {
       previous = await previousViews({ db, scope }, parent, guide, details.length);
@@ -240,13 +238,13 @@ async function reservePhotos(
         .select({ id: evidence.id })
         .from(evidence)
         .where(
-          and(inPersonalCellar(scope, evidence.siteId), eq(evidence.captureId, parent), retained),
+          and(inPersonalCellar(scope, evidence.siteId), eq(evidence.captureId, parent), available),
         )
         .get();
       if (!capture) {
         // A recorded addition survives withdrawal of its last photo. Only a
         // replacement can start a new selection for that existing claim.
-        if (purpose !== "retain" || guide?.append !== false) throw new ChangeError("unavailable");
+        if (guide.append || guide.replaceId !== undefined) throw new ChangeError("unavailable");
         const [claim] = await db.all(
           sql`select 1 from cellar_operations where ${inPersonalCellar(scope, sql`site_id`)} and capture_id=${parent}`,
         );
@@ -275,7 +273,7 @@ async function reservePhotos(
     }
     rows = await find();
   }
-  return { rows, lookup, find, previous };
+  return { rows, find, previous };
 }
 
 async function savePhoto(ctx: MediaContext, row: Row, file: Photo) {
@@ -387,84 +385,74 @@ export async function viewPhoto(
   };
 }
 
-// A lookup cannot be cited by a stock decision. Promotion and expiry
-// contend on the same rows before any R2 deletion can start.
+// Freeze the current version, order and attempt before changing any row.
+// Promotion copies no bytes and does not affect the stock revision.
 export async function retainLookup(
   { db, scope }: MediaContext,
-  captureId: string,
-): Promise<{ captureId: string }> {
-  const target = and(
-    inPersonalCellar(scope, evidence.siteId),
-    eq(evidence.captureId, captureId),
-    available,
-  );
-  await db
-    .update(evidence)
-    .set({ source: "photo" })
-    .where(and(target, eq(evidence.source, "lookup")));
-  if (
-    !(await db
-      .select({ id: evidence.id })
-      .from(evidence)
-      .where(and(target, eq(evidence.source, "photo")))
-      .get())
-  )
-    throw new ChangeError("unavailable");
-  return { captureId };
+  input: z.infer<typeof retain>,
+): Promise<z.infer<typeof retain>> {
+  const { captureId, version, evidenceIds, readingId } = input;
+  const { siteId } = scope;
+  const target = sql`site_id=${siteId} and capture_id=${captureId}`;
+  const exact = sql`${exactSelection(siteId, captureId, version, evidenceIds)}
+    and (select id from cellar_evidence where ${target} and source='reading' and ${latestReading}) is ${readingId}`;
+  try {
+    await db.batch([cellarPermissionGuard(db, scope, exact), ...pinViews({ db, scope }, input)]);
+  } catch (error) {
+    const [unchanged] =
+      await db.all(sql`select 1 where ${exact} and exists(select 1 from cellar_evidence
+      where ${inPersonalCellar(scope, sql`site_id`)} and capture_id=${captureId})`);
+    if (!unchanged) throw new ChangeError("stale");
+    throw error;
+  }
+  return input;
 }
 
-// Only abandoned uploads and temporary lookups are eligible. Published objects can be referenced by
-// multiple readings and bottle decisions and never enter this cleanup path.
-export async function expireUploads(
-  { db, scope, bucket }: MediaContext,
-  cutoff: string,
-): Promise<void> {
-  await finishRemoval({ db, scope, bucket });
+// Only published photos extend the lifetime of a temporary selection.
+// A standalone reading of kept photos follows its first request instead.
+// Close expiring views and results before any physical deletion.
+export async function expireUploads({ db, scope }: MediaContext, cutoff: string): Promise<void> {
   const visible = inPersonalCellar(scope, evidence.siteId);
-  await db
-    .update(evidence)
-    .set({
-      withdrawnAt: sql`CURRENT_TIMESTAMP`,
-    })
-    .where(
-      and(
-        visible,
-        isNull(evidence.withdrawnAt),
-        sql`(source='lookup' or (source='photo' and ready_at is null)) and recorded_at < ${cutoff}`,
+  const expired = sql`not exists(select 1 from cellar_evidence p
+    where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+    and p.source in ('photo','lookup') and p.ready_at>=${cutoff})`;
+  const expiring = and(
+    visible,
+    eq(evidence.source, "reading"),
+    temporaryReading,
+    sql`coalesce(json_extract(details_json,'$.temporarySince') < ${cutoff}, ${expired})`,
+  );
+  await db.batch([
+    // Once a reading's retry key is gone, no request using its old version
+    // may start paid work. Reuse its server UUID as the fresh version of
+    // the unchanged kept views, including for clients that joined the job.
+    db
+      .update(evidence)
+      .set({ detailsJson: sql`json_set(details_json,'$.resumeVersion',retiring.token)` })
+      .from(sql`(select id token,capture_id target,json_extract(details_json,'$.version') prior
+        from cellar_evidence where ${expiring} and ${latestReading}) retiring`)
+      .where(
+        and(
+          visible,
+          eq(evidence.source, "photo"),
+          sql`capture_id=retiring.target and ${versionOf}=retiring.prior`,
+        ),
       ),
-    );
-  const abandoned = await db
-    .select()
-    .from(evidence)
-    .where(
-      and(
-        visible,
-        isNotNull(evidence.withdrawnAt),
-        sql`(source='lookup' or (source='photo' and ready_at is null and upload_id is not null))`,
+    db.delete(evidence).where(expiring),
+    db
+      .update(evidence)
+      .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+      .where(
+        and(
+          visible,
+          isNull(evidence.withdrawnAt),
+          photoSource,
+          sql`(
+        (ready_at is null and recorded_at<${cutoff}) or
+        (source='lookup' and ready_at is not null and ${expired}))`,
+        ),
       ),
-    )
-    .limit(16);
-  for (const row of abandoned) {
-    const key = objectKey(row);
-    if (row.uploadId !== null) await abortUpload(bucket, key, row.uploadId);
-    await bucket.delete(key);
-    const expired = and(visible, eq(evidence.id, row.id), isNotNull(evidence.withdrawnAt));
-    if (row.source === "lookup" && row.captureId !== null) {
-      await db.batch([
-        db
-          .delete(evidence)
-          .where(
-            and(visible, eq(evidence.captureId, row.captureId), eq(evidence.source, "reading")),
-          ),
-        db.delete(evidence).where(and(expired, eq(evidence.source, "lookup"))),
-      ]);
-    } else {
-      await db
-        .update(evidence)
-        .set({ uploadId: null })
-        .where(and(expired, isNull(evidence.readyAt)));
-    }
-  }
+  ]);
 }
 
 async function abortUpload(bucket: R2Bucket, key: string, uploadId: string) {
@@ -483,63 +471,93 @@ async function abortUpload(bucket: R2Bucket, key: string, uploadId: string) {
 // reviewed set in the same statement that closes the photo to new readers.
 export const photoDecision = z.strictObject({
   photoId: z.uuid(),
-  action: z.enum(["withdraw", "remove", "removeWithReadings"]),
+  action: z.literal("removeWithReadings"),
   readingIds: z.array(z.uuid()).refine((ids) => new Set(ids).size === ids.length),
 });
+function linkedReadings(photoId: string) {
+  return sql`source='reading' and exists(select 1 from json_each(details_json,'$.evidenceIds') where value=${photoId})`;
+}
+export async function removalImpact(
+  { db, scope }: MediaContext,
+  photoId: string,
+): Promise<{ photoId: string; readingIds: string[] }> {
+  const [row] = await db.all<{ readingIds: string }>(sql`select (
+    select json_group_array(id order by sequence) from cellar_evidence
+    where site_id=${scope.siteId} and ${linkedReadings(photoId)}) readingIds
+    from cellar_evidence where ${inPersonalCellar(scope, sql`site_id`)}
+    and id=${photoId} and source='photo' and ready_at is not null`);
+  if (!row) throw new ChangeError("unavailable");
+  return {
+    photoId,
+    readingIds: photoDecision.shape.readingIds.parse(JSON.parse(row.readingIds)),
+  };
+}
 export async function decidePhoto(
   ctx: MediaContext,
   decision: z.infer<typeof photoDecision>,
 ): Promise<{ photoId: string }> {
   const { db, scope } = ctx;
-  const { photoId, action, readingIds } = decision;
+  const { photoId, readingIds } = decision;
   const visible = inPersonalCellar(scope, evidence.siteId);
-  const target = and(
-    visible,
-    eq(evidence.id, photoId),
-    eq(evidence.source, "photo"),
-    isNotNull(evidence.readyAt),
-  );
-  const joint = sql`source='reading' and exists(select 1 from json_each(details_json,'$.evidenceIds') where value=${photoId})`;
+  const joint = linkedReadings(photoId);
   const reviewed = sql`(select count(*)=${readingIds.length} and count(*)=count(case when id in (select value from json_each(${JSON.stringify(readingIds)})) then 1 end)
    from cellar_evidence where site_id=${scope.siteId} and ${joint})`;
-  const erase = action === "removeWithReadings";
   const rows = await db
     .update(evidence)
     .set({
-      withdrawnAt: sql`case when source='photo' or ${erase ? 1 : 0} or ready_at is null then coalesce(withdrawn_at,CURRENT_TIMESTAMP) else withdrawn_at end`,
-      detailsJson: sql`case when source='reading' and ${erase ? 1 : 0} then json_remove(details_json,'$.result')
-    when source='photo' and ${action === "withdraw" ? 0 : 1} and json_extract(details_json,'$.removal') is null then json_set(details_json,'$.removal','pending')
-    else details_json end`,
+      withdrawnAt: sql`coalesce(withdrawn_at,CURRENT_TIMESTAMP)`,
+      detailsJson: sql`case when source='reading' then json_remove(details_json,'$.result')
+        when json_extract(details_json,'$.removal') is null then json_set(details_json,'$.removal','pending')
+        else details_json end`,
     })
     .where(
       and(
         visible,
         reviewed,
-        sql`exists(select 1 from cellar_evidence where ${target})`,
+        sql`exists(select 1 from cellar_evidence where site_id=${scope.siteId} and id=${photoId} and source='photo' and ready_at is not null)`,
         sql`(id=${photoId} or (${joint}))`,
       ),
     )
     .returning({ id: evidence.id });
   if (!rows.some((row) => row.id === photoId)) throw new ChangeError("reviewChanged");
-  if (action !== "withdraw") await finishRemoval(ctx, photoId);
+  await finishRemoval(ctx, photoId);
   return { photoId };
 }
 
-async function finishRemoval({ db, scope, bucket }: MediaContext, id?: string) {
+// Withdrawn originals keep their history. Expired lookups leave no record.
+// One failed storage operation must not prevent work on the rest of the batch.
+export async function finishRemoval(
+  { db, scope, bucket }: MediaContext,
+  id?: string,
+): Promise<void> {
   const pendingRemoval = and(
     inPersonalCellar(scope, evidence.siteId),
-    eq(evidence.source, "photo"),
     isNotNull(evidence.withdrawnAt),
-    sql`json_extract(details_json,'$.removal')='pending'`,
+    sql`(source='lookup' or (source='photo' and ((ready_at is null and upload_id is not null)
+       or json_extract(details_json,'$.removal')='pending')))`,
     id === undefined ? undefined : eq(evidence.id, id),
   );
+  let failure: Error | undefined;
   for (const row of await db.select().from(evidence).where(pendingRemoval).limit(16)) {
-    await bucket.delete(objectKey(row));
-    await db
-      .update(evidence)
-      .set({ detailsJson: sql`json_set(details_json,'$.removal','removed')` })
-      .where(and(pendingRemoval, eq(evidence.id, row.id)));
+    const target = and(pendingRemoval, eq(evidence.id, row.id));
+    const key = objectKey(row);
+    try {
+      if (row.uploadId !== null) await abortUpload(bucket, key, row.uploadId);
+      if (!(await db.select({ id: evidence.id }).from(evidence).where(target).get())) continue;
+      await bucket.delete(key);
+      if (row.source === "lookup") await db.delete(evidence).where(target);
+      else if (row.readyAt === null)
+        await db.update(evidence).set({ uploadId: null }).where(target);
+      else
+        await db
+          .update(evidence)
+          .set({ detailsJson: sql`json_set(details_json,'$.removal','removed')` })
+          .where(target);
+    } catch (error) {
+      failure ??= error instanceof Error ? error : new Error("Photo removal failed");
+    }
   }
+  if (failure !== undefined) throw failure;
 }
 
 function validateCaptureFiles(files: readonly Photo[]): void {
@@ -581,13 +599,12 @@ async function manifest(
   purpose: "retain" | "find",
   requestId: string,
   origin: "codex" | "browser",
-  guide?: CapturePlan,
+  guide: CapturePlan,
 ) {
-  if (guide && purpose === "find" && !freshLookup(requestId)) throw new ChangeError("unavailable");
-  if (guide && parent === null && (guide.append || guide.version !== null))
+  if (purpose === "find" && !freshLookup(requestId)) throw new ChangeError("unavailable");
+  if (parent === null && (guide.append || guide.replaceId !== undefined || guide.version !== null))
     throw new ChangeError("invalid");
   validateCaptureFiles(files);
-  if (purpose === "find" && parent !== null) throw new ChangeError("invalid");
   const details: string[] = [];
   for (const file of files) {
     const bytes = await file.arrayBuffer();
@@ -604,10 +621,10 @@ async function manifest(
       throw new HTTPException(415);
     details.push(
       JSON.stringify(
-        photo.parse({
+        photoManifest.parse({
           parent,
           guide,
-          origin: guide ? origin : undefined,
+          origin,
           lookup: purpose === "find",
           contentType: file.type,
           size: file.size,

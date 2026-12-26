@@ -1,15 +1,37 @@
 // oxlint-disable import/max-dependencies -- Exercise temporary and retained HTTP, MCP and storage paths.
 import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
-import { programWrite } from "../shared/cellar-change.ts";
-import { writeChange, previewChange } from "./cellar-writer.ts";
+import { cellarWrite } from "../shared/cellar-change.ts";
+import { writeChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { stagePhotos, loadPhoto, expireUploads } from "./cellar-media.ts";
+import { stagePhotos, loadPhoto } from "./cellar-media.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { ReadingWorkflow } from "./cellar-reading.ts";
-import { bottleClaim, files, fixture, pngs } from "./cellar-media-support.ts";
+import { labelExtractionFixture } from "../test/label-extraction.ts";
+import { publishReading, type ReadingWorkflow } from "./cellar-reading.ts";
+import { cleanup, bottleClaim, files, fixture, pngs, skipReading } from "./cellar-media-support.ts";
+await test("a pre-cutover skip-reading upload can finish once and still serve its original", async (t) => {
+  let offline = true;
+  const { ctx, raw, storage } = fixture(t, {
+    beforePart() {
+      if (offline) throw new Error("offline");
+    },
+  });
+  const id = crypto.randomUUID();
+  const send = async () => stagePhotos(ctx, id, files, null, "retain", skipReading);
+  await assert.rejects(send(), /offline/u);
+  raw.exec("update cellar_evidence set details_json=json_set(details_json,'$.guide.mode','keep')");
+  offline = false;
+  const saved = await send();
+  assert.equal(saved.selection.readingId, null);
+  assert.deepEqual(await send(), saved);
+  for (const [i, key] of saved.evidenceIds.entries()) {
+    assert.deepEqual((await loadPhoto(ctx, key)).bytes, await files[i]?.arrayBuffer());
+  }
+  assert.equal(storage.counts.completed, files.length);
+});
+
 await test("a lost completion hides both photos until retry and keeps ordered identity across filename changes", async (t) => {
   let lose = true;
   const { ctx, raw, storage, read } = fixture(t, {
@@ -21,16 +43,21 @@ await test("a lost completion hides both photos until retry and keeps ordered id
     },
   });
   const id = crypto.randomUUID();
-  await assert.rejects(stagePhotos(ctx, id, files), /lost/u);
+  await assert.rejects(stagePhotos(ctx, id, files, null, "retain", skipReading), /lost/u);
   assert.deepEqual((await read(["evidence"])).data.evidence, []);
   const saved = await stagePhotos(
     ctx,
     id,
     files.map((f) => new File([f], "renamed.png", { type: f.type })),
+    null,
+    "retain",
+    skipReading,
   );
-  assert.deepEqual(await stagePhotos(ctx, id, files), saved);
+  assert.deepEqual(await stagePhotos(ctx, id, files, null, "retain", skipReading), saved);
   assert.equal(storage.counts.completed, 2);
-  await assert.rejects(stagePhotos(ctx, id, files.toReversed()), { message: "retryConflict" });
+  await assert.rejects(stagePhotos(ctx, id, files.toReversed(), null, "retain", skipReading), {
+    message: "retryConflict",
+  });
   const { data } = await read(["evidence"]);
   assert.deepEqual(
     data.evidence?.map((r) => r.id),
@@ -45,12 +72,19 @@ await test("a lost completion hides both photos until retry and keeps ordered id
 await test("the newest photo brings its submission first without reordering views or guessing ties", async (t) => {
   const { ctx, raw, read } = fixture(t);
   const captures = [
-    await stagePhotos(ctx, crypto.randomUUID(), files),
-    await stagePhotos(ctx, crypto.randomUUID(), files),
+    await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading),
+    await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading),
   ].toSorted((a, b) => (a.captureId < b.captureId ? -1 : 1));
   const [first, second] = captures;
   assert.ok(first && second);
-  const extra = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), second.captureId);
+  const extra = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    second.captureId,
+    "retain",
+    { ...skipReading, append: true, version: second.evidenceIds[0] ?? null },
+  );
   const time = raw.prepare("UPDATE cellar_evidence SET recorded_at=? WHERE capture_id=?");
   time.run("2026-12-22 10:30:00", first.captureId);
   time.run("2026-12-21 08:00:00", second.captureId);
@@ -83,7 +117,14 @@ await test("the newest photo brings its submission first without reordering view
 });
 await test("missing, altered and revoked originals cannot be served", async (t) => {
   const { ctx, raw, storage } = fixture(t);
-  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const { evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
   const [a, b] = evidenceIds;
   assert.ok(a !== undefined && b !== undefined);
   const key = "sites/personal/cellar/" + a;
@@ -100,13 +141,13 @@ await test("expiry fences in-flight completion and cannot remove a published ori
   let expire = false;
   const { ctx, storage, read } = fixture(t, {
     async beforeComplete() {
-      if (expire) await expireUploads(ctx, "2099-01-01");
+      if (expire) await cleanup(ctx, "2099-01-01");
     },
   });
-  const saved = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const saved = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading);
   expire = true;
-  await assert.rejects(stagePhotos(ctx, crypto.randomUUID(), files));
-  await expireUploads(ctx, "2099-01-01");
+  await assert.rejects(stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading));
+  await cleanup(ctx, "2099-01-01");
   assert.equal(storage.objects.size, 2);
   assert.deepEqual(
     (await read(["evidence"])).data.evidence?.map((r) => r.id),
@@ -116,7 +157,7 @@ await test("expiry fences in-flight completion and cannot remove a published ori
 await test("browser upload requires explicit multipart bytes and owner authority", async (t) => {
   const { env, storage } = fixture(t);
   const app = cellarRoutes(async () => []);
-  const post = async (file: File | string, user = "Alice") => {
+  const post = async (file: File | string, user = "Alice", mode = "skip") => {
     const body = new FormData();
     body.append("files", file);
     return app.request(
@@ -126,6 +167,7 @@ await test("browser upload requires explicit multipart bytes and owner authority
         headers: {
           "x-dev-user": user,
           "x-cellar-purpose": "retain",
+          "x-cellar-plan": JSON.stringify({ mode, append: false, version: null }),
           "x-cellar-request-id": crypto.randomUUID(),
         },
         body,
@@ -136,6 +178,7 @@ await test("browser upload requires explicit multipart bytes and owner authority
   const first = files[0];
   assert.ok(first);
   assert.equal((await post(first, "Bob")).status, 403);
+  assert.equal((await post(first, "Alice", "keep")).status, 400);
   assert.equal((await post("https://example.invalid/x")).status, 400);
   assert.equal(
     (await post(new File(["not an image"], "x.png", { type: "image/png" }))).status,
@@ -147,20 +190,26 @@ await test("browser upload requires explicit multipart bytes and owner authority
 
 await test("browser and Codex claim a submission once across keys, quantity differences and further angles", async (t) => {
   const { ctx, raw, read } = fixture(t);
-  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
   const stock = { kind: "create", type: "bottle", fields: {} };
   const location = { kind: "create", type: "location", fields: { name: "New" } };
-  const writer = { ...ctx, run: async () => [stock, stock, location] };
+  const writer = { ...ctx, client: "mcp" as const };
   const browser = bottleClaim(captureId);
-  const codex = programWrite.parse({
+  const codex = cellarWrite.parse({
     expectedRevision: "r1",
     captureId,
-    datasets: [],
-    code: "reviewed",
+    actions: [{ ...stock, quantity: 2 }, location],
     requestId: crypto.randomUUID(),
   });
   const [first, second] = await Promise.allSettled([
-    writeChange(writer, browser),
+    writeChange(ctx, browser),
     writeChange(writer, codex),
   ]);
   const won = first.status === "fulfilled" ? first : second;
@@ -171,7 +220,7 @@ await test("browser and Codex claim a submission once across keys, quantity diff
   const bottleIds = winner.created.filter((e) => e.type === "bottle").map((e) => e.id);
   const conflict = {
     message: "captureClaimed",
-    winner: { operationId: winner.operationId, bottleIds },
+    winner: { operationId: winner.operationId, bottleIds, createdCount: bottleIds.length },
   };
   assert.ok(lost.reason instanceof Error);
   assert.equal(lost.reason.message, conflict.message);
@@ -192,7 +241,11 @@ await test("browser and Codex claim a submission once across keys, quantity diff
     raw.prepare("select count(*) n from cellar_locations where name='New'").get()?.["n"],
     bottleIds.length === 2 ? 1 : 0,
   );
-  await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), captureId);
+  await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), captureId, "retain", {
+    ...skipReading,
+    append: true,
+    version: evidenceIds[0] ?? null,
+  });
   assert.deepEqual(
     await writeChange(writer, first.status === "fulfilled" ? browser : codex),
     winner,
@@ -209,25 +262,23 @@ await test("browser and Codex claim a submission once across keys, quantity diff
   );
 });
 
-await test("review binds the exact capture and a failed final action cannot consume it", async (t) => {
+await test("a failed final action cannot consume a capture and a settled key pins it", async (t) => {
   const { ctx, raw } = fixture(t);
-  const a = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const b = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const a = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading);
+  const b = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading);
   const request = bottleClaim(a.captureId);
-  const { result } = await previewChange(ctx, request);
-  const reviewed = { ...request, expectedEffects: result.effectsKey };
-  await assert.rejects(writeChange(ctx, { ...reviewed, captureId: b.captureId }), {
-    message: "reviewChanged",
-  });
-  await assert.rejects(writeChange(ctx, { ...reviewed, captureId: crypto.randomUUID() }), {
-    message: "unavailable",
+  await assert.rejects(writeChange(ctx, { ...request, captureId: crypto.randomUUID() }), {
+    message: "stale",
   });
   raw.exec(
     "CREATE TRIGGER fail_photo BEFORE INSERT ON cellar_bottles BEGIN SELECT RAISE(ABORT,'failed');END",
   );
-  await assert.rejects(writeChange(ctx, reviewed));
+  await assert.rejects(writeChange(ctx, request));
   raw.exec("DROP TRIGGER fail_photo");
-  assert.equal((await writeChange(ctx, reviewed)).changed, 1);
+  assert.equal((await writeChange(ctx, request)).changed, 1);
+  await assert.rejects(writeChange(ctx, { ...request, captureId: b.captureId }), {
+    message: "retryConflict",
+  });
 });
 
 await test("revoking membership during multipart completion prevents publication and leaves recoverable ownership", async (t) => {
@@ -237,7 +288,9 @@ await test("revoking membership during multipart completion prevents publication
     },
   });
   const id = crypto.randomUUID();
-  await assert.rejects(stagePhotos(ctx, id, files.slice(0, 1)), { message: "unavailable" });
+  await assert.rejects(stagePhotos(ctx, id, files.slice(0, 1), null, "retain", skipReading), {
+    message: "unavailable",
+  });
   assert.equal(
     raw
       .prepare(
@@ -249,7 +302,7 @@ await test("revoking membership during multipart completion prevents publication
   raw.exec(
     "INSERT INTO site_memberships(site_id,user_id,role) VALUES('personal','person','owner')",
   );
-  const result = await stagePhotos(ctx, id, files.slice(0, 1));
+  const result = await stagePhotos(ctx, id, files.slice(0, 1), null, "retain", skipReading);
   assert.equal(result.evidenceIds.length, 1);
   assert.equal(storage.counts.completed, 1);
 });
@@ -267,9 +320,7 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
         headers: {
           "x-dev-user": "Alice",
           "x-cellar-request-id": planned ? lookupId() : crypto.randomUUID(),
-          ...(planned
-            ? { "x-cellar-plan": JSON.stringify({ mode: "keep", append: false, version: null }) }
-            : {}),
+          ...(planned ? { "x-cellar-plan": JSON.stringify(skipReading) } : {}),
           "x-cellar-purpose": purpose,
         },
         body,
@@ -290,7 +341,7 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
     raw.prepare("select count(*) n from cellar_evidence where source='lookup'").get()?.["n"],
     2,
   );
-  await expireUploads(ctx, "2099-01-01");
+  await cleanup(ctx, "2099-01-01");
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
 
@@ -326,7 +377,14 @@ function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingW
 await test("retired draft requests cannot mutate stock or notes through HTTP or MCP", async (t) => {
   const { ctx, env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);
-  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const { captureId } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
   const proposal = {
     intent: "add",
     locationId: null,
@@ -365,13 +423,21 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
     JSON.stringify((await list()).tools),
     /saveForLater|baseReviewId|baseProgress/u,
   );
-  const response = await send(original);
+  assert.equal((await send(original)).status, 400);
+  assert.equal((await call("cellar.write", original)).isError, true);
+  const direct = {
+    requestId: original.requestId,
+    expectedRevision: "r1",
+    captureId,
+    actions: [{ kind: "create", type: "bottle", quantity: 6, fields: { beverageId: "wine" } }],
+  };
+  const response = await send(direct);
   assert.equal(response.status, 200);
   const ack = await response.json();
   assert.partialDeepStrictEqual(ack, { changed: 6 });
-  assert.deepEqual(await (await send(original)).json(), ack);
+  assert.deepEqual(await (await send(direct)).json(), ack);
   assert.equal(
-    (await send({ ...original, intake: { captureId, proposal, note: "changed" } })).status,
+    (await send({ ...direct, actions: [{ kind: "create", type: "bottle", fields: {} }] })).status,
     409,
   );
   assert.equal(count(), Number(before) + 1);
@@ -382,9 +448,8 @@ await test("browser to MCP intake works without a reader and the old transfer en
   const { app, call, list } = mediaClient(env);
   const { tools } = await list();
   const write = tools.find((tool) => tool.name === "cellar.write");
-  assert.ok(write?.inputSchema.properties?.["intake"]);
-  assert.ok(write.inputSchema.properties["media"]);
-  assert.match(JSON.stringify(write.inputSchema.properties["media"]), /retain/u);
+  assert.ok(write?.inputSchema.properties?.["actions"]);
+  assert.doesNotMatch(JSON.stringify(write.inputSchema), /intake|media|retain/u);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|recogniseLabels/u);
   assert.equal(write.annotations?.openWorldHint, false);
   const transfer = await app.request(
@@ -405,7 +470,7 @@ await test("browser to MCP intake works without a reader and the old transfer en
         "x-dev-user": "Alice",
         "x-cellar-purpose": "retain",
         "x-cellar-request-id": crypto.randomUUID(),
-        "x-cellar-plan": JSON.stringify({ mode: "keep", append: false, version: null }),
+        "x-cellar-plan": JSON.stringify(skipReading),
       },
     },
     env,
@@ -425,14 +490,16 @@ await test("browser to MCP intake works without a reader and the old transfer en
   const request = {
     requestId: crypto.randomUUID(),
     expectedRevision: revision,
-    intake: {
-      captureId,
-      proposal: {
-        intent: "add",
-        locationId: null,
-        groups: [{ selectionVersion: version, beverage: "wine", bottles: [{ quantity: 6 }] }],
+    captureId,
+    actions: [
+      {
+        kind: "create",
+        type: "bottle",
+        selectionVersion: version,
+        quantity: 6,
+        fields: { beverageId: "wine" },
       },
-    },
+    ],
   };
   const saved = await call("cellar.write", request);
   assert.partialDeepStrictEqual(saved.structuredContent, { changed: 6 });
@@ -461,16 +528,25 @@ await test("browser to MCP intake works without a reader and the old transfer en
 
 await test("MCP reads a browser selection once and keeps it only on request", async (t) => {
   const { env, ctx, storage, raw } = fixture(t);
-  const { captureId, evidenceIds } = await stagePhotos(ctx, lookupId(), files, null, "find", {
-    mode: "keep",
-    append: false,
-    version: null,
-  });
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    lookupId(),
+    files,
+    null,
+    "find",
+    skipReading,
+  );
   const originals = new Map(storage.objects);
   const launched: string[] = [];
   const { call, list, guest } = mediaClient(env, {
     async createBatch({ instances }) {
       launched.push(...instances.map((r) => r.id));
+      for (const { id } of instances)
+        await publishReading(ctx, id, async () => ({
+          model: "fixture",
+          extractorId: "fixture-v1",
+          result: labelExtractionFixture(),
+        }));
       return { created: instances, errors: [] };
     },
   });
@@ -530,25 +606,34 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   assert.deepEqual(launched, []);
   const receipt = await call("cellar.recognise", media);
   const { readingId } = z.object({ readingId: z.uuid() }).parse(receipt.structuredContent);
-  assert.deepEqual(receipt.structuredContent, { captureId, readingId });
-  assert.deepEqual(await call("cellar.recognise", media), receipt);
-  assert.equal(
-    (await call("cellar.recognise", { ...media, requestId: crypto.randomUUID() })).isError,
-    true,
-  );
-  const pending = { evidenceIds, reading: { id: readingId, status: "pending" }, bottles: [] };
-  assert.partialDeepStrictEqual(await review(), { result: { ...pending, temporary: true } });
+  assert.partialDeepStrictEqual(receipt.structuredContent, {
+    captureId,
+    readingId,
+    result: { reading: { id: readingId, status: "ready" } },
+  });
+  for (const args of [media, { ...media, requestId: crypto.randomUUID() }])
+    assert.partialDeepStrictEqual((await call("cellar.recognise", args)).structuredContent, {
+      captureId,
+      readingId,
+      result: { reading: { id: readingId, status: "ready" } },
+    });
+  const ready = { evidenceIds, reading: { id: readingId, status: "ready" }, bottles: [] };
+  assert.partialDeepStrictEqual(await review(), { result: { ...ready, temporary: true } });
   const photo = { evidenceId: evidenceIds[0], size: "original" };
   assert.equal((await call("cellar.view_photo", photo)).isError, true);
-  const keep = async () => offline.call("cellar.write", { media: { retain: captureId } });
+  const params = { captureId, version, evidenceIds, readingId };
+  assert.equal(
+    (await offline.call("cellar.keep_photos", { ...params, readingId: null })).isError,
+    true,
+  );
+  const keep = async () => offline.call("cellar.keep_photos", params);
   const kept = await keep();
-  assert.partialDeepStrictEqual(kept.structuredContent, {
-    media: { captureId },
-    revision,
-    changed: 0,
-  });
+  assert.deepEqual(kept.structuredContent, params);
   assert.deepEqual(await keep(), kept);
-  assert.partialDeepStrictEqual(await review(), { result: { ...pending, temporary: false } });
+  assert.partialDeepStrictEqual(await review(), {
+    revision,
+    result: { ...ready, temporary: false },
+  });
   assert.partialDeepStrictEqual((await call("cellar.view_photo", photo)).structuredContent, photo);
   assert.deepEqual(launched, [readingId]);
   assert.equal(guest.mock.callCount(), 0);
@@ -562,13 +647,21 @@ await test("MCP reads a browser selection once and keeps it only on request", as
 
 await test("MCP photo viewing exposes only retained bytes and never starts recognition", async (t) => {
   const { ctx, env, read } = fixture(t);
-  const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
-  const lookup = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
+  const { evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const lookup = await stagePhotos(ctx, lookupId(), files, null, "find", skipReading);
   const launch = t.mock.fn(async () => assert.fail("Unexpected reader"));
   const { call, list } = mediaClient(env, { createBatch: launch });
   const { tools } = await list();
   assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
     "cellar.import_photos",
+    "cellar.keep_photos",
     "cellar.read",
     "cellar.recognise",
     "cellar.view_photo",
@@ -667,7 +760,7 @@ for (const restored of [true, false]) {
       assert.ok(receipt.selection);
       assert.equal(receipt.selection.readingId !== null, restored);
       assert.deepEqual(await (await send(!restored)).json(), receipt);
-      assert.equal((await send(false, "keep")).status, 409);
+      assert.equal((await send(false, "skip")).status, 409);
       assert.deepEqual(launched, restored ? [receipt.selection.readingId] : []);
       assert.equal(storage.objects.size, files.length);
     },
@@ -686,7 +779,7 @@ await test("native MCP import pins ordered bytes, isolates the photo action and 
   assert.partialDeepStrictEqual(tool, { _meta: { "openai/fileParams": ["photos"] } });
   assert.equal(tool?.annotations?.readOnlyHint, false);
   assert.equal(tool.annotations.openWorldHint, true);
-  assert.deepEqual(tool.inputSchema.required?.toSorted(), ["photos", "purpose", "requestId"]);
+  assert.deepEqual(tool.inputSchema.required?.toSorted(), ["photos", "requestId"]);
   assert.partialDeepStrictEqual(tool.inputSchema.properties?.["photos"], {
     type: "array",
     minItems: 1,
@@ -752,7 +845,6 @@ await test("temporary native views can be kept then extended with one angle with
     (
       await call("cellar.import_photos", {
         requestId: lookupId(),
-        purpose: "find",
         photos: nativePhotos.slice(0, 1),
       })
     ).structuredContent,
@@ -760,10 +852,8 @@ await test("temporary native views can be kept then extended with one angle with
   const { captureId, evidenceIds } = saved;
   const view = { evidenceId: evidenceIds[0], size: "original" };
   assert.equal((await call("cellar.view_photo", view)).isError, true);
-  assert.equal(
-    (await call("cellar.write", { media: { retain: captureId } })).structuredContent?.["changed"],
-    0,
-  );
+  const keep = { captureId, version: evidenceIds[0], evidenceIds, readingId: null };
+  assert.deepEqual((await call("cellar.keep_photos", keep)).structuredContent, keep);
   const target = { captureId, version: evidenceIds[0], action: "append" };
   const request = {
     requestId: crypto.randomUUID(),
@@ -838,7 +928,7 @@ await test("native import rejects unsafe batches before fetching and never echoe
     {
       purpose: "find",
       requestId: lookupId(),
-      target: { action: "replace", version: null, captureId: crypto.randomUUID() },
+      target: { action: "append", version: null, captureId: crypto.randomUUID() },
     },
     { recogniseLabels: true },
     { code: "()=>[]" },
@@ -915,13 +1005,7 @@ await test("native HEIF uses the container brand even when the file metadata dis
 await test("Find also rejects future request IDs against the database clock at publication", async (t) => {
   const { ctx, raw } = fixture(t);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 120000 });
-  await assert.rejects(
-    stagePhotos(ctx, lookupId(), files, null, "find", {
-      mode: "keep",
-      append: false,
-      version: null,
-    }),
-  );
+  await assert.rejects(stagePhotos(ctx, lookupId(), files, null, "find", skipReading));
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where ready_at is not null").get()?.["n"],
     0,
@@ -951,4 +1035,68 @@ await test("one failed native download aborts an outstanding sibling before stor
   assert.ok(aborted);
   assert.equal(storage.counts.created, 0);
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+});
+
+await test("a native temporary follow-up and one-angle retake keep only the chosen files and never return a partial receipt", async (t) => {
+  const { env, ctx, storage, read } = fixture(t);
+  const { call } = mediaClient(env);
+  const fetched = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: URL) => new Response(files[Number(url.pathname.slice(1))]),
+  );
+  const uploadId = lookupId();
+  const original = uploadReceipt.parse(
+    (
+      await call("cellar.import_photos", {
+        requestId: uploadId,
+        photos: nativePhotos,
+      })
+    ).structuredContent,
+  );
+  const { captureId, evidenceIds } = original;
+  const target = {
+    captureId,
+    version: evidenceIds[0],
+    action: "replace",
+    replaceId: evidenceIds[0],
+  };
+  const retake = uploadReceipt.parse(
+    (
+      await call("cellar.import_photos", {
+        requestId: lookupId(),
+        photos: nativePhotos.slice(0, 1),
+        target,
+      })
+    ).structuredContent,
+  );
+  assert.equal(fetched.mock.callCount(), 3);
+  assert.deepEqual(retake.selection?.ids, [retake.evidenceIds[0], evidenceIds[1]]);
+  assert.deepEqual((await read(["evidence"])).data.evidence, []);
+  const more = uploadReceipt.parse(
+    (
+      await call("cellar.import_photos", {
+        requestId: lookupId(),
+        photos: nativePhotos.slice(1),
+        purpose: "retain",
+        target: { captureId, version: retake.evidenceIds[0], action: "append" },
+      })
+    ).structuredContent,
+  );
+  assert.equal(fetched.mock.callCount(), 4);
+  assert.equal(storage.counts.completed, 4);
+  await cleanup(ctx, "2999-01-01");
+  const recovered = await call("cellar.read", { review: { uploadId } });
+  assert.deepEqual(recovered.structuredContent?.["result"], { status: "withdrawn" });
+  assert.equal(fetched.mock.callCount(), 4);
+  assert.equal(storage.objects.size, 3);
+  assert.deepEqual(more.selection?.ids, [
+    retake.evidenceIds[0],
+    evidenceIds[1],
+    more.evidenceIds[0],
+  ]);
+  assert.deepEqual(
+    (await read(["evidence"])).data.evidence?.map((p) => p.id).toSorted(),
+    more.selection?.ids.toSorted(),
+  );
 });

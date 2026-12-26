@@ -1,16 +1,17 @@
 import { cellarEvidence as evidence } from "@chikachow/booze-db";
 import {
-  overtaken,
-  head,
+  authorisedReading,
+  readingSelection,
+  knownReadingInputs,
+  exactSelection,
   latestReading,
-  managedIntent,
   nextSequence,
-  selected,
 } from "./cellar-selection.ts";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { inPersonalCellar, cellarPermissionGuard } from "./api/auth.ts";
+import { requireOpen } from "./maintenance.ts";
 import { ChangeError } from "./cellar-effects.ts";
 import { bytesToBase64, available, viewPhoto, type MediaContext } from "./cellar-media.ts";
 
@@ -21,13 +22,10 @@ import {
   type BottleExtractorStepResult,
 } from "./bottle-ocr.ts";
 
-import { viewIds } from "../shared/cellar-capture.ts";
 export const readingRequest = z.strictObject({
   requestId: z.uuid(),
   recogniseLabels: z.literal(true),
-  version: z.uuid().optional(),
-  predecessor: z.uuid().nullable().optional(),
-  evidenceIds: viewIds,
+  ...readingSelection,
 });
 export type ReadingWorkflow = {
   createBatch(input: { instances: { id: string; params: { readingId: string } }[] }): Promise<{
@@ -35,7 +33,35 @@ export type ReadingWorkflow = {
     errors: { id?: string; code: number }[];
   }>;
 };
-const intent = z.object({ evidenceIds: viewIds, ownerId: z.string(), ...managedIntent });
+// Pending jobs can predate versioned selections. Auto-started readings
+// have no predecessor. Neither changes what a new request must supply.
+const intent = z
+  .object({
+    ownerId: z.string(),
+    ...readingSelection,
+    temporarySince: z.string().nullable().optional(),
+  })
+  .partial({ version: true, predecessor: true });
+async function photoCapture({ db, scope }: MediaContext, ids: string[]) {
+  const photos = await db
+    .select({ captureId: evidence.captureId })
+    .from(evidence)
+    .where(
+      and(
+        inPersonalCellar(scope, evidence.siteId),
+        available,
+        sql`id in (select value from json_each(${JSON.stringify(ids)}))`,
+      ),
+    );
+  const captureId = photos[0]?.captureId;
+  if (
+    typeof captureId !== "string" ||
+    photos.length !== ids.length ||
+    photos.some((p) => p.captureId !== captureId)
+  )
+    throw new ChangeError("unavailable");
+  return captureId;
+}
 async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRequest>) {
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
@@ -53,78 +79,77 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
       )
       .get();
   const existing = await find();
-  if (existing) return existing;
-  const photos = await db
-    .select({ captureId: evidence.captureId })
-    .from(evidence)
-    .where(
-      and(
-        inPersonalCellar(scope, evidence.siteId),
-        available,
-        sql`id in (select value from json_each(${JSON.stringify(input.evidenceIds)}))`,
-      ),
-    );
-  const captureId = photos[0]?.captureId;
-  if (
-    typeof captureId !== "string" ||
-    photos.length !== input.evidenceIds.length ||
-    photos.some((p) => p.captureId !== captureId)
-  )
-    throw new ChangeError("unavailable");
-  const current = await selected(ctx, captureId);
-  if (
-    current?.version !== input.version ||
-    (current &&
-      (input.predecessor === undefined ||
-        JSON.stringify(current.ids) !== JSON.stringify(input.evidenceIds)))
-  )
-    throw new ChangeError("stale");
-  // A live attempt occupies the slot. Only a terminal predecessor or an
-  // empty slot admits another request for this exact selection.
-  const predecessor = sql`(select case when ready_at is not null or json_extract(details_json,'$.failed')=1 then id else 'pending' end from cellar_evidence where site_id=${siteId} and capture_id=${captureId} and source='reading' and ${latestReading} limit 1)`;
+  if (existing) return { row: existing, replay: true };
+  const captureId = await photoCapture(ctx, input.evidenceIds);
+  const { version, predecessor, evidenceIds } = input;
+  // A fresh request can join a pending or successful attempt. Only a
+  // failed predecessor admits a retry on the same ordered views.
+  const reusable = async () =>
+    db
+      .select()
+      .from(evidence)
+      .where(
+        and(
+          inPersonalCellar(scope, evidence.siteId),
+          eq(evidence.captureId, captureId),
+          eq(evidence.source, "reading"),
+          latestReading,
+          sql`json_extract(details_json,'$.version')=${version} and json_extract(details_json,'$.evidenceIds')=${JSON.stringify(evidenceIds)} and json_extract(details_json,'$.failed') is not 1`,
+        ),
+      )
+      .get();
+  const active = await reusable();
+  if (active) return { row: active, replay: false };
+  const failed = sql`(select case when json_extract(details_json,'$.failed')=1 then id else 'active' end from cellar_evidence where site_id=${siteId} and capture_id=${captureId} and source='reading' and ${latestReading} limit 1)`;
+  const details = JSON.stringify({ evidenceIds, ownerId, version, predecessor, temporary: true });
+  // A lookup follows its photos' clock. When all views were already
+  // kept, the first request starts a day of its own, shared by retries.
+  const temporarySince = sql`case when not exists(
+    select 1 from cellar_evidence p where p.site_id=${siteId} and p.source='lookup'
+    and p.id in (select value from json_each(${JSON.stringify(evidenceIds)})))
+    then coalesce((select json_extract(details_json,'$.temporarySince') from cellar_evidence
+      where site_id=${siteId} and id=${predecessor}),CURRENT_TIMESTAMP) end`;
   try {
     await db.batch([
       cellarPermissionGuard(
         db,
         scope,
-        sql`${head(siteId, captureId)} is ${current?.version ?? null} and ${current ? sql`${predecessor} is ${input.predecessor ?? null}` : sql`1`}`,
+        sql`${exactSelection(siteId, captureId, version, evidenceIds)} and ${failed} is ${predecessor}`,
       ),
+      // Expiry of the retry must not put its failed predecessor back in use.
       db
         .update(evidence)
-        .set({ detailsJson: sql`json_set(details_json,'$.failed',json('true'))` })
-        .where(overtaken(siteId, captureId)),
+        .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+        .where(
+          sql`site_id=${siteId} and capture_id=${captureId} and id=${predecessor} and source='reading'`,
+        ),
       db.insert(evidence).values({
         siteId,
-        // Expiry can win between the input lookup and this transaction.
-        source: sql`case when (select count(*) from cellar_evidence where site_id=${siteId} and capture_id=${captureId} and ready_at is not null and withdrawn_at is null and source in ('photo','lookup') and id in (select value from json_each(${JSON.stringify(input.evidenceIds)})))=${input.evidenceIds.length} then 'reading' end`,
+        source: "reading",
         captureId,
         requestFingerprint: fingerprint,
         ordinal: 0,
         sequence: nextSequence(siteId, captureId),
-        detailsJson: JSON.stringify({
-          evidenceIds: input.evidenceIds,
-          ownerId,
-          version: current?.version,
-          predecessor: input.predecessor,
-        }),
+        detailsJson: sql`json_set(${details},'$.temporarySince',${temporarySince})`,
       }),
     ]);
-  } catch (error) {
+  } catch {
     if (!(await find())) {
-      if (current) throw new ChangeError("stale");
-      throw error;
+      const winner = await reusable();
+      if (winner) return { row: winner, replay: false };
+      throw new ChangeError("stale");
     }
   }
-  return find();
+  return { row: await find(), replay: true };
 }
 
 type DispatchContext = MediaContext & { defer?: (task: Promise<void>) => boolean };
 export async function dispatch(
   ctx: DispatchContext,
   workflow: ReadingWorkflow | undefined,
-  id?: string | null,
+  id: string | null,
 ): Promise<void> {
-  if (id === undefined || id === null || !workflow) return;
+  if (id === null || !workflow) return;
   const job = (async () => {
     try {
       await launchPending(ctx, workflow, id);
@@ -140,14 +165,14 @@ export async function requestReading(
   workflow: ReadingWorkflow,
   input: z.infer<typeof readingRequest>,
 ): Promise<{ captureId: string; readingId: string }> {
-  const row = await reserveReading(ctx, input);
+  const { row, replay } = await reserveReading(ctx, input);
   if (!row || row.captureId === null || row.detailsJson === null || row.withdrawnAt !== null)
     throw new ChangeError("unavailable");
+  if (row.source !== "reading") throw new ChangeError("retryConflict");
   const prior = intent.parse(JSON.parse(row.detailsJson));
   if (
-    row.source !== "reading" ||
     prior.version !== input.version ||
-    prior.predecessor !== input.predecessor ||
+    (replay && prior.predecessor !== input.predecessor) ||
     JSON.stringify(prior.evidenceIds) !== JSON.stringify(input.evidenceIds)
   )
     throw new ChangeError("retryConflict");
@@ -167,7 +192,7 @@ export async function launchPending(
     eq(evidence.source, "reading"),
     isNull(evidence.readyAt),
     isNull(evidence.withdrawnAt),
-    latestReading,
+    authorisedReading,
     sql`json_extract(details_json,'$.ownerId')=${scope.userId} and json_extract(details_json,'$.launched') is null and json_extract(details_json,'$.failed') is null`,
     readingId === undefined ? undefined : eq(evidence.id, readingId),
   );
@@ -202,8 +227,8 @@ function unfinished({ scope }: MediaContext, readingId: string) {
     eq(evidence.source, "reading"),
     isNull(evidence.withdrawnAt),
     isNull(evidence.readyAt),
-    sql`json_extract(details_json,'$.failed') is null`,
-    latestReading,
+    sql`json_extract(details_json,'$.failed') is null and json_extract(details_json,'$.ownerId')=${scope.userId}`,
+    authorisedReading,
   );
 }
 
@@ -241,6 +266,7 @@ export async function publishReading(
     });
   }
   if (!(await db.select({ id: evidence.id }).from(evidence).where(target).get())) return false;
+  await requireOpen(ctx.bucket);
   const { model, extractorId, result, configuration } = await read(images);
   const parsed =
     result.subjects === undefined
@@ -260,9 +286,15 @@ export async function publishReading(
     result: parsed,
   });
   if (new TextEncoder().encode(detailsJson).byteLength > 65536) throw new ChangeError("limit");
+  await requireOpen(ctx.bucket);
+  // A concurrent Keep can pin a running attempt. Retain its live decision
+  // when publishing the model output, never the earlier request snapshot.
   const updated = await db
     .update(evidence)
-    .set({ readyAt: sql`CURRENT_TIMESTAMP`, detailsJson })
+    .set({
+      readyAt: sql`CURRENT_TIMESTAMP`,
+      detailsJson: sql`json_set(${detailsJson},'$.temporary',coalesce(json_extract(details_json,'$.temporary'),0))`,
+    })
     .where(
       and(
         target,
@@ -312,6 +344,7 @@ export async function reviewReading(
         eq(evidence.id, readingId),
         eq(evidence.source, "reading"),
         isNull(evidence.withdrawnAt),
+        knownReadingInputs,
         sql`exists(select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id and p.source in ('lookup','photo') and p.ready_at is not null and p.withdrawn_at is null)`,
       ),
     )

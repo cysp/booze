@@ -1,15 +1,15 @@
-import assert from "node:assert/strict";
 import { pngs } from "../test/photos.ts";
 export { pngs };
 import type { TestContext } from "node:test";
 import { createD1Client } from "@chikachow/booze-db";
-import { browserWrite } from "../shared/cellar-change.ts";
-import type { MediaContext } from "./cellar-media.ts";
+import { cellarWrite } from "../shared/cellar-change.ts";
+import { expireUploads, finishRemoval, type MediaContext } from "./cellar-media.ts";
 import type { WriterContext } from "./cellar-writer.ts";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { multipartBucket } from "./multipart-support.ts";
 import { cellarReader } from "./cellar-reader.ts";
 const scope = { siteId: "personal", userId: "person", subject: "dev:Alice" };
+export const skipReading = { mode: "skip", append: false, version: null } as const;
 export const files = pngs.map(
   (s) =>
     new File([Uint8Array.from(atob(s), (c) => c.codePointAt(0) ?? 0)], "PRIVATE.png", {
@@ -39,7 +39,6 @@ export function fixture(
     scope,
     db,
     bucket: storage.bucket,
-    run: async () => assert.fail("Unexpected program"),
   };
   const env = {
     CELLAR_OWNER_SUBJECT: scope.subject,
@@ -53,12 +52,17 @@ export function fixture(
 export function bottleClaim(
   captureId: string | undefined,
   readingId?: string,
-): ReturnType<typeof browserWrite.parse> {
+): ReturnType<typeof cellarWrite.parse> {
   const fields = readingId === undefined ? {} : { beverageId: "wine", readingId };
-  return browserWrite.parse({
+  return cellarWrite.parse({
     requestId: crypto.randomUUID(),
     expectedRevision: "r1",
     captureId,
     actions: [{ kind: "create", type: "bottle", fields }],
   });
+}
+
+export async function cleanup(ctx: MediaContext, cutoff: string): Promise<void> {
+  await expireUploads(ctx, cutoff);
+  await finishRemoval(ctx);
 }
