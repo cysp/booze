@@ -1,4 +1,11 @@
-import { authorise, mediaCommand, type MediaAccess } from "../cellar-upload.ts";
+import {
+  authorise,
+  prepare,
+  recognise,
+  retain,
+  mediaCommand,
+  type MediaAccess,
+} from "../cellar-upload.ts";
 import { captureReview, reviewQuery } from "../cellar-review.ts";
 import { guidedChange, guidedWrite } from "../../shared/cellar-change.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -97,27 +104,41 @@ function readSchema(writable: boolean, withMedia = false) {
       })),
     });
 }
-const mediaWrite = z.strictObject({ media: mediaCommand });
-function writeSchema(enabled: boolean) {
-  const forms = enabled ? [programWrite, guidedWrite, mediaWrite] : [programWrite, guidedWrite];
+function writeForm(form: z.ZodObject) {
+  const { properties, required } = z.toJSONSchema(form, { target: "draft-7", io: "input" });
+  return { type: "object", properties, required, additionalProperties: false };
+}
+const stockWrite = z.union([programWrite, guidedWrite]);
+const stockForms = stockWrite.options.map((form) => writeForm(form));
+function writeSchema(media?: z.ZodType<z.infer<typeof mediaCommand>>) {
+  const photos = media && z.strictObject({ media });
   const input = z
     .strictObject({
       ...programWrite.shape,
       ...guidedWrite.shape,
-      ...(enabled ? mediaWrite.shape : {}),
+      ...(media ? { media } : {}),
     })
     .partial();
   return input
-    .refine((value) => forms.some((form) => form.safeParse(value).success), "Choose one write form")
-    .meta({
-      oneOf: forms.map((form) => {
-        const { properties, required } = z.toJSONSchema(form, { target: "draft-7", io: "input" });
-        return { type: "object", properties, required, additionalProperties: false };
-      }),
-    });
+    .refine(
+      (value) =>
+        value.media === undefined
+          ? stockWrite.safeParse(value).success
+          : Object.keys(value).length === 1,
+      "Choose one write form",
+    )
+    .meta({ oneOf: photos ? [...stockForms, writeForm(photos)] : stockForms });
 }
-const withUpload = writeSchema(true);
-const withoutUpload = writeSchema(false);
+const stockOnly = writeSchema();
+const keepOnly = writeSchema(retain);
+const storedPhotos = writeSchema(z.union([retain, recognise]));
+const uploadWithoutReader = writeSchema(z.union([retain, prepare]));
+const allPhotos = writeSchema(mediaCommand);
+function writeInput(media?: MediaAccess) {
+  if (!media) return stockOnly;
+  if (media.directUpload) return media.workflow ? allPhotos : uploadWithoutReader;
+  return media.workflow ? storedPhotos : keepOnly;
+}
 const readOnlyInput = readSchema(false);
 const readerWriterInput = readSchema(true);
 const reviewInput = readSchema(true, true);
@@ -217,7 +238,13 @@ export function registerCellarTools(
       "cellar.write",
       {
         description:
-          (media?.enabled === true
+          (media
+            ? "For photos already in Booze, check review first. Keep a temporary lookup only on explicit request with media:{retain:captureId}. Media commands never add stock. "
+            : "") +
+          (media?.workflow
+            ? "Reuse pending or ready readings. For an authorised label reading, Booze sends the selected photos to its recognition provider. Use media:{requestId,recogniseLabels:true,version,evidenceIds,predecessor} with the exact reviewed order and reading ID or null. Reread only on request. Retry unchanged with the same UUID. "
+            : "") +
+          (media?.directUpload === true
             ? "For explicit photo approval use media.prepare with only the helper manifest. Confirm views, destination, retention and reading first. Never send paths, proof or bytes here. Check review.uploadId on uncertainty. Media is separate from adding stock. "
             : "") +
           "For a guided addition or identification use intake with requestId and expectedRevision. Group once per beverage. Nest bottles with quantity and optional volumeMl for add, or exact unassigned bottleIds for identify. Cite source per subset. When interpreting retained photos yourself, only use an intact selection (requiresSelection false). Pin review.version ?? review.reading?.id ?? review.evidenceIds[0] as selectionVersion on each group relying on them. Supply beverage for every group. Use null only to add deliberately unidentified stock. A photo alone never authorises stock. For other changes use code. " +
@@ -234,11 +261,11 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: true,
-          openWorldHint: media?.enabled === true,
+          openWorldHint: media?.directUpload === true || media?.workflow !== undefined,
         },
-        inputSchema: media?.enabled === true ? withUpload : withoutUpload,
+        inputSchema: writeInput(media),
         outputSchema: z.strictObject({
-          ...(media?.enabled === true ? { media: z.json().optional() } : {}),
+          ...(media ? { media: z.json().optional() } : {}),
           operationId: z.string().nullable(),
           revision: z.string(),
           changed: z.int().nonnegative(),
@@ -262,7 +289,7 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
                   changed: 0,
                   created: [],
                 }
-              : await writeChange(agent, z.union([guidedWrite, programWrite]).parse(input));
+              : await writeChange(agent, stockWrite.parse(input));
           return {
             structuredContent,
             content: [{ type: "text", text: JSON.stringify(structuredContent) }],

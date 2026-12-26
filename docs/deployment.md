@@ -34,7 +34,7 @@ pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
 
 Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/scripts/cellar-move.ts) uses a private temporary database, bucket, fixture reader, SDK client and browser build without a Clerk key. It exercises the Worker with and without recognition, whole-cellar reads and guest isolation. No legacy server or Codex process is required. The release itself requires Clerk credentials. Test hosted changes only with separate authorisation and isolated bindings.
 
-Leave `CELLAR_DIRECT_UPLOAD` unset for the guided intake release. Verify the deployed configuration has no enabled grant override. The owner can upload through Booze and resume a review in MCP. Direct transfer needs [separate checks](cellar-implementation-plan.md#11-guided-intake).
+Leave `CELLAR_DIRECT_UPLOAD` unset for the guided intake release. Verify the deployed configuration has no enabled grant override. With uploads disabled in MCP, verify that `cellar.write` omits `media.prepare`, offers `retain` for existing lookups and advertises `recogniseLabels` only with a reader. Check client approvals disclose the recognition provider before sending photos. Verify discovery without executing a live write. Direct transfer needs [separate checks](cellar-implementation-plan.md#11-guided-intake).
 
 ### Physical phone trial
 

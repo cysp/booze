@@ -64,7 +64,7 @@ export function cellarRoutes(
             workflow: env.CELLAR_READING_WORKFLOW,
             client,
             origin: url.origin,
-            enabled: clients(env, url).includes(client),
+            directUpload: clients(env, url).includes(client),
           }
         : undefined,
     );

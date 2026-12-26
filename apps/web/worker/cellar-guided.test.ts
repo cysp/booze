@@ -252,7 +252,7 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
   const { ctx, raw } = fixture(t);
   const access = {
     ...ctx,
-    enabled: true,
+    directUpload: true,
     origin: "https://booze.chikachow.org",
     client: "test",
     workflow: undefined,
@@ -260,7 +260,7 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
   const options = { purpose: "retain", plan: { ...first, mode: "keep" }, captureId: null } as const;
   const { prepare, send } = await prepareUpload(options, files);
   const { requestId } = prepare;
-  await assert.rejects(authorise({ ...access, enabled: false }, { prepare }), /unavailable/u);
+  await assert.rejects(authorise({ ...access, directUpload: false }, { prepare }), /unavailable/u);
   const grant = await authorise(access, { prepare });
   assert.deepEqual(await authorise(access, { prepare }), grant);
   await assert.rejects(authorise({ ...access, client: "another" }, { prepare }), /retryConflict/u);
@@ -598,7 +598,7 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
     ...ctx,
     client: "test",
     origin: "http://localhost",
-    enabled: false,
+    directUpload: false,
     workflow: undefined,
   });
   const client = new Client({ name: "test", version: "1" });

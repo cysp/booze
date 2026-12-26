@@ -5,8 +5,8 @@ import { multipartBucket } from "./multipart-support.ts";
 import { cellarReader } from "./cellar-reader.ts";
 const scope = { siteId: "personal", userId: "person", subject: "dev:Alice" };
 export const pngs = [
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAD0lEQVR4nGNQQAMMI1sAAAIPIAF5+58+AAAAAElFTkSuQmCC",
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAD0lEQVR4nGN4gAYYRrYAAAgJ4AGL3OThAAAAAElFTkSuQmCC",
 ];
 export const files = pngs.map(
   (s) =>

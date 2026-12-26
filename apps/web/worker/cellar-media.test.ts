@@ -294,12 +294,7 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
 
-function mediaClient(env: ReturnType<typeof fixture>["env"]) {
-  const workflow: ReadingWorkflow = {
-    async createBatch() {
-      return assert.fail("MCP must never start recognition");
-    },
-  };
+function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingWorkflow) {
   const app = cellarRoutes(async () => assert.fail("media does not run guest code"));
   async function rpc(method: string, params: object) {
     const reply = await app.request(
@@ -313,7 +308,7 @@ function mediaClient(env: ReturnType<typeof fixture>["env"]) {
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       },
-      { ...env, CELLAR_READING_WORKFLOW: workflow },
+      workflow ? { ...env, CELLAR_READING_WORKFLOW: workflow } : env,
     );
     return z.object({ result: z.unknown() }).parse(await reply.json()).result;
   }
@@ -382,7 +377,9 @@ await test("default release allows browser to MCP intake while direct file trans
   const { tools } = await list();
   const write = tools.find((tool) => tool.name === "cellar.write");
   assert.ok(write?.inputSchema.properties?.["intake"]);
-  assert.equal(write.inputSchema.properties["media"], undefined);
+  assert.ok(write.inputSchema.properties["media"]);
+  assert.match(JSON.stringify(write.inputSchema.properties["media"]), /retain/u);
+  assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|recogniseLabels/u);
   assert.equal(write.annotations?.openWorldHint, false);
   const transfer = await app.request(
     "http://localhost/api/cellar/transfer",
@@ -456,7 +453,100 @@ await test("default release allows browser to MCP intake while direct file trans
   );
 });
 
-await test("MCP exposes only retained photos with typed metadata and cannot start recognition", async (t) => {
+await test("MCP reads a browser selection once and keeps it only on request with transfers off", async (t) => {
+  const { env, ctx, storage, raw } = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(ctx, lookupId(), files, null, "find", {
+    mode: "keep",
+    append: false,
+    version: null,
+  });
+  const launched: string[] = [];
+  const { call, list } = mediaClient(env, {
+    async createBatch({ instances }) {
+      launched.push(...instances.map((r) => r.id));
+      return { created: instances, errors: [] };
+    },
+  });
+  const write = (await list()).tools.find((entry) => entry.name === "cellar.write");
+  assert.equal(write?.annotations?.openWorldHint, true);
+  const schema = JSON.stringify(write.inputSchema.properties?.["media"]);
+  assert.match(schema, /recogniseLabels/u);
+  assert.doesNotMatch(schema, /prepare|challenge/u);
+  const review = async () =>
+    (await call("cellar.read", { review: { captureId } })).structuredContent;
+  const first = await review();
+  const {
+    result: { version },
+    revision,
+  } = z
+    .object({
+      result: z.object({ version: z.uuid(), temporary: z.literal(true), reading: z.null() }),
+      revision: z.string(),
+    })
+    .parse(first);
+  const media = {
+    requestId: crypto.randomUUID(),
+    recogniseLabels: true,
+    evidenceIds,
+    version,
+    predecessor: null,
+  };
+  const offline = mediaClient(env);
+  const mixed = {
+    media,
+    requestId: crypto.randomUUID(),
+    expectedRevision: revision,
+    datasets: [],
+    code: "() => []",
+  };
+  assert.equal((await call("cellar.write", mixed)).isError, true);
+  assert.equal((await offline.call("cellar.write", { media })).isError, true);
+  for (const invalid of [
+    { ...media, evidenceIds: evidenceIds.toReversed() },
+    { ...media, version: crypto.randomUUID() },
+    { ...media, predecessor: undefined },
+    { ...media, retain: captureId },
+  ]) {
+    assert.equal((await call("cellar.write", { media: invalid })).isError, true);
+  }
+  assert.deepEqual(launched, []);
+  const receipt = await call("cellar.write", { media });
+  const {
+    media: { readingId },
+  } = z.object({ media: z.object({ readingId: z.uuid() }) }).parse(receipt.structuredContent);
+  assert.partialDeepStrictEqual(receipt.structuredContent, {
+    media: { captureId },
+    revision,
+    changed: 0,
+  });
+  assert.deepEqual(await call("cellar.write", { media }), receipt);
+  assert.equal(
+    (await call("cellar.write", { media: { ...media, requestId: crypto.randomUUID() } })).isError,
+    true,
+  );
+  const pending = { evidenceIds, reading: { id: readingId, status: "pending" }, bottles: [] };
+  assert.partialDeepStrictEqual(await review(), { result: { ...pending, temporary: true } });
+  const photo = { evidenceId: evidenceIds[0], size: "original" };
+  assert.equal((await call("cellar.view_photo", photo)).isError, true);
+  const keep = async () => offline.call("cellar.write", { media: { retain: captureId } });
+  const kept = await keep();
+  assert.partialDeepStrictEqual(kept.structuredContent, {
+    media: { captureId },
+    revision,
+    changed: 0,
+  });
+  assert.deepEqual(await keep(), kept);
+  assert.partialDeepStrictEqual(await review(), { result: { ...pending, temporary: false } });
+  assert.partialDeepStrictEqual((await call("cellar.view_photo", photo)).structuredContent, photo);
+  assert.deepEqual(launched, [readingId]);
+  assert.equal(storage.counts.completed, files.length);
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
+    1,
+  );
+});
+
+await test("MCP photo viewing exposes only retained bytes and never starts recognition", async (t) => {
   const { ctx, env, read } = fixture(t);
   const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
   const lookup = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");

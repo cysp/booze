@@ -138,13 +138,13 @@ Keep model choice and prompts in engineering configuration. Record the versions 
 
 ## Three MCP tools
 
-| Tool                | Input                                                                                         | Result                                                                        |
-| ------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `cellar.read`       | Schema discovery, lookup by ID, a program over selected datasets or a write preview           | Types, a record, a bounded result or reviewable effects with a comparison key |
-| `cellar.write`      | A retry key, required revision, program returning typed actions and optional expected effects | One committed change with its effects, no changes needed or a rejection       |
-| `cellar.view_photo` | An evidence ID and size                                                                       | An authorised preview or original                                             |
+| Tool                | Input                                                                                 | Result                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `cellar.read`       | Schema discovery, lookup by ID, a program over selected datasets or a write preview   | Types, a record, a bounded result or reviewable effects with a comparison key |
+| `cellar.write`      | An inventory program or guided change with revision and retry key, or a media command | A stock receipt, media receipt or rejection                                   |
+| `cellar.view_photo` | An evidence ID and size                                                               | An authorised preview or original                                             |
 
-Keep binary content and temporary credentials out of programs. The browser starts recognition and receives the capture and reading IDs. Use `cellar.read` to inspect the capture, readings, match suggestions, saved corrections and linked stock. Observations may cite regions and video time references without requiring video recognition.
+Keep binary content and temporary credentials out of programs. Either client can request [recognition of existing photos](guided-intake.md) and receive the capture and reading IDs. Only an explicit Keep request promotes a temporary lookup. Use `cellar.read` to inspect the capture, readings, match suggestions, saved corrections and linked stock. Observations may cite regions and video time references without requiring video recognition.
 
 Only `cellar.write` can change the cellar through MCP. Use stable file identity and verified content for upload retries, excluding expiring URLs. Repeating the same request under the same owner and request ID recovers the evidence and capture without starting another recognition run. Reject different inputs under that ID. Staged media have a separate lifetime because an upload can precede a decision to catalogue anything.
 
