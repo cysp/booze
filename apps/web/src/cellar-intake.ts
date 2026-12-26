@@ -206,30 +206,67 @@ export function stockTitle(
   };
 }
 
+export const identityLabels = {
+  choose: "Choose a beverage",
+  unidentified: "Unidentified",
+  describe: "Describe a new beverage",
+  unavailable: "Unavailable beverage",
+};
+
 // Resolve collisions against the entire catalogue, never a filtered subset.
 export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
   const styles = makerStyles(beverages);
   const entries = beverages.map((v) => ({ v, title: title(v, styles), ...stockTitle(v, styles) }));
-  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
-    if (matches.length === 1) continue;
-    for (const entry of matches) {
-      const details = entry.v.details;
-      const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
-        .filter(Boolean)
-        .join(" · ");
-      if (extra) {
-        entry.title += " · " + extra;
-        entry.maker = [entry.maker, extra].filter(Boolean).join(" · ");
+  type Entry = (typeof entries)[number];
+  // Stock folds a vintage into the name and puts makers on a separate line.
+  function keys(entry: Entry) {
+    return [
+      "choice " + entry.title,
+      "stock " + entry.name + (entry.maker ? " " + entry.maker + " ·" : ""),
+    ].map((text) => clean(text).replaceAll(/\s+/gu, " "));
+  }
+  function collisions() {
+    const used = new Map<string, Entry | null>([
+      ...Object.values(identityLabels).map((text) => ["choice " + text, null] as const),
+      ["stock " + identityLabels.unidentified, null],
+    ]);
+    const matches = new Set<Entry>();
+    for (const entry of entries) {
+      for (const key of keys(entry)) {
+        const prior = used.get(key);
+        if (prior) matches.add(prior);
+        if (prior !== undefined) matches.add(entry);
+        used.set(key, entry);
       }
     }
+    return { used, matches };
   }
-  for (const matches of Map.groupBy(entries, (e) => e.title).values()) {
-    if (matches.length === 1) continue;
-    for (const entry of matches) {
-      const key = "Catalogue " + entry.v.id;
-      entry.title += " · " + key;
-      entry.maker = [entry.maker, key].filter(Boolean).join(" · ");
+  function append(entry: Entry, text: string) {
+    return {
+      ...entry,
+      title: entry.title + " · " + text,
+      maker: [entry.maker, text].filter(Boolean).join(" · "),
+    };
+  }
+  for (const entry of collisions().matches) {
+    const details = entry.v.details;
+    const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
+      .filter(Boolean)
+      .join(" · ");
+    if (extra) Object.assign(entry, append(entry, extra));
+  }
+  const { used, matches } = collisions();
+  for (const entry of matches) {
+    const id = "Catalogue " + entry.v.id;
+    let candidate = append(entry, id);
+    // A literal title or maker can already contain the generated suffix.
+    let suffix = 1;
+    while (keys(candidate).some((key) => used.has(key))) {
+      candidate = append(entry, id + " (" + suffix + ")");
+      suffix += 1;
     }
+    Object.assign(entry, candidate);
+    for (const key of keys(entry)) used.set(key, entry);
   }
   return new Map(entries.map((entry) => [entry.v.id, entry]));
 }
@@ -305,14 +342,14 @@ export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> 
 }
 
 export function label(g: Allocation, catalogue: CatalogueDisplay): string {
-  if (g.beverage === "") return "Choose a beverage";
+  if (g.beverage === "") return identityLabels.choose;
   if (g.beverage === "new")
     return [g.name.trim() || "New beverage", g.vintage, g.edition, g.designation]
       .filter(Boolean)
       .join(" · ");
   return g.beverage === null
-    ? "Unidentified"
-    : (catalogue.get(g.beverage)?.title ?? "Unavailable beverage");
+    ? identityLabels.unidentified
+    : (catalogue.get(g.beverage)?.title ?? identityLabels.unavailable);
 }
 export function manualSelection(
   draft: Draft,
