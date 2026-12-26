@@ -6,6 +6,7 @@ dist
 .dev.vars
 .dev.vars.*
 .wrangler
+.cloudflare
 .agents
 .playwright-mcp
 /apps/web/test-results/

@@ -21,12 +21,12 @@ From `apps/web`, export both variables in the shell for the intended Clerk appli
 
 ```sh
 pnpm run build
-pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
+pnpm exec cf deploy --prebuilt --no-provision --dry-run
 ```
 
-[Vite](../apps/web/vite.config.ts) builds the [Worker](../apps/web/worker/index.ts) and browser together from [one Wrangler configuration](../apps/web/wrangler.jsonc). Check the generated manifest in `dist/booze` and assets in `dist/client` together at the approved SHA. The [release job](../.github/workflows/deploy.yml) selects that manifest explicitly. It names live resources.
+[Vite](../apps/web/vite.config.ts) builds the [Worker](../apps/web/worker/index.ts) and browser together from [one Cloudflare configuration](../apps/web/cloudflare.config.ts). Check `worker.config.json`, `bundle/` and `assets/` together in `.cloudflare/output/v1/workers/default/` at the approved SHA. The [release job](../.github/workflows/deploy.yml) deploys that prebuilt output with automatic provisioning disabled. It names live resources.
 
-- Only `dist/client` contains public assets. Requests for `/api/*`, `/healthz`, `/mcp` and `/.well-known/*` reach the Worker ahead of browser navigation fallback.
+- Only the generated `assets/` directory contains public assets. Requests for `/api/*`, `/healthz`, `/mcp` and `/.well-known/*` reach the Worker ahead of browser navigation fallback.
 - Keep the exact owner’s Clerk subject and existing site ID aligned with the sole owner in D1. Supply `CELLAR_OWNER_SUBJECT` and `CELLAR_SITE_ID` as Worker secrets alongside `CLERK_SECRET_KEY` and `CF_AIG_TOKEN`. The manifest requires their names. The plugin may warn about missing local preview secrets. Leave them unset for packaging. The dry run cannot verify their deployed values.
 - Keep the private bucket, D1, Images, `booze-cellar-readings` Workflow, Worker Loader, rate limiter and [hourly schedule](#verify-scheduled-work) in the generated manifest. A later deployment reapplies the configured triggers.
 
@@ -89,7 +89,7 @@ Verify the job actually deployed the intended commit and check the serving versi
 
 ### Verify scheduled work
 
-Compare the [source](../apps/web/wrangler.jsonc), generated manifest and the live Worker’s Cron Triggers in Cloudflare. Expect one trigger, `9 * * * *` UTC, at minute nine of each hour. After a schedule change, check the next scheduled invocation for success and inspect outstanding work if it fails. A manual invocation can delete expired files.
+Compare the [source](../apps/web/cloudflare.config.ts), generated manifest and the live Worker’s Cron Triggers in Cloudflare. Expect one trigger, `9 * * * *` UTC, at minute nine of each hour. After a schedule change, check the next scheduled invocation for success and inspect outstanding work if it fails. A manual invocation can delete expired files.
 
 Browser recognition starts immediately. The [scheduled handler](../apps/web/worker/index.ts) retries pending reading launches, finishes requested removals and cleans up abandoned uploads and temporary lookups older than 24 hours. Cleanup is batched. Published retained originals are excluded from expiry.
 

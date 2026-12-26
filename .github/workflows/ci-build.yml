@@ -23,9 +23,14 @@ jobs:
       - name: Build and check the release package
         working-directory: apps/web
         run: |
+          echo 'CLERK_SECRET_KEY=fixture-only' > .dev.vars
           CLERK_SECRET_KEY=fixture-only pnpm run build
-          test ! -e dist/booze/.dev.vars
-          pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
+          test -z "$(find .cloudflare/output -name '.dev.vars*')"
+          if grep -rFl 'fixture-only' .cloudflare/output; then
+            echo "::error::Worker secret leaked into the release"
+            exit 1
+          fi
+          pnpm exec cf deploy --prebuilt --no-provision --dry-run
         env:
           # Public test fixture: exercise the configured build without deployment secrets.
           CLERK_OAUTH_CLIENT_IDS: fixture-chatgpt,fixture-codex

@@ -150,7 +150,7 @@ pnpm --filter @chikachow/booze-db test
 BOOZE_MIGRATION_BASE="$(git rev-parse origin/main)" pnpm check
 # Export the matching public VITE_CLERK_PUBLISHABLE_KEY first.
 pnpm --filter @chikachow/booze-web build
-pnpm --filter @chikachow/booze-web exec wrangler deploy --dry-run --config dist/booze/wrangler.json
+pnpm --filter @chikachow/booze-web exec cf deploy --prebuilt --no-provision --dry-run
 ```
 
 **Verified locally on 22 December 2026.** The full `pnpm check` run passed, including five database checks, recovery rehearsal, 392 UI tests and 106 Chrome tests across both themes. After the final read and test refinements, lint, type checking, formatting, the local Code Mode trial and all 508 Worker tests passed, including 27 focused cellar tests. The web build and bundle budget passed with Vite's large chunk warning. The opt-in Codex upload handoff is separate from the default Chrome run.
@@ -456,7 +456,7 @@ pnpm --filter @chikachow/booze-db exec drizzle-kit check
 pnpm check
 # Export the matching public VITE_CLERK_PUBLISHABLE_KEY first.
 pnpm --filter @chikachow/booze-web build
-pnpm --filter @chikachow/booze-web exec wrangler deploy --dry-run --config dist/booze/wrangler.json
+pnpm --filter @chikachow/booze-web exec cf deploy --prebuilt --no-provision --dry-run
 ```
 
 The root `pnpm check` runs database tests, [web core and browser tests](../apps/web/package.json), including the recovery drill. Use filtered commands only to narrow a development check. The [release build and dry run](deployment.md#build-the-worker-and-browser) package the same entry points used by deployment. For regression claims, record the expected outcome and failing and passing observations. Keep local, hosted, restored-data and real-client results distinct.

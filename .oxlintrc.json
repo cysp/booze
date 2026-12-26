@@ -11,7 +11,7 @@
     ".agents/**",
     ".playwright-mcp/**",
     "apps/*/.wrangler/**",
-    "apps/*/worker-configuration.d.ts",
+    "apps/*/.cloudflare/**",
     "apps/*/dist/**",
     "node_modules/**",
     "**/generated/**"
