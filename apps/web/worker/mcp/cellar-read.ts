@@ -135,6 +135,18 @@ const readOnlyInput = readSchema(false);
 const readerWriterInput = readSchema(true);
 const reviewInput = readSchema(true, true);
 
+async function commandResponse(command: () => Promise<Record<string, unknown>>) {
+  try {
+    const structuredContent = await command();
+    return {
+      structuredContent,
+      content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }],
+    };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
 function failure(error: unknown, handoff?: { reviewUrl: string; message: string }) {
   const problem =
     error instanceof ChangeError
@@ -243,20 +255,10 @@ export function registerCellarTools(
           idempotentHint: true,
         },
       },
-      async (input) => {
-        try {
-          const structuredContent = await requestReading(media, workflow, {
-            ...input,
-            recogniseLabels: true,
-          });
-          return {
-            structuredContent,
-            content: [{ type: "text", text: JSON.stringify(structuredContent) }],
-          };
-        } catch (error) {
-          return failure(error);
-        }
-      },
+      async (input) =>
+        commandResponse(async () =>
+          requestReading(media, workflow, { ...input, recogniseLabels: true }),
+        ),
     );
   }
 
@@ -299,26 +301,18 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           ),
         }),
       },
-      async (input) => {
-        try {
-          const structuredContent =
-            input.media !== undefined && media
-              ? {
-                  media: await retainLookup(media, retain.parse(input.media).retain),
-                  operationId: null,
-                  revision: (await read([])).revision,
-                  changed: 0,
-                  created: [],
-                }
-              : await writeChange(agent, stockWrite.parse(input));
+      async (input) =>
+        commandResponse(async () => {
+          if (input.media === undefined || !media)
+            return writeChange(agent, stockWrite.parse(input));
           return {
-            structuredContent,
-            content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+            media: await retainLookup(media, retain.parse(input.media).retain),
+            operationId: null,
+            revision: (await read([])).revision,
+            changed: 0,
+            created: [],
           };
-        } catch (error) {
-          return failure(error);
-        }
-      },
+        }),
     );
 
   server.registerTool(
