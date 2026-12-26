@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { offer } from "./cellar-match.ts";
+import { guidance } from "../shared/cellar-match.ts";
 import type { Beverage } from "./cellar-intake.ts";
 const region = { image_index: 1, x: 10, y: 10, width: 65, height: 70 };
 const wine = { id: "wine", name: "Farm Red", bottleIds: [], details: { vintage: 2020 } };
@@ -10,14 +10,14 @@ function choose(
   uncertainties: string[] = [],
   warnings: string[] = [],
 ) {
-  return offer(
+  return guidance(
     { name, regions: [region], uncertainties },
     {
       warnings,
       raw_text_by_image: views.map((text, i) => ({ text, image_index: i + 1, notes: [] })),
     },
     catalogue,
-  )?.id;
+  ).repeat?.id;
 }
 test("printed wording can match a structured release without copying display punctuation", () => {
   expect(choose("Farm Red 2020", ["Farm Red\n2020"], [wine])).toBe("wine");
@@ -72,4 +72,110 @@ test("typed discovery rules cannot identify a label with omitted accents or reor
     expect(choose(text, [text], [release])).toBeUndefined();
   }
   expect(choose("Farm Rosé 2020", ["Farm Rosé 2020"], [release])).toBe("wine");
+});
+test("a digit in a name and a sibling with missing details cannot prove a release", () => {
+  const plain = { ...wine, details: null };
+  expect(choose("House 1890", ["House 1890"], [{ ...plain, name: "House 1890" }])).toBeUndefined();
+  expect(
+    choose("Farm Red 2020", ["Farm Red 2020"], [wine, { ...plain, id: "unknown" }]),
+  ).toBeUndefined();
+});
+test("only compatible releases are offered as answers to the next question", () => {
+  const front = { name: "Farm Red", regions: [region], uncertainties: [] };
+  const reading = {
+    warnings: [],
+    raw_text_by_image: [{ image_index: 1, text: "Farm Red 2020", notes: [] }],
+    fields: { vintage: { value: "2020", notes: [] } },
+  };
+  const black = { ...wine, details: { designation: "Black", vintage: 2020 } };
+  const gold = { ...wine, id: "gold", details: { designation: "Gold", vintage: 2021 } };
+  expect(guidance(front, reading, [black, gold]).options).toEqual([]);
+  expect(guidance(front, reading, [wine, gold]).repeat?.id).toBe(wine.id);
+  expect(
+    guidance(front, reading, [wine, gold, { ...wine, id: "missing", details: null }]).repeat,
+  ).toBeUndefined();
+  expect(
+    guidance(front, reading, [
+      black,
+      { ...gold, details: { designation: "Gold", vintage: 2020 } },
+    ]).options.map((o) => o.id),
+  ).toEqual(["wine", "gold"]);
+});
+test("a repeat cites the supporting view and a contradictory strength vetoes it", () => {
+  const subject = {
+    name: "Farm Red",
+    regions: [region, { ...region, image_index: 2 }],
+    uncertainties: [],
+  };
+  const label = {
+    warnings: [],
+    raw_text_by_image: [
+      { image_index: 1, text: "Farm Red", notes: [] },
+      { image_index: 2, text: "Farm Red 2020\n58.8% ABV", notes: [] },
+    ],
+    fields: { vintage: { value: "2020", notes: [] }, alcoholPercent: { value: "58.8", notes: [] } },
+  };
+  const bottle = (strength: number) => ({
+    ...wine,
+    details: { ...wine.details, percentageOfAlcoholByVolume: strength },
+  });
+  expect(guidance(subject, label, [bottle(40)]).repeat).toBeUndefined();
+  expect(guidance(subject, label, [bottle(58.8)])).toMatchObject({
+    repeat: wine,
+    supportingView: 2,
+  });
+});
+test("extra release wording keeps a comparison candidate without naming an Add", () => {
+  const subject = { name: "Farm Red", regions: [region], uncertainties: [] };
+  for (const text of [
+    "Farm Red Black Label 2020",
+    "Farm Red\nBlack Label\n2020",
+    "Farm Red 2020\nBlack Label",
+    "Reserve Farm Red 2020",
+  ]) {
+    const result = guidance(
+      subject,
+      {
+        warnings: [],
+        fields: { vintage: { value: "2020", notes: [] } },
+        raw_text_by_image: [{ text, image_index: 1, notes: [] }],
+      },
+      [wine],
+    );
+    expect(result.repeat).toBeUndefined();
+    expect(result.compare?.id).toBe("wine");
+    const named = guidance(
+      { ...subject, name: text },
+      { warnings: [], raw_text_by_image: [{ image_index: 1, text, notes: [] }] },
+      [wine],
+    );
+    expect(named.compare?.id).toBe("wine");
+  }
+});
+
+test("strength contradictions and extra wording on another view veto the shortcut", () => {
+  const release = { ...wine, details: { vintage: 2020, percentageOfAlcoholByVolume: 40 } };
+  const subject = {
+    name: "Farm Red 2020",
+    regions: [region, { ...region, image_index: 2 }],
+    uncertainties: [],
+  };
+  const result = (text: string, value: string | null) =>
+    guidance(
+      subject,
+      {
+        warnings: [],
+        fields: { vintage: { value: "2020", notes: [] }, alcoholPercent: { value, notes: [] } },
+        raw_text_by_image: [
+          { image_index: 1, text: subject.name, notes: [] },
+          { image_index: 2, text, notes: [] },
+        ],
+      },
+      [release],
+    );
+  for (const value of ["58.8% ABV", null, "40"])
+    expect(result("58.8% ABV", value).repeat).toBeUndefined();
+  expect(result("40% ABV", "58,8% ABV").repeat).toBeUndefined();
+  expect(result("40% ABV", null).repeat?.id).toBe("wine");
+  expect(result("Black Label", null).compare?.id).toBe("wine");
 });

@@ -59,10 +59,38 @@ export async function deletePhotos(id: string): Promise<void> {
 
 export async function savePhotos(id: string, files: readonly File[]): Promise<void> {
   const expires = Date.now() + 24 * 60 * 60 * 1000;
-  await transact((store) => store.put({ expires, files }, id));
+  try {
+    await transact((store) => store.put({ expires, files }, id));
+  } catch (error) {
+    // Some WebKit sessions can store buffers but reject File objects.
+    // Only copy the bytes when storage actually needs this fallback.
+    if (!(
+      error instanceof DOMException &&
+      (error.name === "UnknownError" || error.name === "DataCloneError")
+    ))
+      throw error;
+    const buffers = await Promise.all(
+      files.map(async (file) => ({ type: file.type, bytes: await file.arrayBuffer() })),
+    );
+    await transact((store) => store.put({ expires, files: buffers }, id));
+  }
 }
 
 export class PhotoSelectionUnavailable extends Error {}
+
+function restoreFile(value: unknown): File {
+  if (value instanceof File) return value;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "bytes" in value &&
+    value.bytes instanceof ArrayBuffer &&
+    "type" in value &&
+    typeof value.type === "string"
+  )
+    return new File([value.bytes], "photo", { type: value.type });
+  throw new PhotoSelectionUnavailable("Photo selection is unavailable.");
+}
 
 export async function loadPhotos(id: string): Promise<readonly File[]> {
   const entry: unknown = await transact((store) => store.get(id));
@@ -74,9 +102,8 @@ export async function loadPhotos(id: string): Promise<readonly File[]> {
     entry.expires > Date.now() &&
     "files" in entry &&
     Array.isArray(entry.files) &&
-    entry.files.length > 0 &&
-    entry.files.every((file): file is File => file instanceof File)
+    entry.files.length > 0
   )
-    return entry.files;
+    return entry.files.map(restoreFile);
   throw new PhotoSelectionUnavailable("Photo selection is unavailable.");
 }
