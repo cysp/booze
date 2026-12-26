@@ -70,7 +70,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   );
   const [session, setSession] = useState(() => restore(initial, key));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
-  const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
+  const refreshRequired = session.draft.refreshRequired === true;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const current = useRef(session);
@@ -108,12 +108,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     // result with the owner-scoped draft until the next interaction.
     persist(next, { message: summary, ids: bottleIds });
     setMessage(summary);
-    setIds(bottleIds);
   }
   function edit(next: Draft) {
     if (!lock.current && !pending) {
       if (transfer.current && next.upload?.id !== current.current.draft.upload?.id) return;
-      persist({ ...current.current, draft: next });
+      persist(
+        { ...current.current, draft: next },
+        next.refreshRequired === true ? current.current.outcome : undefined,
+      );
     }
   }
   async function run(work: () => Promise<void>) {
@@ -137,24 +139,27 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setWorkspace(next);
     return next;
   }
-  async function refreshRejected(write: Write, error: string) {
-    const latest = await reload();
-    // When stock changed the explicit review action will fetch the latest photos
-    // once. A photo-only change leaves the revision untouched.
-    if (
-      latest.revision === session.revision &&
-      ["unavailable", "stale"].includes(error) &&
-      "intake" in write &&
-      draft.captureId === write.intake.captureId
-    ) {
-      const body = await loadReview(request, write.intake.captureId);
-      if (body.revision === latest.revision)
-        persist({ ...current.current, draft: reopen(draft, body.result) }, current.current.outcome);
-      else setMessage("Open the latest review in Photos to check the changed stock.");
+  async function refreshRejected() {
+    const rejected = current.current;
+    const { captureId } = rejected.draft;
+    try {
+      const latest = await reload();
+      let next = rejected.draft;
+      // Stock changes require explicit review. Photo changes alone do not
+      // advance the revision, so recover the capture before unlocking Save.
+      if (captureId !== undefined && latest.revision === rejected.revision) {
+        const body = await loadReview(request, captureId);
+        if (body.revision !== latest.revision) throw new Error("Cellar changed during review");
+        next = reopen(next, body.result);
+      }
+      persist({ ...rejected, draft: { ...next, refreshRequired: undefined } }, rejected.outcome);
+      setMessage(rejected.outcome?.message ?? "");
+    } catch {
+      setMessage("Refresh failed. Your edits are still here.");
     }
   }
   async function submit(write: Write, reset: boolean) {
-    if (pending && pending.write !== write) return;
+    if (refreshRequired || (pending && pending.write !== write)) return;
     await run(async () => {
       persist({ ...session, pending: { write, reset } });
       const response = await request(api, json(write));
@@ -163,7 +168,11 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         if (!result.success || response.status >= 500) throw new Error("Unknown result");
         const { error, winner } = result.data;
         recordOutcome(
-          { ...session, pending: undefined },
+          {
+            ...session,
+            pending: undefined,
+            draft: reset ? { ...draft, refreshRequired: true } : draft,
+          },
           winner
             ? "Already added elsewhere. Recorded " +
                 winner.bottleIds.length +
@@ -175,7 +184,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
               : "Nothing saved. Check your selection and evidence.",
           winner?.bottleIds ?? [],
         );
-        await refreshRejected(write, error);
+        if (reset) await refreshRejected();
+        else await reload();
         return;
       }
       const ack = receipt.parse(await response.json());
@@ -400,7 +410,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     busy,
     uploading,
     previews,
-    ids,
+    ids: session.outcome?.ids ?? [],
+    refreshRequired,
     message,
     edit,
     review,
@@ -412,7 +423,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     stale: session.revision !== workspace.revision,
     refresh: async (): Promise<void> =>
       run(async () => {
-        await reload();
+        if (refreshRequired) await refreshRejected();
+        else await reload();
       }),
   };
 }
@@ -427,6 +439,7 @@ export type Cellar = {
   ids: string[];
   message: string;
   stale: boolean;
+  refreshRequired: boolean;
   edit: (draft: Draft) => void;
   review: () => void;
   photos: (next: Draft, files?: File[]) => Promise<void>;

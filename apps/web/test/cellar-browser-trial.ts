@@ -306,7 +306,14 @@ async function mixed(page: Page, rows: Rows) {
   await quantities.first().fill("4");
   await button(page, "Review as new").click();
   await quantities.nth(1).fill("3");
+  await button(page, "Read again").click();
+  const add = button(page, "Add 7 bottles");
+  await expect(add).toBeDisabled();
+  await button(page, "Continue without citation").first().click();
+  await expect(add).toBeDisabled();
   await page.getByLabel("Description").fill("Estate Red 2019");
+  await page.getByRole("button", { name: /Cite Estate Red.*47%.*94%/u }).click();
+  await expect(add).toBeEnabled();
   await button(page, "Add another group").click();
   await page.getByRole("combobox", { name: "Identity" }).nth(2).selectOption("new");
   await page.getByLabel("Description").nth(1).fill("Tea");
@@ -322,6 +329,16 @@ async function mixed(page: Page, rows: Rows) {
   const confirmed = performance.now();
   await button(page, "Add 12 bottles").click();
   await expect(page.locator(".status")).toHaveText("Added 12 bottles.");
+  assert.deepEqual(
+    rows(`select e.value->>'$.region.width' width, count(*) n, count(e.value->>'readingId') cited
+      from cellar_operations o, json_each(o.effects_json) e
+      where o.revision=(select max(revision) from cellar_operations)
+        and e.value->>'type'='bottle' group by width order by width`),
+    [
+      { width: null, n: 9, cited: 0 },
+      { width: 47, n: 3, cited: 3 },
+    ],
+  );
   process.stdout.write(
     "Mixed fixture " +
       JSON.stringify({
@@ -689,9 +706,9 @@ async function reviewChoices(
   await expect(identity).toHaveValue("");
   await button(page, "Choose existing").click();
   await page.getByLabel("Retake").setInputFiles(label);
-  await expect(button(page, "Confirm my choice")).toBeVisible();
+  await expect(button(page, "Continue without citation")).toBeVisible();
   await expect(add).toBeDisabled();
-  await button(page, "Confirm my choice").click();
+  await button(page, "Continue without citation").click();
   await expect(add).toBeEnabled();
   await page.close();
 }

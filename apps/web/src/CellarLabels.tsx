@@ -38,10 +38,14 @@ const readingSchema = z.object({
     .optional(),
 });
 type Review = z.infer<typeof readingSchema>;
-function useReading({ draft, request }: Cellar) {
-  const readingId = draft.requiresSelection === true ? undefined : draft.readingId;
-  const [detail, setDetail] = useState<Review>();
-  const [problem, setProblem] = useState<string>();
+function useReading({ draft, request, workspace, refreshRequired }: Cellar) {
+  const readingId =
+    refreshRequired || draft.requiresSelection === true ? undefined : draft.readingId;
+  const [detail, setDetail] = useState<{
+    workspace: Cellar["workspace"];
+    id: string;
+    reading?: Review;
+  }>();
   const [slow, setSlow] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -71,8 +75,7 @@ function useReading({ draft, request }: Cellar) {
           data.captureId !== draft.captureId
         )
           return;
-        setProblem(undefined);
-        setDetail(data);
+        setDetail({ workspace, id, reading: data });
         if (data.result || data.failed || !data.current) {
           finished = true;
           window.clearTimeout(timerSlow);
@@ -82,7 +85,7 @@ function useReading({ draft, request }: Cellar) {
             void poll(id);
           }, 1200);
       } catch {
-        if (!controller.signal.aborted) setProblem(id);
+        if (!controller.signal.aborted) setDetail({ workspace, id });
       } finally {
         polling = false;
       }
@@ -100,13 +103,14 @@ function useReading({ draft, request }: Cellar) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [readingId, request, attempt, draft.captureId]);
+  }, [readingId, request, attempt, draft.captureId, workspace]);
+  const current = detail?.workspace === workspace && detail.id === readingId ? detail : undefined;
   return {
     slow: slow === readingId,
-    reading: detail?.readingId === readingId ? detail : undefined,
-    disconnected: problem !== undefined && problem === readingId,
+    reading: current?.reading,
+    disconnected: current !== undefined && current.reading === undefined,
     reconnect: () => {
-      setProblem(undefined);
+      setDetail(undefined);
       setAttempt((n) => n + 1);
     },
   };
@@ -295,7 +299,7 @@ export function CellarLabels({
         : undefined;
     return (
       <>
-        <Capture cellar={cellar} cue={cue} />
+        {!cellar.refreshRequired && <Capture cellar={cellar} cue={cue} />}
         {children}
         {field !== undefined && question && focus && !draft.find && (
           <div className="reading" role="status">
@@ -405,7 +409,7 @@ export function CellarLabels({
               <Photo key={id} id={id} index={i + 1} />
             ))}
           </div>
-          {status()}
+          {!cellar.refreshRequired && status()}
           {result && (
             <div className="reading">
               <h2 aria-live="polite">On the label</h2>
@@ -523,7 +527,7 @@ function ReviewActions({
 }) {
   const { draft, decide, edit, photos } = cellar;
   const result = reading?.result;
-  if (draft.upload) return null;
+  if (draft.upload || cellar.refreshRequired) return null;
   return (
     <div className="actions">
       {draft.find && (

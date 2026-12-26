@@ -63,6 +63,7 @@ const tabGroup = z.union([
     })),
 ]);
 export const draftSchema = z.object({
+  refreshRequired: z.boolean().optional(),
   location: z.string(),
   locationEdited: z.boolean().optional(),
   groups: z.array(tabGroup).nonempty(),
@@ -366,9 +367,7 @@ export function needsConfirmation(g: Allocation, draft: Draft): boolean {
   if (g.beverage === null || g.beverage === "") return false;
   return (
     (g.previewUpload !== undefined && g.previewUpload !== draft.upload?.id) ||
-    (g.selectionVersion !== undefined &&
-      g.selectionVersion !== manualSelection(draft, g.beverage)) ||
-    g.bottles.some((b) => b.source !== undefined && b.source.readingId !== draft.readingId)
+    (g.selectionVersion !== undefined && g.selectionVersion !== manualSelection(draft, g.beverage))
   );
 }
 
@@ -378,7 +377,11 @@ function draftProposal(draft: Draft, identify: boolean): Proposal {
     if (g.beverage === "" || g.beverage === null)
       throw new Error("Choose a beverage for each group.");
     if (g.beverage === "new" && !g.name.trim()) throw new Error("Describe the new beverage.");
-    if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
+    if (
+      needsConfirmation(g, draft) ||
+      g.bottles.some((b) => b.source !== undefined && b.source.readingId !== draft.readingId)
+    )
+      throw new Error("Check the changed photos before saving.");
     return g.beverage === "new" ? release(g) : g.beverage;
   }
   let count = draft.note.trim() ? 1 : 0;

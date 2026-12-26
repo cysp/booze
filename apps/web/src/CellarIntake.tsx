@@ -125,13 +125,29 @@ function RecordedChoices({
   );
 }
 
+type Subset = Allocation["bottles"][number];
+type Review = ReturnType<typeof useLabelReview>;
+
+function needsCitation(bottle: Subset, review: Review) {
+  const { source } = bottle;
+  return (
+    source !== undefined &&
+    (source.readingId !== review.reading?.readingId ||
+      review.result?.subjects?.some((s) =>
+        s.regions.some((r) => JSON.stringify(r) === JSON.stringify(source.region)),
+      ) !== true)
+  );
+}
+
 function Group({
   cellar,
   g,
   index,
   identify,
   prompt,
+  review,
 }: {
+  review: Review;
   cellar: Cellar;
   g: Allocation;
   index: number;
@@ -162,7 +178,7 @@ function Group({
             ? draft.upload?.id
             : undefined,
         selectionVersion: manualSelection(draft, beverage),
-        bottles: g.bottles.map((b) => ({ ...b, source: undefined })),
+        bottles: g.bottles.map((b) => (needsCitation(b, review) ? b : { ...b, source: undefined })),
       },
       beverage === g.beverage ? g : { ...group(), search: g.search },
     );
@@ -296,6 +312,46 @@ function Group({
                 {bottle.source.region.y}% down
               </small>
             )}
+            {needsCitation(bottle, review) &&
+              !cellar.refreshRequired &&
+              (review.reading !== undefined ||
+                review.disconnected ||
+                draft.readingId === undefined ||
+                draft.requiresSelection === true) && (
+                <div className="selection-warning">
+                  <p role="alert">
+                    This citation could not be confirmed. Check the label or continue without it.
+                  </p>
+                  {g.beverage !== "" &&
+                    g.beverage !== null &&
+                    review.result?.subjects?.map((subject) =>
+                      subject.regions.map((region) => (
+                        <button
+                          key={JSON.stringify([subject.name, region])}
+                          onClick={() => {
+                            if (review.reading)
+                              update({ source: { readingId: review.reading.readingId, region } });
+                          }}
+                        >
+                          Cite {subject.name} · View {region.image_index} · {region.x}% across,{" "}
+                          {region.y}% down · {region.width}% wide, {region.height}% high
+                        </button>
+                      )),
+                    )}
+                  <button
+                    onClick={() => {
+                      change({
+                        selectionVersion: manualSelection(draft, g.beverage),
+                        bottles: g.bottles.map((b, i) =>
+                          i === k ? { ...b, source: undefined } : b,
+                        ),
+                      });
+                    }}
+                  >
+                    Continue without citation
+                  </button>
+                </div>
+              )}
             {!identify && (
               <div className="pair">
                 <label>
@@ -448,25 +504,30 @@ export function CellarIntake({
   const { resume, notice, blocked: opening } = useResume(cellar, start);
 
   const { proposal, prompt, namedAction, undecided } = addition(cellar, review, identify);
-  const needsReview = draft.groups.some((g) => needsConfirmation(g, draft));
+  const needsReview = draft.groups.some(
+    (g) => needsConfirmation(g, draft) || g.bottles.some((b) => needsCitation(b, review)),
+  );
   const unavailable = [...assigned].some((id) => !eligible.has(id));
   const invalidChoice = draft.groups.some((g) => {
     const { missing, outside } = selection(g, cellar);
     return missing || outside;
   });
+  function count(g: Allocation) {
+    return g.bottles.reduce((n, b) => n + (identify ? b.selected.length : Number(b.quantity)), 0);
+  }
+  const total = draft.groups.reduce((sum, g) => sum + count(g), 0);
   const blocked = [
+    total < 1,
+    undecided,
     unavailable,
     invalidChoice,
     emptySelection,
     opening,
     cellar.stale,
+    cellar.refreshRequired,
     draft.upload !== undefined,
     needsReview,
   ].some(Boolean);
-  function count(g: Allocation) {
-    return g.bottles.reduce((n, b) => n + (identify ? b.selected.length : Number(b.quantity)), 0);
-  }
-  const total = draft.groups.reduce((sum, g) => sum + count(g), 0);
   function save() {
     try {
       void submit(submitDraft(proposal, workspace), true);
@@ -474,7 +535,7 @@ export function CellarIntake({
       setMessage(error instanceof Error ? error.message : "Check the details.");
     }
   }
-  if (linked?.length === 0)
+  if (linked?.length === 0 && !cellar.refreshRequired)
     return (
       <div className="panel">
         <h2>No bottles available to identify</h2>
@@ -511,6 +572,7 @@ export function CellarIntake({
                     index={i}
                     identify={identify}
                     prompt={prompt}
+                    review={review}
                   />
                 ))}
                 <button
@@ -618,12 +680,7 @@ export function CellarIntake({
           {cellar.stale && draft.captureId === undefined && (
             <button onClick={cellar.review}>I reviewed the latest cellar</button>
           )}
-          <button
-            key={namedAction}
-            className="primary"
-            disabled={blocked || total < 1 || undecided}
-            onClick={save}
-          >
+          <button key={namedAction} className="primary" disabled={blocked} onClick={save}>
             {actionLabel(identify, total, namedAction)}
           </button>
         </aside>
@@ -646,7 +703,7 @@ function ReviewChanges({
   eligible: ReadonlySet<string>;
 }) {
   const { draft, edit } = cellar;
-  const staleCapture = cellar.stale ? draft.captureId : undefined;
+  const staleCapture = cellar.stale && !cellar.refreshRequired ? draft.captureId : undefined;
   return (
     <>
       {staleCapture !== undefined && !opening && (

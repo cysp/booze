@@ -62,7 +62,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     new URLSearchParams(window.location.search).get("captureId"),
   );
   const [screen, setScreen] = useState<Screen>(() => {
-    if (pending || draft.upload) return "Add bottles";
+    if (pending || draft.upload || cellar.refreshRequired) return "Add bottles";
     if (linked !== null) return "Photos";
     return hasDraft(draft) ? "Add bottles" : "Stock";
   });
@@ -86,7 +86,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     }
     if (
       (draft.captureId === undefined || draft.captureId !== next.captureId) &&
-      (unfinished(draft) ||
+      (cellar.refreshRequired ||
+        unfinished(draft) ||
         draft.launch !== undefined ||
         (draft.find && draft.captureId !== undefined))
     ) {
@@ -103,6 +104,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       url.searchParams.delete("captureId");
       window.history.replaceState(null, "", url);
     }
+    if (cellar.refreshRequired) cellar.setMessage("");
     edit(next);
     setScreen("Add bottles");
   }
@@ -116,7 +118,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     else start({ ...fresh(draft.location), find: true });
   }
   function headingAction() {
-    if (pending) return null;
+    if (pending || cellar.refreshRequired) return null;
     if (screen === "Stock")
       return (
         <button className="find-stock" disabled={busy} onClick={find}>
@@ -173,7 +175,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             key={s}
             className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={busy || !!pending || cellar.uploading}
+            disabled={busy || !!pending || cellar.uploading || cellar.refreshRequired}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
@@ -201,6 +203,16 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             <div key={id}>{id}</div>
           ))}
         </details>
+      )}
+      {cellar.refreshRequired && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            void cellar.refresh();
+          }}
+        >
+          Refresh cellar
+        </button>
       )}
       {pending && !busy ? (
         <section className="panel">
@@ -239,7 +251,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
               }}
             />
           )}
-          {canClear && (
+          {(canClear || cellar.refreshRequired) && (
             <button
               onClick={() => {
                 start(fresh(draft.location));
