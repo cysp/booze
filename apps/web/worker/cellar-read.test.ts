@@ -74,7 +74,7 @@ function reply(
   };
 }
 
-await test("isolated discovery exposes only cellar.read with three exclusive request forms", async () => {
+await test("isolated discovery exposes only cellar.read with four exclusive request forms", async () => {
   const { tools } = ListToolsResultSchema.parse(await request(1, "tools/list", {}));
   assert.equal(tools.length, 1);
   const [tool] = tools;
@@ -90,7 +90,7 @@ await test("isolated discovery exposes only cellar.read with three exclusive req
   assert.ok(properties);
   assert.deepEqual(
     tool.inputSchema["oneOf"],
-    [["schema"], ["dataset", "id"], ["datasets", "code"]].map((required) => ({
+    [["schema"], ["dataset", "id"], ["datasets", "code"], ["meta"]].map((required) => ({
       type: "object",
       properties: Object.fromEntries(required.map((key) => [key, properties[key]])),
       required,

@@ -14,10 +14,6 @@ function fixture(t: TestContext) {
   const db = seededCellar(t);
   const env = { DB: asD1(db), CELLAR_SITE_ID: "personal", CELLAR_OWNER_SUBJECT: "dev:Alice" };
   const app = cellarRoutes(async (code, data) => {
-    if (code === "reserve")
-      return [
-        { kind: "update", type: "bottle", id: "two", fields: { reservedFor: "PRIVATE occasion" } },
-      ];
     if (code !== "data => data") throw new Error("Unreviewed source");
     return data;
   });
@@ -311,29 +307,15 @@ await test("the seven-bottle move can distinguish a stale selection even when ra
   ]);
 });
 
-await test("review, write, browser update and authorised replay share one revision and hide reasons", async (t) => {
+await test("direct write, browser update and authorised replay share one revision and hide reasons", async (t) => {
   const { browser, call, post, mcp, db } = fixture(t);
-  const request = {
+  const write = {
     requestId: crypto.randomUUID(),
     expectedRevision: "r1",
-    code: "reserve",
-    datasets: ["bottles"],
+    actions: [
+      { kind: "update", type: "bottle", ids: ["two"], fields: { reservedFor: "PRIVATE occasion" } },
+    ],
   };
-  const preview = await call({ preview: request });
-  assert.doesNotMatch(JSON.stringify(preview), /PRIVATE|reservedFor/u);
-  const { result } = z
-    .object({
-      coverage: z.strictObject({ bottles: z.literal(5) }),
-      revision: z.literal("r1"),
-      result: z.object({
-        effectsKey: z.string(),
-        effects: z
-          .array(z.object({ id: z.literal("two"), reservationChanged: z.literal(true) }))
-          .length(1),
-      }),
-    })
-    .parse(preview.structuredContent);
-  const write = { ...request, expectedEffects: result.effectsKey };
   assert.equal((await mcp(write, "alice", "cellar.write")).status, 403);
   const response = await call(write, "cellar.write");
   assert.equal(response.isError, undefined);
@@ -353,7 +335,7 @@ await test("review, write, browser update and authorised replay share one revisi
   const change = {
     requestId: crypto.randomUUID(),
     expectedRevision: receipt.revision,
-    actions: [{ kind: "update", type: "bottle", id: "two", fields: { reservedFor: null } }],
+    actions: [{ kind: "update", type: "bottle", ids: ["two"], fields: { reservedFor: null } }],
   };
   assert.equal((await post(change, "alice")).status, 403);
   assert.equal((await post(change, "Alice", "text/plain")).status, 415);
@@ -379,7 +361,7 @@ await test("review, write, browser update and authorised replay share one revisi
   assert.equal((await post(change)).status, 403);
 });
 
-await test("guest failures never disclose program text or create receipts", async (t) => {
+await test("retired forms never disclose program text or create receipts", async (t) => {
   const { db, call } = fixture(t);
   const request = {
     requestId: crypto.randomUUID(),
@@ -389,12 +371,12 @@ await test("guest failures never disclose program text or create receipts", asyn
   };
   for (const response of [await call({ preview: request }), await call(request, "cellar.write")]) {
     assert.equal(response.isError, true);
-    assert.deepEqual(response.content, [{ type: "text", text: '{"error":"execution"}' }]);
+    assert.doesNotMatch(JSON.stringify(response.content), /PRIVATE/u);
   }
   assert.equal(db.prepare("SELECT count(*) as n FROM cellar_operations").get()?.["n"], 3);
 });
 
-await test("only the authorised owner discovers preview and the disjoint program and guided forms", async (t) => {
+await test("only the authorised owner discovers actions and read-only queries", async (t) => {
   const { rpc, call } = fixture(t);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
   const init = await rpc("initialize", {
@@ -406,48 +388,30 @@ await test("only the authorised owner discovers preview and the disjoint program
     result: { instructions },
   } = z.object({ result: InitializeResultSchema }).parse(await init.json());
   assert.match(instructions ?? "", /untrusted data/u);
-  assert.match(instructions ?? "", /retry the identical request/u);
+  assert.match(instructions ?? "", /retry identical input/u);
   const {
     result: { tools },
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
   assert.deepEqual(tools.map((tool) => tool.name).toSorted(), ["cellar.read", "cellar.write"]);
   const write = tools.find((tool) => tool.name === "cellar.write");
-  const forms = z
-    .array(z.object({ required: z.array(z.string()), additionalProperties: z.literal(false) }))
-    .length(2)
-    .parse(write?.inputSchema["oneOf"]);
-  assert.deepEqual(forms[1]?.required.toSorted(), ["expectedRevision", "intake", "requestId"]);
-  assert.deepEqual(forms[0]?.required.toSorted(), [
-    "code",
-    "datasets",
+  assert.deepEqual(write?.inputSchema.required?.toSorted(), [
+    "actions",
     "expectedRevision",
     "requestId",
   ]);
   assert.equal(write?.annotations?.readOnlyHint, false);
   assert.equal(write?.annotations?.idempotentHint, true);
   for (const tool of tools) assert.equal(tool.inputSchema["additionalProperties"], false);
-  const read = tools.find((tool) => tool.name === "cellar.read");
-  // A guessed top-level instruction or text field silently returns no matches.
-  assert.match(
-    read?.description ?? "",
-    /a\.current && a\.kind === "note" && a\.body\.instruction === true/u,
-  );
-  assert.match(read?.description ?? "", /a\.body\.text/u);
-  assert.match(read?.description ?? "", /a\.subjects/u);
-  assert.deepEqual(z.array(z.unknown()).parse(read?.inputSchema["oneOf"]).at(-1), {
-    type: "object",
-    properties: { preview: read?.inputSchema.properties?.["preview"] },
-    required: ["preview"],
-    additionalProperties: false,
+  assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {
+    revision: "r1",
+    coverage: {},
+    result: null,
   });
-  const request = {
-    requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
-    datasets: [],
-    code: "reserve",
-  };
-  assert.equal((await call({ ...request, actions: [] }, "cellar.write")).isError, true);
-  assert.equal((await call({ preview: request, schema: ["bottles"] })).isError, true);
+  const read = tools.find((tool) => tool.name === "cellar.read");
+  assert.ok(read);
+  assert.equal(read.inputSchema.properties?.["preview"], undefined);
+  assert.doesNotMatch(JSON.stringify(write), /expectedEffects|instruction|proposal/u);
+  assert.equal((await call({ meta: true, schema: ["bottles"] })).isError, true);
 });
 
 await test("a release is shared across sizes while package details and private purchases stay per bottle", async (t) => {
@@ -496,11 +460,15 @@ const rename = (id: string | undefined, name: string) => ({
   id,
   fields: { name },
 });
-const assign = (id: string, beverageId: string | undefined) => ({
+const assign = (
+  id: string,
+  beverageId: string | undefined,
+  expectedBeverageId: string | undefined,
+) => ({
   kind: "update",
   type: "bottle",
-  id,
-  fields: { beverageId },
+  ids: [id],
+  fields: { beverageId, expectedBeverageId },
 });
 
 await test("equal-count swap resolves both names at that revision and keeps private history out", async (t) => {
@@ -530,8 +498,8 @@ await test("equal-count swap resolves both names at that revision and keeps priv
   assert.ok(x !== undefined && y !== undefined);
   const swap = await save("r2", [
     rename(a, "At swap A"),
-    assign(x, b),
-    assign(y, a),
+    assign(x, b, a),
+    assign(y, a, b),
     rename(b, "At swap B"),
   ]);
   await save("r3", [rename(a, "Today A"), rename(b, "Today B")]);
@@ -639,54 +607,28 @@ await test("private annotations supply estimates and personal ratings without ch
   );
 });
 
-await test("browser review binds the linked IDs and private input without saving a draft", async (t) => {
+await test("retired browser forms cannot execute or author instructions", async (t) => {
   const { post, db } = fixture(t);
   const request = {
     requestId: crypto.randomUUID(),
     expectedRevision: "r1",
-    actions: [release("New release"), bottle(0)],
+    actions: [release("New"), bottle(0)],
   };
-  const initial = db.prepare("SELECT count(*) n FROM cellar_operations").get();
-  assert.equal((await post({ preview: request }, "alice")).status, 403);
-  assert.equal((await post({ ...request, preview: request })).status, 400);
-  const response = await post({ preview: request });
-  assert.equal(response.status, 200);
-  const text = await response.text();
-  assert.doesNotMatch(text, /PRIVATE|purchase"|reservedFor/u);
-  const {
-    result: { effectsKey, effects },
-  } = z
-    .object({
-      result: z.object({
-        effectsKey: z.string(),
-        effects: z.array(
-          z.object({
-            id: z.object({ created: z.number() }),
-            after: z.object({ beverageId: z.object({ created: z.number() }).optional() }),
-          }),
-        ),
-      }),
-    })
-    .parse(JSON.parse(text));
-  assert.deepEqual(
-    effects.map((e) => e.id.created),
-    [0, 1],
-  );
-  assert.deepEqual(effects[1]?.after.beverageId, { created: 0 });
-  const reviewed = { ...request, expectedEffects: effectsKey };
-  const drift = await post({
-    ...reviewed,
-    actions: [
-      release("New release"),
-      { ...bottle(0), fields: { ...bottle(0).fields, reservedFor: "changed" } },
-    ],
-  });
-  assert.equal(drift.status, 409);
-  assert.deepEqual(await drift.json(), { error: "reviewChanged" });
-  assert.deepEqual(db.prepare("SELECT count(*) n FROM cellar_operations").get(), initial);
-  const write = await post(reviewed);
-  assert.equal(write.status, 200);
-  assert.deepEqual(await (await post(reviewed)).json(), await write.json());
+  const initial = db.prepare("select count(*) n from cellar_operations").get();
+  for (const form of [
+    { preview: request },
+    { ...request, expectedEffects: "0".repeat(64) },
+    {
+      ...request,
+      actions: [{ type: "note", kind: "create", fields: { text: "never", instruction: true } }],
+    },
+    {
+      ...request,
+      actions: [{ type: "bottle", kind: "update", id: "two", fields: { beverageId: "wine" } }],
+    },
+  ])
+    assert.equal((await post(form)).status, 400);
+  assert.deepEqual(db.prepare("select count(*) n from cellar_operations").get(), initial);
 });
 
 await test("a stored assessment cannot masquerade as an instruction during discovery or recovery", async (t) => {
@@ -698,10 +640,19 @@ await test("a stored assessment cannot masquerade as an instruction during disco
   assert.match(annotations, /^declare const annotations: \(.*\)\[\];$/u);
   assert.match(
     annotations,
-    /kind: "note"; body: \{ text: string; instruction\?: true; evidence\?: \{ captureId: string; readingId\?: string; region\?:/u,
+    /kind: "note"; body: \{ text: string; evidence\?: \{ captureId: string; readingId\?: string; region\?:/u,
   );
-  assert.equal(annotations.match(/instruction/gu)?.length, 1);
+  assert.doesNotMatch(annotations, /instruction/u);
+  db.exec(
+    `UPDATE cellar_annotations SET kind='note',body_json='{"text":"PRIVATE historical","instruction":true}' WHERE id='window'`,
+  );
   const args = { dataset: "annotations", id: "window" };
+  const historical = await call(args);
+  assert.match(JSON.stringify(historical.structuredContent), /PRIVATE historical/u);
+  assert.doesNotMatch(JSON.stringify(historical.structuredContent), /instruction/u);
+  db.exec(
+    `UPDATE cellar_annotations SET kind='assessment',body_json='{"text":"PRIVATE label"}' WHERE id='window'`,
+  );
   assert.equal((await call(args)).isError, undefined);
   db.exec(
     `UPDATE cellar_annotations SET body_json='{"text":"PRIVATE label","instruction":true}' WHERE id='window'`,
@@ -709,4 +660,41 @@ await test("a stored assessment cannot masquerade as an instruction during disco
   const read = await call(args);
   assert.equal(read.isError, true);
   assert.doesNotMatch(JSON.stringify(read), /PRIVATE/u);
+});
+
+await test("long IDs fit in receipts and a losing scan still names the winning operation", async (t) => {
+  const { db, call } = fixture(t);
+  const captureId = crypto.randomUUID();
+  db.prepare(
+    "insert into cellar_evidence(site_id,id,capture_id,source,ready_at) values('personal',?,?,'photo',CURRENT_TIMESTAMP)",
+  ).run(crypto.randomUUID(), captureId);
+  const ids = Array.from({ length: 32 }, (_, i) => "shelf".repeat(60) + i);
+  const insert = db.prepare(
+    "insert into cellar_bottles(site_id,id,location_id) values('personal',?,?)",
+  );
+  for (const [i, id] of ids.entries()) insert.run(id, i % 2 === 0 ? "garage" : null);
+  const update = { type: "bottle", kind: "update", ids };
+  const write = async (actions: object[], expectedRevision: string, scan?: string) =>
+    call(
+      { requestId: crypto.randomUUID(), captureId: scan, actions, expectedRevision },
+      "cellar.write",
+    );
+  const move = await write([{ ...update, fields: { locationId: "garage" } }], "r1");
+  assert.partialDeepStrictEqual(move.structuredContent, {
+    updated: [{ index: 0, members: ids.flatMap((_, i) => (i % 2 === 1 ? [i] : [])) }],
+  });
+  const identify = await write(
+    [{ ...update, fields: { expectedBeverageId: null, beverageId: "wine" } }],
+    "r2",
+    captureId,
+  );
+  const { operationId } = z.object({ operationId: z.string() }).parse(identify.structuredContent);
+  const loss = await write([{ type: "bottle", kind: "create", fields: {} }], "r2", captureId);
+  const text = loss.content[0]?.text;
+  assert.ok(text !== undefined);
+  assert.ok(Buffer.byteLength(text) <= 8192);
+  assert.partialDeepStrictEqual(JSON.parse(text), {
+    error: "captureClaimed",
+    winner: { operationId, createdCount: 0, identifiedCount: 32 },
+  });
 });
