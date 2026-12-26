@@ -21,7 +21,7 @@ await it("accepts bounded JSON including non-ASCII catalogue text", async () => 
 });
 
 await it("rejects malformed JSON and invalid UTF-8 as client input errors", async () => {
-  for (const body of ["{", "", new Uint8Array([0xff])]) {
+  for (const body of ["{", "", new Uint8Array([0x22, 0xff, 0x22])]) {
     await assert.rejects(
       readRequestJson(request(body)),
       (error) => error instanceof HTTPException && error.status === 400,
