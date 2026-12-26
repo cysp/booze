@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { chromium } from "@playwright/test";
+import { chromium, expect, type Page } from "@playwright/test";
 import { build } from "vite";
 import { localWorker } from "../test/local-worker.ts";
 import { databaseFile, migrateLocal } from "../test/local-d1.ts";
@@ -143,52 +143,102 @@ function rows(sql: string) {
   }
 }
 
-async function exercise(port: number) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp`);
-  const call = async (tool: string, args: object) => {
-    const reply = await mcpCall(url, owner, tool, args);
-    assert.doesNotMatch(JSON.stringify(reply), /dinner|second/u);
-    return reply;
-  };
-  const add = {
+async function oneSave(
+  worker: Awaited<ReturnType<typeof startTrial>>,
+  url: URL,
+  page: Page,
+  request: (body: object) => Promise<unknown>,
+) {
+  const db = await worker.getD1Database("DB");
+  const beverageId = crypto.randomUUID();
+  const locationId = crypto.randomUUID();
+  await db.batch([
+    db
+      .prepare("INSERT INTO cellar_beverages(site_id,id,name) VALUES ('home',?,'Trial Red')")
+      .bind(beverageId),
+    db
+      .prepare("INSERT INTO cellar_locations(site_id,id,name) VALUES ('home',?,'Garage')")
+      .bind(locationId),
+  ]);
+  const six = {
     requestId: crypto.randomUUID(),
     expectedRevision: "r0",
-    datasets: [],
-    code: intake,
+    actions: [{ kind: "create", type: "bottle", quantity: 6, fields: { beverageId, locationId } }],
   };
-  // Generate the source after startup. The guest sees no host bindings, and
-  // a caller-supplied creation ID is rejected by the trusted writer.
-  const probeId = crypto.randomUUID();
-  const probe = await call("cellar.read", {
-    datasets: ["locations"],
-    code: `async data => ({id:"${probeId}", keys:Object.keys(data), bindings:Object.keys((await import("cloudflare:workers")).env)})`,
-  });
-  assert.deepEqual(z.object({ result: z.unknown() }).parse(probe.structuredContent).result, {
-    id: probeId,
-    keys: ["locations"],
-    bindings: [],
-  });
-  const invalid = await call("cellar.write", {
-    ...add,
-    code: `() => [{kind:"create",type:"bottle",id:"${probeId}",fields:{}}]`,
-  });
-  assert.equal(invalid.isError, true);
-  assert.deepEqual(invalid.content, [{ type: "text", text: '{"error":"invalid","index":0}' }]);
-  assert.deepEqual(rows("SELECT id FROM cellar_operations"), []);
-  assert.deepEqual(rows("SELECT id FROM cellar_bottles"), []);
-  const added = await call("cellar.write", add);
-  assert.ok(added.isError !== true, JSON.stringify(added));
-  const created = receipt.parse(added.structuredContent).created;
-  assert.equal(created.length, 9);
-  assert.deepEqual(await call("cellar.write", add), added);
-  const ids = created.filter((c) => c.type === "bottle").map((c) => c.id);
-  const [reserved, second] = ids;
-  assert.ok(reserved !== undefined && second !== undefined && new Set(ids).size === 7);
-  const selected = ids.slice(1, 6).toSorted();
+  for (const client of ["mcp", "http"]) {
+    const save = async () =>
+      client === "mcp"
+        ? (await mcpCall(url, owner, "cellar.write", six)).structuredContent
+        : request(six);
+    const snapshot = () => ({
+      bottles: rows("SELECT id,beverage_id,location_id,status FROM cellar_bottles ORDER BY id"),
+      operations: rows("SELECT id,client,revision FROM cellar_operations"),
+      evidence: rows("SELECT id FROM cellar_evidence"),
+    });
+    const start = performance.now();
+    // Withhold the reply. Prove commit before retry so replay cannot repair a failed save.
+    const initial = await save();
+    const elapsed = Math.round(performance.now() - start);
+    const saved = snapshot();
+    assert.equal(saved.bottles.length, 6);
+    const ids = saved.bottles.map((row) => z.uuid().parse(row["id"]));
+    assert.equal(new Set(ids).size, 6);
+    const operationId = z.uuid().parse(saved.operations[0]?.["id"]);
+    assert.deepEqual(saved, {
+      bottles: ids.map((id) => ({
+        id,
+        beverage_id: beverageId,
+        location_id: locationId,
+        status: "inStock",
+      })),
+      operations: [{ id: operationId, client, revision: 1 }],
+      evidence: [],
+    });
+    const replay = await save();
+    assert.deepEqual(snapshot(), saved);
+    assert.deepEqual(replay, initial);
+    const result = receipt.parse(replay);
+    assert.deepEqual(
+      { ...result, created: result.created.toSorted((a, b) => a.id.localeCompare(b.id)) },
+      {
+        operationId,
+        revision: "r1",
+        changed: 6,
+        created: ids.map((id) => ({ index: 0, type: "bottle", id })),
+      },
+    );
+    await page.goto(new URL("/", url).href);
+    await expect(page.getByRole("heading", { name: "6 bottles", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /Trial Red/u }).click();
+    const choices = page.getByRole("button", { name: /^Garage · Bottle · \d of 6$/u });
+    await expect(choices).toHaveCount(6);
+    assert.deepEqual(
+      new Set(
+        await choices.evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute("value")),
+        ),
+      ),
+      new Set(ids),
+    );
+    process.stdout.write(
+      `${client}: six Stock IDs after one save (${elapsed} ms), same operation on replay.\n`,
+    );
+    await db.batch([
+      db.prepare("DELETE FROM cellar_bottles"),
+      db.prepare("DELETE FROM cellar_operations"),
+    ]);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM cellar_beverages"),
+    db.prepare("DELETE FROM cellar_locations"),
+  ]);
+}
+async function exercise(port: number, worker: Awaited<ReturnType<typeof startTrial>>) {
+  const url = new URL(`http://127.0.0.1:${port}/mcp`);
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const page = await browser.newPage({ extraHTTPHeaders: { "x-dev-user": owner } });
-    await page.goto(new URL("/api/cellar", url).href);
+    await page.goto(new URL("/healthz", url).href);
     const request = async (body?: object, status = 200) => {
       const result = await page.evaluate(async (input) => {
         const response = await fetch(
@@ -208,6 +258,47 @@ async function exercise(port: number) {
       const data: unknown = JSON.parse(result.text);
       return data;
     };
+    await oneSave(worker, url, page, request);
+    const call = async (tool: string, args: object) => {
+      const reply = await mcpCall(url, owner, tool, args);
+      assert.doesNotMatch(JSON.stringify(reply), /dinner|second/u);
+      return reply;
+    };
+    const add = {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "r0",
+      datasets: [],
+      code: intake,
+    };
+    // Generate the source after startup. The guest sees no host bindings, and
+    // a caller-supplied creation ID is rejected by the trusted writer.
+    const probeId = crypto.randomUUID();
+    const probe = await call("cellar.read", {
+      datasets: ["locations"],
+      code: `async data => ({id:"${probeId}", keys:Object.keys(data), bindings:Object.keys((await import("cloudflare:workers")).env)})`,
+    });
+    assert.deepEqual(z.object({ result: z.unknown() }).parse(probe.structuredContent).result, {
+      id: probeId,
+      keys: ["locations"],
+      bindings: [],
+    });
+    const invalid = await call("cellar.write", {
+      ...add,
+      code: `() => [{kind:"create",type:"bottle",id:"${probeId}",fields:{}}]`,
+    });
+    assert.equal(invalid.isError, true);
+    assert.deepEqual(invalid.content, [{ type: "text", text: '{"error":"invalid","index":0}' }]);
+    assert.deepEqual(rows("SELECT id FROM cellar_operations"), []);
+    assert.deepEqual(rows("SELECT id FROM cellar_bottles"), []);
+    const added = await call("cellar.write", add);
+    assert.ok(added.isError !== true, JSON.stringify(added));
+    const created = receipt.parse(added.structuredContent).created;
+    assert.equal(created.length, 9);
+    assert.deepEqual(await call("cellar.write", add), added);
+    const ids = created.filter((c) => c.type === "bottle").map((c) => c.id);
+    const [reserved, second] = ids;
+    assert.ok(reserved !== undefined && second !== undefined && new Set(ids).size === 7);
+    const selected = ids.slice(1, 6).toSorted();
     const read = async () => inventory.parse(await request());
     const reserve = async (id: string, reservedFor: string | null, expectedRevision: string) =>
       request({
@@ -446,7 +537,7 @@ try {
     else if (isolation) {
       const { checkIsolation } = await import("../test/isolation.ts");
       await checkIsolation(port, owner);
-    } else await exercise(port);
+    } else await exercise(port, worker);
   } finally {
     await worker.dispose();
   }
