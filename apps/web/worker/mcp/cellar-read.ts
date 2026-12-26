@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { entityIdSchema as id } from "../../shared/entity-id.ts";
 
-import { writeReceipt, cellarWrite, datasetSelection } from "../../shared/cellar-change.ts";
+import { writeReceipt, cellarWrite } from "../../shared/cellar-change.ts";
 import { ChangeError, writeChange, type WriterContext } from "../cellar-writer.ts";
 import { programDatasets, dataset } from "../../shared/cellar.ts";
 
@@ -19,18 +19,21 @@ import {
 } from "../cellar-reader.ts";
 export type { RunProgram };
 
-// Only the row types used above. Fail if a new field cannot be described.
+// Codex can abbreviate a large union to unknown. Describe the same validator
+// on demand without making actions a queryable dataset.
+const schemas = z.object({ ...programDatasets, actions: cellarWrite.shape.actions });
+const unique = (names: string[]) => new Set(names).size === names.length;
+
 function typeScript(schema: z.core.$ZodType): string {
   if (schema instanceof z.ZodObject) {
     const shape: z.ZodRawShape = schema.shape;
-    const fields = Object.entries(shape).map(([key, field]) =>
-      field instanceof z.ZodOptional
-        ? `${key}?: ${typeScript(field.unwrap())}`
-        : `${key}: ${typeScript(field)}`,
+    const fields = Object.entries(shape).map(
+      ([key, field]) => `${key}${field instanceof z.ZodOptional ? "?" : ""}: ${typeScript(field)}`,
     );
     return `{ ${fields.join("; ")} }`;
   }
   if (schema instanceof z.ZodNull) return "null";
+  if (schema instanceof z.ZodOptional) return typeScript(schema.unwrap());
   if (schema instanceof z.ZodLiteral) return JSON.stringify(schema.value);
   if (schema instanceof z.ZodUnion) return schema.options.map(typeScript).join(" | ");
   if (schema instanceof z.ZodArray) {
@@ -52,7 +55,7 @@ function typeScript(schema: z.core.$ZodType): string {
   if (schema instanceof z.ZodUUID || schema instanceof z.ZodString) return "string";
   if (schema instanceof z.ZodNumber) return "number";
   if (schema instanceof z.ZodBoolean) return "boolean";
-  throw new Error("Unsupported dataset field");
+  throw new Error("Unsupported schema field");
 }
 
 // The SDK needs an object at the root. Codex renders each oneOf branch on
@@ -62,10 +65,14 @@ function readSchema(withMedia = false) {
   if (withMedia) forms.push(["review"]);
   const input = z
     .strictObject({
-      schema: datasetSelection.nonempty().meta({ uniqueItems: true }),
+      schema: z
+        .array(schemas.keyof())
+        .nonempty()
+        .refine(unique, "Duplicate type")
+        .meta({ uniqueItems: true }),
       dataset,
       id,
-      datasets: datasetSelection,
+      datasets: z.array(dataset).refine(unique, "Duplicate dataset").meta({ uniqueItems: true }),
       meta: z.literal(true),
       ...(withMedia ? { review: reviewQuery } : {}),
       code: z.string().regex(/\S/u),
@@ -264,7 +271,7 @@ export function registerCellarTools(
       {
         title: "Save a cellar change",
         description:
-          "Submit one ordered list of authorised actions at the observed revision. Use quantity for identical bottle creations. {created:i} references an earlier singleton creation by zero-based action index. Use ids for bottle updates, selection allocated only when choosing eligible interchangeable stock. Omit unchanged fields, clear with null. Arrays and unit prices replace as a whole. Assignment requires fields.expectedBeverageId (null for an unknown). Use captureId for Add or Identify. Pin selectionVersion only on dependent bottle actions, with fields.readingId and region when used. The first save closes Add. After a lost reply retry unchanged. For deletion name exact discardNoteIds and detachNoteIds, including withdrawn notes.",
+          'Submit ordered authorised actions at the inspected revision with a fresh requestId UUID. If types are hidden, cellar.read({schema:["actions"]}) gives the full type and revision. Examples: {kind:"create",type:"bottle",quantity:6,fields:{beverageId:"wine",locationId:"garage"}} or {kind:"update",type:"bottle",ids:["id"],fields:{locationId:"garage"}}. Use real IDs. {created:i} references an earlier singleton creation by zero-based action index. Mark automatic choices selection:"allocated". Omit unchanged fields, clear with null. Replace arrays and unit prices whole. Assigning an existing bottle needs fields.expectedBeverageId (null for an unknown). Use captureId for Add or Identify. Pin selectionVersion on dependent actions, with fields.readingId and region when used. First save closes Add. Retry lost replies unchanged. Deletion needs exact discardNoteIds and detachNoteIds including withdrawn notes.',
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
@@ -320,7 +327,7 @@ export function registerCellarTools(
         result = Object.fromEntries(
           input.schema.map((name) => [
             name,
-            `declare const ${name}: ${typeScript(programDatasets[name])};`,
+            `declare const ${name}: ${typeScript(schemas.shape[name])};`,
           ]),
         );
       } else if (input.dataset) {

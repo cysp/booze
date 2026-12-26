@@ -10,7 +10,6 @@ import {
   purchase,
   wording,
 } from "./cellar-facts.ts";
-import { dataset } from "./cellar.ts";
 import { entityIdSchema as id } from "./entity-id.ts";
 
 export const maximumActions = 32;
@@ -141,10 +140,6 @@ const change = {
   requestId: z.uuid(),
   expectedRevision: z.string().regex(/^r(?:0|[1-9]\d*)$/u),
 };
-export const datasetSelection = z
-  .array(dataset)
-  .refine((names) => new Set(names).size === names.length, "Duplicate dataset")
-  .meta({ uniqueItems: true });
 export const cellarWrite = z.strictObject({ ...change, actions: z.array(cellarAction) });
 export type CellarAction = z.infer<typeof cellarAction>;
 export type CellarChange = z.infer<typeof cellarWrite>;
