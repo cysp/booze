@@ -108,6 +108,8 @@ For a strong repeat in **Add bottles**, show the photograph, full distinguishing
 
 Start with one photograph. Accept extra views voluntarily. Request another view only to resolve a material uncertainty. If “Black Label” distinguishes two otherwise similar wines and the relevant area is obscured, show the alternatives and ask for that part of the label. If glare hides the year, request a different angle. Derive this guidance from differences between candidates and the reading, without an extra model call.
 
+The [local guided intake implementation](guided-intake.md) lets either client start, resume and complete a capture. [Phase 11](cellar-implementation-plan.md#11-guided-intake) extends the existing three tools with scoped forms for media authorisation and review. It replaces the separate browser launch on migrated captures. The browser-only upload and launch rules and wire examples here describe the first release.
+
 Keep review compact. Show only distinguishing facts, unresolved conflicts and the proposed physical addition by default. Expand other fields for inspection or editing. The owner can always correct the reading or leave the identity unknown. Supplementary details can wait for Codex.
 
 Start with scoped identifiers, catalogue facts and confirmed readings to retrieve comparable examples. Show relevant prior photographs with their original subjects. Avoid a dedicated visual index or trained personal model until a measured failure justifies one. An old correction informs matching without rewriting what a new image shows.
