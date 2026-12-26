@@ -191,7 +191,7 @@ export async function exerciseBrowser(
       await guideVintage(await context.newPage(), rows);
       await reviewChoices(await context.newPage(), rows, label);
     }
-    await savedSizes(await context.newPage(), rows, label);
+    await draftSizes(await context.newPage(), rows, label);
     if (offline) await assignSix(await context.newPage(), rows);
     const recovery = await context.newPage();
     await recovery.goto("/");
@@ -451,23 +451,25 @@ async function interrupted(
   await expect(button(page, "Add 1 bottle")).toBeDisabled();
   await page.getByText("Investigate later").click();
   await page.getByLabel("Standing instruction for Codex").fill("Check just the edition");
-  await button(page, "Save for later").click();
-  await expect(page.locator(".status")).toHaveText("Photos and review saved. Stock unchanged.");
+  await expect(button(page, "Save for later")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByLabel("Correction or review note")).toHaveValue("Check vintage again");
+  await page.getByText("Investigate later").click();
+  await expect(page.getByLabel("Standing instruction for Codex")).toHaveValue(
+    "Check just the edition",
+  );
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 }]);
   assert.deepEqual(
-    rows(
-      "select json_extract(body_json,'$.text') wording from cellar_annotations where json_extract(body_json,'$.instruction')=1",
-    ),
-    [{ wording: "Check just the edition" }],
+    rows("select id from cellar_annotations where json_extract(body_json,'$.instruction')=1"),
+    [],
   );
   const other = await page.context().newPage();
   await other.goto("/");
+  await button(other, "Photos").click();
+  await button(other, "Review addition").click();
+  await expect(other.getByLabel("Correction or review note")).toHaveValue("");
   for (const tab of [page, other]) {
-    await button(tab, "Photos").click();
-    await button(tab, "Review addition").click();
-    await expect(tab.getByText("Note · Check vintage again")).toBeVisible();
     await expect(button(tab, "Choose existing")).toBeVisible();
-    await expect(button(tab, "Add 1 bottle")).toBeDisabled();
     await expect(tab.getByRole("combobox", { name: "Identity" })).toHaveValue("");
     await tab.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Unidentified" });
   }
@@ -481,6 +483,12 @@ async function interrupted(
   await expect(loser.locator(".status")).toContainText("Already added elsewhere");
   await expect(loser.getByRole("button", { name: /^Add [12] bottle/u })).toHaveCount(0);
   const actual = winner === page ? 1 : 2;
+  assert.deepEqual(
+    rows(
+      "select json_extract(body_json,'$.text') wording from cellar_annotations where json_extract(body_json,'$.instruction')=1",
+    ),
+    winner === page ? [{ wording: "Check just the edition" }] : [],
+  );
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 + actual }]);
   for (const tab of [winner, loser]) await tab.getByText("Recorded bottle IDs").click();
   const committed = await winner.locator("main > details div").allTextContents();
@@ -616,20 +624,13 @@ async function conflictingEdit(
   await page.getByLabel("Correction or review note").fill("My local correction");
   const other = await page.context().newPage();
   await other.goto("/");
-  await button(other, "Photos").click();
-  await other
-    .locator(".review")
-    .filter({ hasText: "View 2" })
-    .filter({ hasText: "No stock recorded" })
-    .getByRole("button", { name: "Review addition" })
-    .click();
-  await other.getByLabel("Correction or review note").fill("Correction from another client");
-  await button(other, "Save for later").click();
-  await expect(other.locator(".status")).toHaveText("Photos and review saved. Stock unchanged.");
+  await button(other, "Locations").click();
+  await other.getByLabel("New location").fill("Spare shelf");
+  await button(other, "Create location").click();
+  await expect(button(other, "Spare shelf 0 bottles")).toBeVisible();
   await other.close();
   await button(page, "Add 3 bottles").click();
   await expect(page.locator(".status")).toContainText("cellar changed");
-  await expect(page.getByText(/Correction from another client/u)).toBeVisible();
   await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
   await expect(button(page, "Add 3 bottles")).toBeDisabled();
   const hold = Promise.withResolvers<boolean>();
@@ -684,20 +685,12 @@ async function reviewChoices(
 
   await picker.setInputFiles(label);
   await expect(button(page, "Add 1 × Producer Reserve · 2020 · Unplaced")).toBeVisible();
-  await button(page, "Save for later").click();
-  await expect(page.locator(".status")).toHaveText("Photos and review saved. Stock unchanged.");
-  assert.deepEqual(
-    rows(`select json_type(body_json,'$.review.proposal.groups[0].beverage') choice
-      from cellar_annotations where json_type(body_json,'$.review')='object' order by rowid desc limit 1`),
-    [{ choice: null }],
-  );
-
-  await picker.setInputFiles(label);
+  await page.reload();
+  await expect(identity).toHaveValue("");
   await button(page, "Choose existing").click();
   await page.getByLabel("Retake").setInputFiles(label);
   await expect(button(page, "Confirm my choice")).toBeVisible();
   await expect(add).toBeDisabled();
-  await expect(button(page, "Save for later")).toBeDisabled();
   await button(page, "Confirm my choice").click();
   await expect(add).toBeEnabled();
   await page.close();
@@ -862,7 +855,7 @@ async function guideVintage(page: Page, rows: Rows) {
   await page.close();
 }
 
-async function savedSizes(
+async function draftSizes(
   page: Page,
   rows: Rows,
   label: { name: string; mimeType: string; buffer: Buffer },
@@ -924,29 +917,23 @@ async function savedSizes(
   await page.getByLabel("Quantity").last().fill("2");
   await page.getByLabel("Size (mL)").last().fill("750");
   await button(page, "Next bottle").click();
-  await button(page, "Save for later and continue").click();
-  await expect(page.locator(".status")).toHaveText("Photos and review saved. Stock unchanged.");
+  await button(page, "Keep draft").click();
+  await page.reload();
   assert.deepEqual(rows("select id from cellar_bottles order by id"), stock);
-  const saved = rows(
-    "select json_extract(body_json,'$.evidence.captureId') id from cellar_annotations where json_extract(body_json,'$.review.proposal.groups[0].beverage.name')='Two sizes'",
-  );
-  const { id } = z.object({ id: z.uuid() }).parse(saved[0]);
-  await page.goto("/?captureId=" + id);
-  await button(page, "Review addition").click();
   await expect(page.getByLabel("Description")).toHaveValue("Two sizes");
   await expect(page.getByLabel("Quantity").first()).toHaveValue("4");
   await expect(page.getByLabel("Quantity").last()).toHaveValue("2");
   // A retake on another client leaves the stock revision unchanged.
   const second = await page.context().newPage();
-  await second.goto("/?captureId=" + id);
+  await second.goto("/?captureId=" + capture);
   await button(second, "Review addition").click();
+  await expect(second.getByLabel("Quantity")).toHaveValue("1");
   await second.getByLabel("Retake").setInputFiles(label);
   await expect(second.locator(".status")).toHaveText("Photos saved.");
   await second.close();
   await button(page, "Add 6 bottles").click();
   await expect(button(page, "Confirm my choice")).toHaveCount(1);
   await expect(button(page, "Add 6 bottles")).toBeDisabled();
-  await expect(button(page, "Save for later")).toBeDisabled();
   assert.deepEqual(rows("select id from cellar_bottles order by id"), stock);
   await expect(page.getByLabel("Description")).toHaveValue("Two sizes");
   await expect(page.getByLabel("Quantity").last()).toHaveValue("2");

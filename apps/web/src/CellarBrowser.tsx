@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
-import {
-  fresh,
-  hasDraft,
-  unfinished,
-  submitDraft,
-  type Draft,
-  type Workspace,
-} from "./cellar-intake.ts";
+import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
 import { initialFilters, locationFilter } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
@@ -103,20 +96,14 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     }
     begin(next);
   }
-  function begin(next: Draft, save = false) {
+  function begin(next: Draft) {
     if (linked !== null) {
       setLinked(null);
       const url = new URL(window.location.href);
       url.searchParams.delete("captureId");
       window.history.replaceState(null, "", url);
     }
-    if (save) {
-      try {
-        void cellar.submit(submitDraft(draft, workspace, true), true, next);
-      } catch (error) {
-        cellar.setMessage(error instanceof Error ? error.message : "Check your choices.");
-      }
-    } else edit(next);
+    edit(next);
     setScreen("Add bottles");
   }
   function matches(text: string, beverageId = "") {
@@ -165,16 +152,6 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           </p>
           <div className="actions">
             <button className="primary">Keep draft</button>
-            {draft.captureId !== undefined && !draft.find && (
-              <button
-                disabled={cellar.stale}
-                onClick={() => {
-                  if (replacement) begin(replacement, true);
-                }}
-              >
-                Save for later and continue
-              </button>
-            )}
             <button
               onClick={() => {
                 if (replacement) begin(replacement);

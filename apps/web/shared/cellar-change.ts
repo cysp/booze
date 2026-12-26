@@ -125,9 +125,6 @@ export const guidedChange = z.strictObject({
   intake: z.strictObject({
     captureId: z.uuid(),
     proposal,
-    saveForLater: z.literal(true).optional(),
-    baseReviewId: z.uuid().nullable().optional(),
-    baseProgress: z.int().positive().optional(),
     note: wording.optional(),
     instruction: wording.optional(),
   }),

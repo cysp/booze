@@ -80,7 +80,6 @@ export type Effect<T = Local> =
   | (Change<T, "beverage", Beverage, Beverage | null> & { bottleIds: string[] })
   | (Change<T, "bottle", Bottle<string>, Bottle<T>> & {
       captureId?: string;
-      continuedReviewId?: string;
       readingId?: string;
       region?: NonNullable<CellarData["readings"][number]["subjects"]>[number]["regions"][number];
       protected: boolean;
@@ -403,7 +402,6 @@ function reviseAnnotation(
   const change = { index, id: row.id, type: "annotation" as const, before, corrects };
   if ("withdraw" in fields)
     return { ...change, after: { ...before, current: false }, reason: fields.withdraw.reason };
-  if ("review" in body && body.review) throw new ChangeError("invalid", index);
   return { ...change, after: { ...before, body: { ...body, text: fields.text } } };
 }
 

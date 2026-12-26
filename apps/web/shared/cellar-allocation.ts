@@ -14,7 +14,6 @@ export function allocate(proposal: Proposal): CellarAction[] {
   const actions: CellarAction[] = [];
   const locationId = proposal.intent === "add" ? proposal.locationId : null;
   for (const { beverage, bottles } of proposal.groups) {
-    if (beverage === undefined) throw new Error("Choose a beverage for each group.");
     const create = typeof beverage === "object" && beverage !== null;
     const beverageId = create ? { created: actions.length } : beverage;
     if (create) actions.push({ kind: "create", type: "beverage", fields: beverage });

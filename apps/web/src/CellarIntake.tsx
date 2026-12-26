@@ -37,7 +37,7 @@ function selection(g: Allocation, cellar: Cellar) {
   return { missing: !record, outside: !!record && g.search !== "" && !searchFor(g.search)(record) };
 }
 
-// A physical bottle has at most one destination, including when a saved
+// A physical bottle has at most one destination, including when a
 // group has separate subsets citing different views.
 function RecordedChoices({
   cellar,
@@ -364,7 +364,7 @@ function repeatChoice(draft: Cellar["draft"], review: ReturnType<typeof useLabel
   if (
     draft.note.trim() ||
     (draft.instruction ?? "").trim() ||
-    review.notes.some((a) => a.kind === "note" && !a.body.review)
+    review.notes.some((a) => a.kind === "note")
   )
     return null;
   const candidate = review.choices.length === 1 ? review.choices[0]?.repeat : undefined;
@@ -375,7 +375,7 @@ function repeatChoice(draft: Cellar["draft"], review: ReturnType<typeof useLabel
   return { candidate, source: { readingId: review.reading.readingId, region } };
 }
 
-// The named button is itself the choice. A reading never edits the draft or a deferred review.
+// The named button is itself the choice. A reading never edits the draft.
 function addition(
   { draft, workspace, catalogue }: Cellar,
   review: ReturnType<typeof useLabelReview>,
@@ -471,9 +471,9 @@ export function CellarIntake({
     return g.bottles.reduce((n, b) => n + (identify ? b.selected.length : Number(b.quantity)), 0);
   }
   const total = draft.groups.reduce((sum, g) => sum + count(g), 0);
-  function save(later: boolean) {
+  function save() {
     try {
-      void submit(submitDraft(later ? draft : proposal, workspace, later), true);
+      void submit(submitDraft(proposal, workspace), true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check the details.");
     }
@@ -553,7 +553,8 @@ export function CellarIntake({
                   />
                 </label>
                 <small>
-                  Saving shares this instruction with future chats. No message will be sent.
+                  This instruction is shared with future chats when you{" "}
+                  {identify ? "identify" : "add"} the bottles. No message will be sent.
                 </small>
               </details>
             </>
@@ -625,22 +626,10 @@ export function CellarIntake({
             key={namedAction}
             className="primary"
             disabled={blocked || total < 1 || undecided}
-            onClick={() => {
-              save(false);
-            }}
+            onClick={save}
           >
             {actionLabel(identify, total, namedAction)}
           </button>
-          {draft.captureId !== undefined && (
-            <button
-              disabled={blocked}
-              onClick={() => {
-                save(true);
-              }}
-            >
-              Save for later
-            </button>
-          )}
         </aside>
       )}
     </div>

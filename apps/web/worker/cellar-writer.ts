@@ -137,21 +137,8 @@ async function linkSubmission(
 
 function claimOf(request: CellarChange) {
   if ("intake" in request)
-    return !request.intake.saveForLater && request.intake.proposal.intent === "add"
-      ? request.intake.captureId
-      : undefined;
+    return request.intake.proposal.intent === "add" ? request.intake.captureId : undefined;
   return request.captureId;
-}
-function linkReview(effects: Effect[], request: CellarChange, continued: Set<string>) {
-  if (
-    !("intake" in request) ||
-    typeof request.intake.baseReviewId !== "string" ||
-    continued.size === 0
-  )
-    return;
-  for (const effect of effects)
-    if (effect.type === "bottle" && typeof effect.id === "string" && continued.has(effect.id))
-      effect.continuedReviewId = request.intake.baseReviewId;
 }
 function browserActions(client: WriterContext["client"], request: CellarChange) {
   return client !== "mcp" && "actions" in request ? request.actions : undefined;
@@ -161,22 +148,15 @@ async function prepare({ db, scope, run, client }: WriterContext, request: Cella
   // them (including private reasons) under the same authority and revision.
   const snapshot = "code" in request ? await cellarReader(db, scope)(request.datasets) : undefined;
   if (snapshot && snapshot.revision !== request.expectedRevision) throw new ChangeError("stale");
-  const guided = "intake" in request ? await expandIntake({ db, scope }, request) : undefined;
   const actions = validateActions(
     "intake" in request
-      ? guided?.actions
+      ? await expandIntake({ db, scope }, request)
       : "actions" in request
         ? request.actions
         : await run(request.code, snapshot?.data ?? {}),
   );
-  if (
-    !("intake" in request) &&
-    actions.some((a) => a.kind === "create" && a.type === "note" && a.fields.review !== undefined)
-  )
-    throw new ChangeError("invalid");
   const facts = await changeFacts(db, scope, actions, request.expectedRevision);
   const effects = calculateEffects(actions, facts.inventory);
-  if (guided) linkReview(effects, request, guided.continued);
   const views = "intake" in request ? reviewedSelection(request.intake) : undefined;
   const guard = await linkSubmission(
     db,

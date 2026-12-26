@@ -72,7 +72,7 @@ Keep the selected bottle’s recorded identity, location and distinguishing deta
 
 **Find by photo** starts a temporary lookup from Stock. **Add bottles** opens intake with the camera as the primary action. Keep quantity, location, search and manual entry available, including when camera access is denied. Skip the method and beverage type pickers. The owner can select a beverage and save while recognition runs. Preserve that choice. A later contradiction is evidence for review and cannot replace the selection, alter confirmed stock or add another bottle. After success retain only the visibly selected working location. Reset the quantity to one and clear the beverage, photos and individual details.
 
-Keep edits recoverable locally for the signed-in owner. Resume the same photo review directly. Ask before replacing an unfinished draft with another addition or review. Require retry or cancellation of an interrupted upload first. Commit corrections and the stock decision together. **Save for later** deliberately shares an unfinished review across devices and with Codex. No intermediate server save is required. Retain the retry key and exact submitted actions through an interrupted save. Resolve an uncertain reply against that operation before sending anything new. A stale selection keeps the draft editable and requires fresh review. A successful save returns the actual IDs and clears that submission, even if refreshing the inventory fails.
+Keep edits recoverable locally for the signed-in owner. Resume the same photo review directly. Ask before replacing an unfinished draft with another addition or review. Require retry or cancellation of an interrupted upload first. Commit corrections and the stock decision together. Unsubmitted choices stay in the current tab or conversation. Other clients can reopen retained evidence and inspect recorded stock. Retain the retry key and exact submitted actions through an interrupted save. Resolve an uncertain reply against that operation before sending anything new. A stale selection keeps the draft editable and requires fresh review. A successful save returns the actual IDs and clears that submission, even if refreshing the inventory fails.
 
 The browser also supports finding stock, quick moves, drinking, reservations, inspecting evidence and correcting records. Leave investigation, multi-step reconciliation, research and recommendations to Codex. The browser needs no matching screen for each conversation.
 
@@ -84,13 +84,13 @@ Follow the submitted ID directly. Show the result in place without a trip throug
 
 Use the latest photo’s `recordedAt` in each submission to show recent submissions first. This is the time the original was recorded in Booze. Preserve sequence and view order inside each submission. Use the reading’s ordered `evidenceIds` for its image positions. When “the last photos” could refer to multiple submissions, compare the labels and ask before making changes. A stable sort by ID conveys no chronology.
 
-Derive the review queue from the available images, current processing attempt, saved review and any committed addition. These facts can change independently. A capture with six recorded bottles and a failed reading should offer **Retry recognition** and **Identify 6 bottles**. It must never return to **Add 6 bottles**. Exclude voided bottles from identification, including restored selections. A capture stays claimed even when no eligible bottles remain. Avoid a single lifecycle flag that tries to encode all these combinations.
+Derive the review queue from the available images, current processing attempt and any committed addition. These facts can change independently. A capture with six recorded bottles and a failed reading should offer **Retry recognition** and **Identify 6 bottles**. It must never return to **Add 6 bottles**. Exclude voided bottles from identification, including restored selections. A capture stays claimed even when no eligible bottles remain. Avoid a single lifecycle flag that tries to encode all these combinations.
 
 Keep three questions separate.
 
 1. **What is visible?** Read the images independently of catalogue suggestions, notes and search terms. Prioritise identity, distinguishing wording, size, barcode, lot and individual markings. Preserve readable text and visible supplementary facts. For retained images, store the reading as an immutable machine observation with field evidence, uncertainties and model, prompt and schema versions. An unreadable vintage stays unknown. Producing a complete beverage record is outside the recogniser's job.
 2. **Which beverage is it?** Match against the current catalogue when reviewing. Use scoped identifiers, previous photographs and confirmed corrections. Show supporting evidence and relevant differences such as another vintage or an obscured designation. Keep what the owner previously confirmed distinct from what this photograph shows. Selecting an existing beverage leaves its shared facts intact. Keep the decision, evidence and explicit rejections. Discard incidental rankings.
-3. **What is being added?** The owner can review first or explicitly add unidentified stock immediately, even while recognition is pending. Confirm quantity, known size and placement independently of recognition confidence. Saving a review creates no stock. After addition, use the same screen to identify the recorded IDs. Never offer to add them again.
+3. **What is being added?** The owner can review first or explicitly add unidentified stock immediately, even while recognition is pending. Confirm quantity, known size and placement independently of recognition confidence. After addition, use the same screen to identify the recorded IDs. Never offer to add them again.
 
 Use the same first reading for wine, whisky, sake, beer and other drinks. Suggest a [beverage classification](cellar-data-standards.md#reference-vocabulary-and-wine-releases) only where the label supports it. Unknown or ambiguous types can proceed. Leave specialised interpretation to Codex.
 
@@ -114,7 +114,7 @@ Keep review compact. Show only distinguishing facts, unresolved conflicts and th
 
 Start with scoped identifiers, catalogue facts and confirmed readings to retrieve comparable examples. Show relevant prior photographs with their original subjects. Avoid a dedicated visual index or trained personal model until a measured failure justifies one. An old correction informs matching without rewriting what a new image shows.
 
-**Investigate later** saves an owner instruction linked to the retained evidence and any relevant bottle IDs. For a transient lookup, make the decision to retain the evidence explicit. A fresh Codex conversation can find the instruction, inspect the images, saved readings, rejected suggestions and corrections, then research only the outstanding questions. No message is sent and no task service is needed.
+The browser commits an **Investigate later** instruction with the addition or identification and links it to the retained evidence. For a transient lookup, make the decision to retain the evidence explicit. A fresh Codex conversation can find the instruction, inspect the images, saved readings and corrections, then research only the outstanding questions. No message is sent and no task service is needed.
 
 ### One stock addition per capture
 
@@ -211,7 +211,7 @@ Scope retry matching to the authenticated owner and tool. Store a fingerprint of
 
 Simultaneous requests can compute independently. Only one transaction can win for a scoped retry key. On conflict check the authorised winner before reporting a stale revision. Only the winning result survives, even if one execution selected nothing and the other produced changes. If all references are lost, resolve ambiguity explicitly. Content equality cannot distinguish two genuine identical additions.
 
-Booze keeps no pending write. An interrupted discussion can be reconstructed from current records and owner instructions. An explicitly saved label review remains available independently.
+Booze keeps no pending write. An interrupted discussion can be reconstructed from current records and owner instructions.
 
 ### What makes a review stale?
 
@@ -426,7 +426,7 @@ Give stable IDs, ownership, relationships, lifecycle constraints and frequent qu
 
 Keep the original media, source-linked readings, uncertainty, model, prompt and schema versions, corrections and accepted decisions. Keep provider response dumps, intermediate processing files and diagnostics on a bounded operational retention policy. A permanent record must remain understandable after those diagnostics expire. Evaluate retention periods before enabling expiry. This retention policy authorises no automatic deletion of existing data.
 
-Provide a complete owner export with a versioned manifest, stable IDs and the same typed datasets Codex reads. Include current records, committed operations with their historical effects, retained evidence and originals, recognition provenance, saved reviews and outstanding work. Include private records explicitly in the owner's full export. Omit credentials, transient diagnostics and executable authority.
+Provide a complete owner export with a versioned manifest, stable IDs and the same typed datasets Codex reads. Include current records, committed operations with their historical effects, retained evidence and originals, recognition provenance and outstanding processing work. Include private records explicitly in the owner's full export. Omit credentials, transient diagnostics and executable authority.
 
 Record the export revision and an explicit list of retained readings and files, since recognition can finish independently. Verify the references against the manifest. Distinguish an explicitly removed original from an unexpected missing file. Report missing material and never describe an incomplete export as complete. Codex can derive spreadsheets and reports from it. Test backup recovery separately.
 
@@ -473,7 +473,7 @@ Combining beverages and locations into a generic record table makes a bare forei
 
 **Review by submission.** While pending, return progress. Once ready, return the reading, saved corrections, current matches, linked stock, permitted actions and review references together. Load original images on demand. A slow catalogue lookup must leave the reading and manual entry available. Editing a note or count leaves identity matching alone.
 
-**Write by operation.** Browser forms and Codex programs produce the same typed actions. One confirmation records a correction and adds the reviewed stock atomically. Keep **Save for later** for a review without stock. This replaces the [current separate save requirement](https://github.com/cysp/booze/blob/fc65af6f50ea9a8d445c17248584c6ce487c1926/apps/web/src/CaptureReview.tsx#L155). On a stale choice, preserve the user's edits for comparison without committing either change.
+**Write by operation.** Browser forms and Codex programs produce the same typed actions. One confirmation records a correction and adds the reviewed stock atomically. On a stale choice, preserve the user's edits for comparison without committing either change.
 
 ### Example of the boundary
 

@@ -40,7 +40,7 @@ await test("two owner-entered releases guide the next front without seeding an i
     ])),
   });
   const writer = { ...ctx, run: async () => assert.fail() };
-  const request = submitDraft(draft, workspace, false);
+  const request = submitDraft(draft, workspace);
   const ack = await writeChange(writer, request);
   assert.deepEqual(await writeChange(writer, request), ack);
   assert.equal(ack.created.filter((c) => c.type === "bottle").length, 6);
@@ -112,27 +112,6 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
   assert.equal(result.reading?.catalogueComplete, false);
   assert.equal(result.reading?.choices?.[0]?.name, name);
   assert.equal(result.reading?.choices?.[0]?.repeat, undefined);
-  // A settled choice needs no catalogue scan, even on the oversized fixture.
-  await writeChange(
-    { ...ctx, run: async () => assert.fail() },
-    {
-      requestId: crypto.randomUUID(),
-      expectedRevision: "r1",
-      intake: {
-        captureId,
-        saveForLater: true,
-        proposal: {
-          intent: "add",
-          locationId: null,
-          groups: [{ beverage: "a", bottles: [{ quantity: 6 }] }],
-        },
-      },
-    },
-  );
-  const settled = (await captureReview(ctx, { captureId })).result;
-  assert.ok("reading" in settled && settled.reading && "choices" in settled.reading);
-  assert.equal(settled.reading.catalogueComplete, undefined);
-  assert.equal(settled.reading.choices?.[0]?.name, name);
 });
 
 await test("publish once, read selected views together and never dispatch after a keep-only retake", async (t) => {
@@ -228,11 +207,10 @@ await test("temporary replay cannot recreate a lookup after cleanup", async (t) 
   assert.equal(storage.objects.size, 0);
 });
 
-import { checkpoint } from "./cellar-intake.ts";
 import { previewChange } from "./cellar-writer.ts";
 import { guidedWrite } from "../shared/cellar-change.ts";
 
-await test("deferral costs no stock action and Codex instructions always bind a preview", async (t) => {
+await test("a guided addition with a Codex instruction requires preview and recovers once", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = { ...ctx, run: async () => assert.fail(), client: "mcp" } as const;
   const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
@@ -241,12 +219,11 @@ await test("deferral costs no stock action and Codex instructions always bind a 
     requestId: crypto.randomUUID(),
     intake: {
       captureId,
-      saveForLater: true,
       proposal: {
         intent: "add",
         locationId: null,
         groups: [
-          { bottles: [{ quantity: 31 }], beverage: { name: "Red", details: { vintage: 2019 } } },
+          { bottles: [{ quantity: 6 }], beverage: { name: "Red", details: { vintage: 2019 } } },
         ],
       },
       instruction: "Check the year",
@@ -254,26 +231,16 @@ await test("deferral costs no stock action and Codex instructions always bind a 
   });
   await assert.rejects(writeChange(writer, request), /reviewRequired/u);
   const preview = await previewChange(writer, request);
-  const saved = await writeChange(writer, {
-    ...request,
-    expectedEffects: preview.result.effectsKey,
+  const approved = { ...request, expectedEffects: preview.result.effectsKey };
+  const ack = await writeChange(writer, approved);
+  assert.equal(ack.created.length, 8);
+  assert.deepEqual(await writeChange(writer, approved), ack);
+  assert.equal(raw.prepare("select count(*) n from cellar_bottles").get()?.["n"], 13);
+  assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
+    result: { instructions: [{ text: "Check the year" }] },
   });
-  assert.equal(raw.prepare("select count(*) n from cellar_bottles").get()?.["n"], 7);
-  const review = await checkpoint(ctx, captureId, false);
-  assert.deepEqual(review?.proposal, request.intake.proposal);
-  const add = guidedWrite.parse({
-    expectedRevision: saved.revision,
-    requestId: crypto.randomUUID(),
-    intake: { captureId, baseReviewId: review?.id, proposal: review?.proposal },
-  });
-  const changes = await previewChange(writer, add);
-  assert.ok(JSON.stringify(changes).length < 8192);
-  const ack = await writeChange(writer, add);
-  assert.equal(ack.created.length, 32);
-  assert.equal(await checkpoint(ctx, captureId, true), null);
-  assert.deepEqual(await writeChange(writer, add), ack);
   await assert.rejects(
-    writeChange(writer, { ...add, requestId: crypto.randomUUID() }),
+    writeChange(writer, { ...approved, requestId: crypto.randomUUID() }),
     /captureClaimed/u,
   );
 });
@@ -345,7 +312,7 @@ await test("approval is opt-in, exact, scoped, expiring and single use with inde
   await authorise(access, { prepare: renewed.prepare });
 });
 
-await test("one saved Identify resolves five of six, replacing the review cannot revive a completed target", async (t) => {
+await test("Identify accepts only outstanding targets and never repeats the original addition", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = { ...ctx, client: "mcp", run: async () => assert.fail() } as const;
   const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", {
@@ -366,57 +333,36 @@ await test("one saved Identify resolves five of six, replacing the review cannot
   });
   const ack = await writeChange(writer, add);
   const ids = ack.created.map((c) => c.id);
-  const identify = (
-    selection: string[],
-    revision: string,
-    baseReviewId?: string,
-    saveForLater?: true,
-    baseProgress?: number,
-  ) =>
+  const identify = (selection: string[], revision: string) =>
     guidedWrite.parse({
       requestId: crypto.randomUUID(),
       expectedRevision: revision,
       intake: {
         captureId,
-        baseReviewId,
-        baseProgress,
-        saveForLater,
         proposal: {
           intent: "identify",
           groups: [{ beverage: "wine", bottles: [{ bottleIds: selection }] }],
         },
       },
     });
-  const saved = await writeChange(writer, identify(ids, ack.revision, undefined, true));
-  const base = await checkpoint(ctx, captureId, true);
-  assert.ok(base);
-  const changed = await writeChange(writer, identify(ids, saved.revision, base.id, true));
-  const updated = await checkpoint(ctx, captureId, true);
-  assert.ok(updated);
-  assert.notEqual(base.id, updated.id);
-  const five = await writeChange(writer, identify(ids.slice(0, 5), changed.revision, updated.id));
+  await assert.rejects(writeChange(writer, identify([...ids, ...ids], ack.revision)), /invalid/u);
+  const five = await writeChange(writer, identify(ids.slice(0, 5), ack.revision));
   assert.equal(five.changed, 5);
-  const remaining = await checkpoint(ctx, captureId, true);
-  assert.deepEqual(remaining?.proposal.groups, [
-    { beverage: "wine", bottles: [{ bottleIds: ids.slice(5) }] },
-  ]);
+  await assert.rejects(writeChange(writer, identify(ids, five.revision)), /invalid/u);
+  const remaining = (await captureReview(ctx, { captureId })).result;
+  assert.ok("bottles" in remaining);
+  assert.deepEqual(
+    remaining.bottles.filter((b) => b.beverageId === null).map((b) => b.id),
+    ids.slice(5),
+  );
+  const last = await writeChange(writer, identify(ids.slice(5), five.revision));
+  assert.equal(last.changed, 1);
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id is not null").get()?.[
       "n"
     ],
     1,
   );
-  const last = await writeChange(
-    writer,
-    identify(ids.slice(5), five.revision, updated.id, undefined, remaining?.progress),
-  );
-  assert.equal(await checkpoint(ctx, captureId, true), null);
-  await writeChange(writer, {
-    requestId: crypto.randomUUID(),
-    expectedRevision: last.revision,
-    actions: [{ type: "bottle", kind: "update", id: ids[5] ?? "", fields: { beverageId: null } }],
-  });
-  assert.equal(await checkpoint(ctx, captureId, true), null);
   assert.deepEqual(await writeChange(writer, add), ack);
 });
 
@@ -479,10 +425,6 @@ await test("a lost dispatch recovers once; a later reading invalidates citations
     writeChange(writer, { ...cited, expectedEffects: preview.result.effectsKey }),
     /unavailable/u,
   );
-  await assert.rejects(
-    writeChange(writer, { ...cited, intake: { ...cited.intake, saveForLater: true } }),
-    /unavailable/u,
-  );
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id is not null").get()?.[
       "n"
@@ -504,11 +446,11 @@ await test("a lost dispatch recovers once; a later reading invalidates citations
   assert.equal((await writeChange(writer, count)).created.length, 6);
 });
 
-await test("different sizes share only an explicit release, and a saved proposal leaves all 32 actions available", async (t) => {
+await test("different sizes share one explicit release and both proposals fit all 32 actions", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = { ...ctx, run: async () => assert.fail() };
   let revision = "r1";
-  for (const deferred of [false, true]) {
+  for (const existing of [false, true]) {
     const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", {
       ...first,
       mode: "keep",
@@ -516,7 +458,7 @@ await test("different sizes share only an explicit release, and a saved proposal
     const proposal = {
       intent: "add",
       locationId: null,
-      groups: deferred
+      groups: existing
         ? [{ beverage: "wine", bottles: [{ quantity: 32 }] }]
         : [
             {
@@ -528,21 +470,11 @@ await test("different sizes share only an explicit release, and a saved proposal
             },
           ],
     };
-    const request = (expectedRevision: string, later: boolean, baseReviewId?: string) =>
-      guidedWrite.parse({
-        requestId: crypto.randomUUID(),
-        expectedRevision,
-        intake: { captureId, saveForLater: later || undefined, baseReviewId, proposal },
-      });
-    const invalid = request(revision, false);
-    invalid.intake.proposal = {
-      intent: "add",
-      locationId: null,
-      groups: [{ bottles: [{ quantity: 1 }] }],
-    };
-    await assert.rejects(writeChange(writer, invalid), /invalid/u);
-    if (deferred) revision = (await writeChange(writer, request(revision, true))).revision;
-    const add = request(revision, false, (await checkpoint(ctx, captureId, false))?.id);
+    const add = guidedWrite.parse({
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      intake: { captureId, proposal },
+    });
     const preview = await previewChange(writer, add);
     assert.ok(JSON.stringify(preview).length <= 8192);
     const ack = await writeChange(writer, { ...add, expectedEffects: preview.result.effectsKey });
@@ -567,100 +499,6 @@ await test("different sizes share only an explicit release, and a saved proposal
   );
 });
 
-const groupFor = (name: string, ...parts: string[][]) => ({
-  beverage: { name },
-  bottles: parts.map((bottleIds) => ({ bottleIds })),
-});
-for (const scenario of ["linked", "independent", "mixed"] as const) {
-  await test("partial Identify preserves the saved decision · " + scenario, async (t) => {
-    const { ctx, raw } = fixture(t);
-    const writer = { ...ctx, run: async () => assert.fail() };
-    const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", {
-      ...first,
-      mode: "keep",
-    });
-    let expectedRevision = "r1";
-    async function apply(
-      proposal: unknown,
-      baseReviewId?: string,
-      saveForLater?: true,
-      baseProgress?: number,
-    ) {
-      const write = guidedWrite.parse({
-        requestId: crypto.randomUUID(),
-        expectedRevision,
-        intake: { captureId, proposal, baseReviewId, saveForLater, baseProgress },
-      });
-      const ack = await writeChange(writer, write);
-      assert.deepEqual(await writeChange(writer, write), ack);
-      expectedRevision = ack.revision;
-      return ack.created;
-    }
-    const ids = (
-      await apply({
-        intent: "add",
-        locationId: null,
-        groups: [{ beverage: null, bottles: [{ quantity: 6 }] }],
-      })
-    ).map((c) => c.id);
-    const mixed = scenario === "mixed";
-    const groups = mixed
-      ? [
-          groupFor("A", ids.slice(0, 1)),
-          groupFor("B", ids.slice(1, 3), ids.slice(4)),
-          groupFor("C", ids.slice(3, 4)),
-        ]
-      : [groupFor("X", ids)];
-    await apply({ intent: "identify", groups }, undefined, true);
-    const base = await checkpoint(ctx, captureId, true);
-    assert.ok(base);
-    if (scenario === "independent") {
-      const ack = await writeChange(writer, {
-        requestId: crypto.randomUUID(),
-        expectedRevision,
-        actions: [
-          { type: "beverage", kind: "create", fields: { name: "X" } },
-          {
-            type: "bottle",
-            kind: "update",
-            id: ids[0] ?? "",
-            selection: "identified",
-            fields: { beverageId: { created: 0 } },
-          },
-        ],
-      });
-      expectedRevision = ack.revision;
-    } else
-      await apply(
-        { intent: "identify", groups: [mixed ? groups[0] : groupFor("X", ids.slice(0, 5))] },
-        base.id,
-      );
-    const rest = await checkpoint(ctx, captureId, true);
-    assert.ok(rest);
-    if (scenario === "independent") {
-      assert.deepEqual(rest.proposal.groups, [{ bottles: [{ bottleIds: ids.slice(1) }] }]);
-      await assert.rejects(apply(rest.proposal, base.id, undefined, rest.progress), /invalid/u);
-      return;
-    }
-    if (!mixed)
-      await assert.rejects(
-        apply({ intent: "identify", groups: [groupFor("X", ids.slice(5))] }, base.id),
-        /stale/u,
-      );
-    await apply(rest.proposal, base.id, undefined, rest.progress);
-    assert.equal(await checkpoint(ctx, captureId, true), null);
-    const rows = raw
-      .prepare(
-        "select v.name as name,v.id beverage from json_each(?) i join cellar_bottles b on b.id=i.value join cellar_beverages v on b.beverage_id=v.id order by i.key",
-      )
-      .all(JSON.stringify(ids));
-    assert.deepEqual(
-      rows.map((r) => r["name"]),
-      mixed ? ["A", "B", "B", "C", "B", "B"] : Array.from({ length: 6 }, () => "X"),
-    );
-    assert.equal(new Set(rows.map((r) => r["beverage"])).size, mixed ? 3 : 1);
-  });
-}
 await test("withdrawal of a front retires a pending joint reading before dispatch", async (t) => {
   const { ctx } = fixture(t);
   const a = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), null, "retain", {
@@ -755,14 +593,6 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
     bottles: [{ bottleIds: [id] }],
   }));
   const proposal = { intent: "identify" as const, groups };
-  const saved = await writeChange(
-    writer,
-    guidedWrite.parse({
-      requestId: crypto.randomUUID(),
-      expectedRevision: stock.revision,
-      intake: { captureId, proposal, saveForLater: true },
-    }),
-  );
   const server = cellarServer(writer, "open", {
     ...ctx,
     client: "test",
@@ -784,17 +614,15 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
     assert.ok(new TextEncoder().encode(JSON.stringify(result.structuredContent)).length <= 8192);
     return result.structuredContent;
   }
-  const baseReviewId = saved.created[0]?.id;
   assert.partialDeepStrictEqual(await read({ review: { captureId } }), {
     result: {
-      saved: { id: baseReviewId, proposal },
       bottles: stock.created.map(({ id }) => ({ id })),
     },
   });
   const preview = {
     requestId: crypto.randomUUID(),
-    expectedRevision: saved.revision,
-    intake: { captureId, proposal, baseReviewId },
+    expectedRevision: stock.revision,
+    intake: { captureId, proposal },
   };
   assert.partialDeepStrictEqual(await read({ preview }), {
     result: {
@@ -823,19 +651,9 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
     assert.doesNotMatch(text, /PRIVATE|effectsKey|bottleIds/u);
   }
   await handoff({ preview: largePreview });
-  const stored = await writeChange(
-    writer,
-    guidedWrite.parse({ ...largePreview, intake: { ...largePreview.intake, saveForLater: true } }),
-  );
-  await handoff({ review: { captureId } });
-  const browser = await captureReview(ctx, { captureId }, undefined, true);
-  assert.partialDeepStrictEqual(browser, {
-    revision: stored.revision,
-    result: { saved: { proposal: large } },
-  });
 });
 
-await test("manual identity binds the reviewed selection through preview, save and commit", async (t) => {
+await test("manual identity binds the reviewed selection through preview and commit", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = { ...ctx, run: async () => assert.fail() };
   const keep = { ...first, mode: "keep" as const };
@@ -877,10 +695,6 @@ await test("manual identity binds the reviewed selection through preview, save a
     version: selectionVersion,
   });
   await assert.rejects(writeChange(writer, original), /unavailable/u);
-  await assert.rejects(
-    writeChange(writer, { ...original, intake: { ...original.intake, saveForLater: true } }),
-    /unavailable/u,
-  );
   const freshChoice = change(retake.evidenceIds[0]);
   assert.equal((await writeChange(writer, freshChoice)).created.length, 6);
   assert.equal(
@@ -1159,7 +973,7 @@ await test("a guided decision on a legacy upload is pinned across migration", as
   const writer = { ...ctx, run: async () => assert.fail() };
   const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
   const { result } = await captureReview(ctx, { captureId }, undefined, true);
-  const draft = reopen(fresh(), resumed.parse(result)).draft;
+  const draft = reopen(fresh(), resumed.parse(result));
   draft.groups = [
     { ...group(), beverage: "wine", selectionVersion: manualSelection(draft, "wine") },
   ];
@@ -1175,7 +989,7 @@ await test("a guided decision on a legacy upload is pinned across migration", as
       "readings",
     ])),
   });
-  const request = submitDraft(draft, workspace, false);
+  const request = submitDraft(draft, workspace);
   await previewChange(writer, request);
   await stagePhotos(ctx, crypto.randomUUID(), files, captureId, "retain", {
     ...first,
@@ -1214,16 +1028,19 @@ for (const field of ["note", "instruction"] as const)
     const text = "Actually 2021";
     await writeChange(
       { ...ctx, run: async () => assert.fail() },
-      guidedWrite.parse({
+      {
         requestId: crypto.randomUUID(),
         expectedRevision: "r1",
         intake: {
           captureId,
-          saveForLater: true,
           [field]: text,
-          proposal: { intent: "add", locationId: null, groups: [{ bottles: [{ quantity: 6 }] }] },
+          proposal: {
+            intent: "add",
+            locationId: null,
+            groups: [{ beverage: null, bottles: [{ quantity: 6 }] }],
+          },
         },
-      }),
+      },
     );
     const { result } = await captureReview(ctx, { captureId });
     assert.ok("reading" in result && result.reading && "choices" in result.reading);

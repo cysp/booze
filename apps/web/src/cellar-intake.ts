@@ -3,7 +3,7 @@ import { z } from "zod";
 import { cellarDatasets, type CellarData } from "../shared/cellar.ts";
 import { browserWrite, guidedWrite, type GuidedWrite } from "../shared/cellar-change.ts";
 import { allocate, identifiable } from "../shared/cellar-allocation.ts";
-import { labelRegion, proposal, type Proposal } from "../shared/cellar-facts.ts";
+import { labelRegion, type Proposal } from "../shared/cellar-facts.ts";
 
 export const snapshot = z.object({
   scope: z.string(),
@@ -62,7 +62,6 @@ const tabGroup = z.union([
       bottles: [{ quantity, size, selected, source }],
     })),
 ]);
-const savedReview = z.object({ id: z.uuid(), progress: z.int().positive().optional(), proposal });
 export const draftSchema = z.object({
   location: z.string(),
   locationEdited: z.boolean().optional(),
@@ -75,7 +74,6 @@ export const draftSchema = z.object({
   find: z.boolean(),
   version: z.uuid().optional(),
   requiresSelection: z.boolean().optional(),
-  base: savedReview.optional(),
   predecessor: z.uuid().nullable().optional(),
   upload: z
     .object({
@@ -337,13 +335,10 @@ export function needsConfirmation(g: Allocation, draft: Draft): boolean {
   );
 }
 
-function draftProposal(draft: Draft, identify: boolean, later: boolean): Proposal {
+function draftProposal(draft: Draft, identify: boolean): Proposal {
   const { groups, location } = draft;
   function decision(g: Allocation) {
-    if (g.beverage === "") {
-      if (!later) throw new Error("Choose a beverage for each group.");
-      return {};
-    }
+    if (g.beverage === "") throw new Error("Choose a beverage for each group.");
     if (g.beverage === "new" && !g.name.trim()) throw new Error("Describe the new beverage.");
     if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
     return {
@@ -364,7 +359,7 @@ function draftProposal(draft: Draft, identify: boolean, later: boolean): Proposa
           ...decision(g),
           bottles: g.bottles.map((b) => ({
             bottleIds: b.selected,
-            source: g.beverage !== null && g.beverage !== "" ? b.source : undefined,
+            source: g.beverage === null ? undefined : b.source,
           })),
         })),
       }
@@ -382,7 +377,7 @@ function draftProposal(draft: Draft, identify: boolean, later: boolean): Proposa
             return {
               quantity,
               ...(b.size === "" ? {} : { volumeMl: Number(b.size) }),
-              source: g.beverage !== null && g.beverage !== "" ? b.source : undefined,
+              source: g.beverage === null ? undefined : b.source,
             };
           }),
         })),
@@ -393,7 +388,7 @@ function draftProposal(draft: Draft, identify: boolean, later: boolean): Proposa
 export function batch(draft: Draft, workspace: Workspace): z.infer<typeof browserWrite> {
   if (draft.find || draft.upload || draft.captureId !== undefined)
     throw new Error("Finish the photo review first.");
-  const actions = allocate(draftProposal(draft, false, false));
+  const actions = allocate(draftProposal(draft, false));
   const text = draft.note.trim();
   if (text !== "") actions.push({ kind: "create", type: "note", fields: { text } });
   if (actions.length > 32)
@@ -418,12 +413,9 @@ export function restore(workspace: Workspace, key: string): Session {
     : saved.parse(JSON.parse(raw));
 }
 
-export function submitDraft(draft: Draft, workspace: Workspace, later: boolean): Write {
+export function submitDraft(draft: Draft, workspace: Workspace): Write {
   const { captureId } = draft;
-  if (captureId === undefined) {
-    if (later) throw new Error("Keep a photo to save this review.");
-    return batch(draft, workspace);
-  }
+  if (captureId === undefined) return batch(draft, workspace);
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
   const linked = recordedBottles(workspace.data).get(captureId);
   const identify = linked !== undefined;
@@ -434,16 +426,13 @@ export function submitDraft(draft: Draft, workspace: Workspace, later: boolean):
         if (b.selected.length === 0 || b.selected.some((id) => !eligible.delete(id)))
           throw new Error("Select the exact bottles to identify. One or more are unavailable.");
   }
-  const choice = draftProposal(draft, identify, later);
+  const choice = draftProposal(draft, identify);
   const request = guidedWrite.safeParse({
     requestId: crypto.randomUUID(),
     expectedRevision: workspace.revision,
     intake: {
       captureId,
       proposal: choice,
-      baseReviewId: draft.base?.id ?? null,
-      baseProgress: draft.base?.progress,
-      saveForLater: later || undefined,
       note: draft.note.trim() || undefined,
       instruction: (draft.instruction ?? "").trim() || undefined,
     },
@@ -459,39 +448,7 @@ export const resumed = z.object({
   evidenceIds: z.array(z.uuid()),
   requiresSelection: z.boolean(),
   reading: z.object({ id: z.uuid() }).nullable(),
-  saved: savedReview.nullable(),
 });
-function values(p: Proposal) {
-  return {
-    location: p.intent === "add" ? (p.locationId ?? "") : "",
-    groups: p.groups.map((g) => {
-      const proposed = typeof g.beverage === "object" ? g.beverage : null;
-      const details = proposed?.details ?? {};
-      return {
-        ...group(),
-        selectionVersion: g.selectionVersion,
-        beverage:
-          typeof g.beverage === "object"
-            ? g.beverage === null
-              ? null
-              : "new"
-            : (g.beverage ?? ""),
-        name: proposed?.name ?? "",
-        vintage: details.vintage?.toString(),
-        edition: details.edition,
-        designation: details.designation,
-        brand: details.brand,
-        bottles: g.bottles.map((b) => ({
-          ...part(),
-          ...("quantity" in b
-            ? { quantity: String(b.quantity), size: b.volumeMl?.toString() ?? "" }
-            : { selected: b.bottleIds }),
-          source: b.source,
-        })),
-      };
-    }),
-  };
-}
 export function hasDraft(draft: Draft): boolean {
   return (
     draft.find ||
@@ -503,41 +460,13 @@ export function hasDraft(draft: Draft): boolean {
   );
 }
 export function unfinished(draft: Draft): boolean {
-  if (draft.locationEdited === true && !draft.base) return true;
-  if (draft.note.trim() || (draft.instruction ?? "").trim()) return true;
-  const savedChoice = draft.base ? values(draft.base.proposal) : fresh(draft.location);
   return (
-    savedChoice.location !== draft.location ||
-    canonicalAdditionInput(draft.groups) !== canonicalAdditionInput(savedChoice.groups)
+    draft.locationEdited === true ||
+    draft.note.trim() !== "" ||
+    (draft.instruction ?? "").trim() !== "" ||
+    canonicalAdditionInput(draft.groups) !== canonicalAdditionInput([group()])
   );
 }
-const singleAddition = (d: Pick<Draft, "groups">) =>
-  d.groups.length === 1 &&
-  d.groups[0]?.bottles.length === 1 &&
-  d.groups[0].bottles[0]?.selected.length === 0;
-function identity({
-  beverage,
-  name,
-  vintage,
-  brand,
-  designation,
-  edition,
-  bottles,
-  selectionVersion,
-}: Allocation) {
-  return {
-    beverage,
-    name,
-    vintage,
-    brand,
-    designation,
-    edition,
-    selectionVersion,
-    source: bottles[0]?.source,
-  };
-}
-const targets = (g: Allocation) =>
-  g.bottles.map(({ quantity, size, selected }) => ({ quantity, size, selected }));
 
 export function reviewedViews(review: z.infer<typeof resumed>): Partial<Draft> {
   return {
@@ -550,74 +479,11 @@ export function reviewedViews(review: z.infer<typeof resumed>): Partial<Draft> {
     predecessor: undefined,
   };
 }
-export function reopen(
-  local: Draft,
-  review: z.infer<typeof resumed>,
-): { draft: Draft; conflict?: Draft } {
-  const { captureId, saved: remoteReview } = review;
-  const remote: Draft = {
-    ...fresh(local.location),
-    ...(remoteReview ? values(remoteReview.proposal) : {}),
+export function reopen(local: Draft, review: z.infer<typeof resumed>): Draft {
+  const { captureId } = review;
+  return {
+    ...(local.captureId === captureId ? local : fresh(local.location)),
     captureId,
     ...reviewedViews(review),
-    base: remoteReview ?? undefined,
   };
-  if (local.captureId !== captureId) return { draft: remote };
-  const next = {
-    ...local,
-    ...reviewedViews(review),
-    base: remoteReview ?? undefined,
-  };
-  if (canonicalAdditionInput(local.base) === canonicalAdditionInput(remoteReview ?? undefined))
-    return { draft: next };
-  const base = local.base ? values(local.base.proposal) : fresh();
-  let conflict = false;
-  function resolve(preferSaved: boolean) {
-    const merged = { ...next };
-
-    function merge<T>(before: T, here: T, there: T): T {
-      if (canonicalAdditionInput(before) === canonicalAdditionInput(here)) return there;
-      if (
-        canonicalAdditionInput(before) !== canonicalAdditionInput(there) &&
-        canonicalAdditionInput(here) !== canonicalAdditionInput(there)
-      ) {
-        conflict = true;
-        if (preferSaved) return there;
-      }
-      return here;
-    }
-    const firstAdd = !local.base && remoteReview?.proposal.intent === "add";
-    merged.location =
-      merge(
-        firstAdd ? undefined : base.location,
-        firstAdd && local.locationEdited !== true ? undefined : local.location,
-        remote.location,
-      ) ?? "";
-    // Only Add quantities can move independently of the choice. Identify binds exact IDs.
-    const [a] = base.groups,
-      [b] = local.groups,
-      [c] = remote.groups;
-    if (
-      a &&
-      b &&
-      c &&
-      local.base?.proposal.intent !== "identify" &&
-      remoteReview?.proposal.intent !== "identify" &&
-      singleAddition(base) &&
-      singleAddition(local) &&
-      singleAddition(remote)
-    ) {
-      const { source, ...choice } = merge(identity(a), identity(b), identity(c));
-      merged.groups = [
-        {
-          ...choice,
-          search: b.search,
-          bottles: merge(targets(a), targets(b), targets(c)).map((t) => ({ ...t, source })),
-        },
-      ];
-    } else merged.groups = merge(base.groups, local.groups, remote.groups);
-    return merged;
-  }
-  const draft = resolve(false);
-  return conflict ? { draft, conflict: resolve(true) } : { draft };
 }

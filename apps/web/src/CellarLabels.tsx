@@ -344,7 +344,7 @@ export function CellarLabels({
           reading?.failed !== true && (
             <p role="status">
               {slow && !draft.find
-                ? "Still reading. Enter details, save for later or add unidentified bottles."
+                ? "Still reading. Enter details or add unidentified bottles."
                 : "Reading label… You can keep working."}
             </p>
           )}
@@ -487,14 +487,7 @@ export function CellarLabels({
             (a) =>
               a.kind === "note" && (
                 <p key={a.id}>
-                  {a.body.instruction === true
-                    ? "Standing instruction"
-                    : a.id === draft.base?.id
-                      ? "Saved review"
-                      : a.body.review
-                        ? "Earlier review"
-                        : "Note"}{" "}
-                  · {a.body.text}
+                  {a.body.instruction === true ? "Standing instruction" : "Note"} · {a.body.text}
                 </p>
               ),
           )}
