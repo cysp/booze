@@ -45,7 +45,7 @@ void it("builds the candidate at the origin root with only a publishable Clerk k
 void it("reports large assets in the job summary without blocking the build", (context) => {
   const directory = temporaryDirectory(context);
   const script = path.join(directory, "scripts/check-client-bundle.mjs");
-  const client = path.join(directory, "dist/client");
+  const client = path.join(directory, ".cloudflare/output/v1/workers/default/assets");
   const summary = path.join(directory, "summary.md");
   mkdirSync(path.dirname(script));
   mkdirSync(path.join(client, "assets"), { recursive: true });

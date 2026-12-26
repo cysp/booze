@@ -3,7 +3,7 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "lib": ["DOM", "DOM.Iterable", "ES2024"],
-    "types": ["@cloudflare/workers-types", "node", "react", "react-dom"]
+    "types": ["node", "react", "react-dom"]
   },
   "include": [
     "scripts",
@@ -13,6 +13,7 @@
     "vite.config.ts",
     "vitest.config.ts",
     "worker",
-    "worker-configuration.d.ts"
+    "cloudflare.config.ts",
+    ".cloudflare/types/index.d.ts"
   ]
 }

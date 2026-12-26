@@ -70,7 +70,11 @@ export function measureClientBundle(clientDirectory) {
 }
 
 if (import.meta.main) {
-  const clientDirectory = path.resolve(import.meta.dirname, "..", process.argv[2] ?? "dist/client");
+  const clientDirectory = path.resolve(
+    import.meta.dirname,
+    "..",
+    process.argv[2] ?? ".cloudflare/output/v1/workers/default/assets",
+  );
   const { initial, initialCss, largest, totalFontBytes, totalJavaScriptGzipBytes } =
     measureClientBundle(clientDirectory);
   const summary = env["GITHUB_STEP_SUMMARY"] ?? "";

@@ -4,15 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "WRANGLER_WRITE_LOGS=false vite build && pnpm run bundle:check",
+    "build": "vite build && pnpm run bundle:check",
     "bundle:check": "node scripts/check-client-bundle.mjs",
-    "dev": "WRANGLER_WRITE_LOGS=false vite dev",
+    "dev": "vite dev",
     "preview": "vite preview",
     "test": "pnpm run test:core && pnpm run test:browser",
     "test:core": "node --test --enable-source-maps worker/*.test.ts scripts/*.test.mjs && node scripts/rehearse-recovery.ts && vitest run",
     "test:browser": "node scripts/cellar-move.ts --browser && node scripts/cellar-move.ts --browser --without-reader && node scripts/cellar-move.ts && node scripts/cellar-move.ts --scale && node scripts/cellar-move.ts --isolation",
-    "typecheck": "tsc --noEmit",
-    "wrangler:types": "WRANGLER_WRITE_LOGS=false wrangler types --include-runtime=false"
+    "types": "cf workers types",
+    "typecheck": "pnpm run types && tsc --noEmit"
   },
   "dependencies": {
     "@chikachow/booze-db": "workspace:*",
@@ -37,7 +37,9 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
     "axe-core": "4.14.1",
+    "cf": "1.4.0",
     "jsdom": "31.3.0",
+    "miniflare": "5.20261217.1",
     "vite": "8.4.6",
     "vitest": "5.1.2",
     "wrangler": "4.177.0"
