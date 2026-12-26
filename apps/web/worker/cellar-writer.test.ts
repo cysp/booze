@@ -55,6 +55,58 @@ async function fixture(
   return { db, context, counts, afterBatch };
 }
 
+await test("quantities preserve submitted reference positions and stable physical IDs", async (t) => {
+  const { context, db, counts } = await fixture(t);
+  const multiple = {
+    kind: "create",
+    type: "bottle",
+    quantity: 6,
+    fields: { locationId: "garage" },
+  };
+  const label = (created: number) => ({
+    kind: "create",
+    type: "note",
+    fields: { text: "Only the half bottle", subject: { type: "bottle", id: { created } } },
+  });
+  const initial = counts();
+  for (const actions of [
+    [multiple, label(0)],
+    [{ ...multiple, fields: { bottleNumber: "123" } }],
+    [
+      {
+        ...multiple,
+        fields: {
+          details: { identifiers: [{ scope: "instance", scheme: "serial", value: "123" }] },
+        },
+      },
+    ],
+  ])
+    await assert.rejects(writeChange(context, browser(actions)), { message: "invalid" });
+  await assert.rejects(writeChange(context, browser([{ ...multiple, quantity: 9999999 }])), {
+    message: "limit",
+  });
+  assert.deepEqual(counts(), initial);
+  const request = browser([
+    multiple,
+    { kind: "create", type: "bottle", fields: { netContent: { value: 375, unitCode: "MLT" } } },
+    label(1),
+  ]);
+  const saved = await writeChange(context, request);
+  assert.deepEqual(await writeChange(context, request), saved);
+  const pack = saved.created.filter((c) => c.index === 0);
+  assert.equal(pack.length, 6);
+  assert.equal(new Set(pack.map((c) => c.id)).size, 6);
+  const targets = db
+    .prepare(
+      "select b.volume_ml from cellar_annotation_targets t join cellar_bottles b on b.site_id=t.site_id and b.id=t.bottle_id where t.annotation_id=?",
+    )
+    .all(saved.created[7]?.id ?? "");
+  assert.deepEqual(
+    targets.map((row) => row.volume_ml),
+    [375],
+  );
+});
+
 await test("stateless review and replay use the same effects, never rerun a committed request", async (t) => {
   let calls = 0;
   let target = "two";
