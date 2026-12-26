@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
@@ -32,7 +32,12 @@ function mcpConfig(url: URL, env: ClerkConfig) {
 }
 
 export function createMcpRoutes<Env extends ClerkConfig>(
-  open: (env: Env, subject: string, url: URL, client: string) => Promise<McpServer>,
+  open: (
+    context: Context<{ Bindings: Env }>,
+    subject: string,
+    url: URL,
+    client: string,
+  ) => Promise<McpServer>,
 ): Hono<{ Bindings: Env }> {
   const routes = new Hono<{ Bindings: Env }>();
   routes
@@ -55,7 +60,7 @@ export function createMcpRoutes<Env extends ClerkConfig>(
       const subject = await authenticateMcpUser(context.req.raw, context.env, requestUrl);
       if (subject === null) return unauthorizedMcpResponse(requestUrl);
 
-      const server = await open(context.env, subject.subject, requestUrl, subject.client);
+      const server = await open(context, subject.subject, requestUrl, subject.client);
       const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
       });

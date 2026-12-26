@@ -96,6 +96,96 @@ await test("only the authorised owner can submit fresh code to the worker limite
   }
 });
 
+await test("Keep works at the authenticated Worker entrypoint during a reader outage", async (t) => {
+  const { ctx, env } = fixture(t);
+  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "find");
+  const bindings = workerBindings(env, []);
+  delete bindings.CELLAR_READING_WORKFLOW;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      client_id: "codex",
+      expired: false,
+      revoked: false,
+      subject: ctx.scope.subject,
+      aud: [url],
+    }),
+  );
+  const list = await worker.fetch(mcpRequest("tools/list", {}), bindings);
+  assert.equal(list.status, 200);
+  assert.doesNotMatch(await list.text(), /cellar.recognise/u);
+  const kept = await worker.fetch(
+    mcpRequest("tools/call", { name: "cellar.write", arguments: { media: { retain: captureId } } }),
+    bindings,
+  );
+  assert.equal(kept.status, 200);
+  assert.partialDeepStrictEqual(await kept.json(), {
+    result: { structuredContent: { media: { captureId }, changed: 0 } },
+  });
+});
+
+await test("MCP returns an accepted reading before dispatch and recovers its ID after a failed launch", async (t) => {
+  const { ctx, env } = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    { mode: "keep", append: false, version: null },
+  );
+  const started: string[] = [];
+  const bindings = workerBindings(env, started);
+  const workflow = bindings.CELLAR_READING_WORKFLOW;
+  const gate = Promise.withResolvers<null>();
+  bindings.CELLAR_READING_WORKFLOW = {
+    async createBatch() {
+      await gate.promise;
+      throw new Error("offline");
+    },
+  };
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      client_id: "codex",
+      expired: false,
+      revoked: false,
+      subject: ctx.scope.subject,
+      aud: [url],
+    }),
+  );
+  const tasks: Promise<unknown>[] = [];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The Worker only uses waitUntil.
+  const execution = {
+    waitUntil(task: Promise<unknown>) {
+      tasks.push(task);
+    },
+  } as ExecutionContext;
+  const call = async () =>
+    worker.fetch(
+      mcpRequest("tools/call", {
+        name: "cellar.recognise",
+        arguments: {
+          requestId: crypto.randomUUID(),
+          evidenceIds,
+          version: evidenceIds[0],
+          predecessor: null,
+        },
+      }),
+      bindings,
+      execution,
+    );
+  const response = await call();
+  assert.equal(tasks.length, 1);
+  gate.resolve(null);
+  await Promise.all(tasks);
+  assert.ok(workflow);
+  bindings.CELLAR_READING_WORKFLOW = workflow;
+  await worker.scheduled(scheduledTick(Date.now()), bindings);
+  await worker.scheduled(scheduledTick(Date.now()), bindings);
+  assert.equal(started.length, 1);
+  assert.partialDeepStrictEqual(await response.json(), {
+    result: { structuredContent: { captureId, readingId: started[0] } },
+  });
+});
 await test("scheduled expiry recovers after lookup object deletion and a failed database commit", async (t) => {
   const { ctx, env, raw, storage } = fixture(t);
   const started: string[] = [];
@@ -151,20 +241,17 @@ await test("closure stops token verification, scheduled reconciliation and readi
   const bindings = workerBindings(env, started);
   const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
   const intent = { evidenceIds, recogniseLabels: true as const, requestId: crypto.randomUUID() };
-  await assert.rejects(
-    requestReading(
-      ctx,
-      {
-        async createBatch() {
-          throw new Error("offline");
-        },
+  const accepted = await requestReading(
+    ctx,
+    {
+      async createBatch() {
+        throw new Error("offline");
       },
-      intent,
-    ),
-    /offline/u,
+    },
+    intent,
   );
   const readingId = (await read(["readings"])).data.readings?.[0]?.id;
-  assert.ok(readingId !== undefined);
+  assert.equal(readingId, accepted.readingId);
   const call = async () => worker.fetch(mcpRequest("tools/list", {}), bindings);
   let subject = ctx.scope.subject;
   const verify = t.mock.method(globalThis, "fetch", async () =>
@@ -286,7 +373,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   const tools = await (await list()).text();
   assert.match(tools, /"name":"cellar.read"/u);
   assert.match(tools, /"name":"cellar.view_photo"/u);
-  assert.doesNotMatch(tools, /"name":"cellar.write"|"preview":/u);
+  assert.doesNotMatch(tools, /"name":"cellar.recognise"|"name":"cellar.write"|"preview":/u);
   const read = await call("cellar.read", { dataset: "locations", id: "garage" });
   assert.match(await read.text(), /Garage/u);
   const workspace = await browser("?workspace=1");

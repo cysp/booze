@@ -34,7 +34,7 @@ pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
 
 Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/scripts/cellar-move.ts) uses a private temporary database, bucket, fixture reader, SDK client and browser build without a Clerk key. It exercises the Worker with and without recognition, whole-cellar reads and guest isolation. No legacy server or Codex process is required. The release itself requires Clerk credentials. Test hosted changes only with separate authorisation and isolated bindings.
 
-Leave `CELLAR_DIRECT_UPLOAD` unset for the guided intake release. Verify the deployed configuration has no enabled grant override. With uploads disabled in MCP, verify that `cellar.write` omits `media.prepare`, offers `retain` for existing lookups and advertises `recogniseLabels` only with a reader. Check client approvals disclose the recognition provider before sending photos. Verify discovery without executing a live write. Direct transfer needs [separate checks](cellar-implementation-plan.md#11-guided-intake).
+Leave `CELLAR_DIRECT_UPLOAD` unset for the guided intake release. Verify the deployed configuration has no enabled grant override. With uploads disabled in MCP, verify that `cellar.write` omits `media.prepare` and offers `retain` for existing lookups. The separate `cellar.recognise` tool appears only in writable mode with a reader. Check client approvals disclose the recognition provider before sending photos. Verify discovery without executing a live write. Direct transfer needs [separate checks](cellar-implementation-plan.md#11-guided-intake).
 
 ### Physical phone trial
 
@@ -63,7 +63,7 @@ oauth.callback_port = 8765
 
 Let Codex discover the resource from Booze. Setting `oauth_resource` as well [duplicated the resource parameter in both tested builds](clerk-integration-research.md#codex-registration-check). Before consent, check for a single `resource=https://booze.chikachow.org/mcp` and the registered callback.
 
-Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. Expect [all three tools](cellar-mcp-design.md#three-mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
+Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. Expect [the configured tools](cellar-mcp-design.md#mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
 
 For failures check issuer, audience, client ID, owner and sole site membership. Cross-origin browser MCP requests are denied. Keep credentials, codes and callback query strings out of logs.
 
@@ -107,7 +107,7 @@ Use the [maintenance gate](../apps/web/worker/maintenance.ts) only for an approv
 
 Only after full closure, drain, backup and deployment checks, replace the zero-byte `maintenance/closed` object with a zero-byte object at the **same key** carrying R2 custom metadata `mode=verify`. Never delete between modes. Confirm the write completed and [read back the metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) via the private binding. Require the exact value. Missing metadata, other values, nonempty objects and failed reads keep service closed. An absent object means open. Stop and reconcile any uncertain write before another transition.
 
-This mode admits discovery and ordinary authenticated owner reads, including private data and photo bytes. Browser saves, uploads, recognition requests and source changes receive 503. The MCP server omits its write tool and preview input, so even cached write calls fail. Scheduled recovery returns without running. The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) throws on blocked steps, including failure recording. [Retries can run out](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/). Reconcile the actual Workflow state against D1 after drain and before reopening. Already admitted work must have drained first. To abort, overwrite the key with the plain closure marker and repeat the denial checks. To reopen, finish step 5 above.
+This mode admits discovery and ordinary authenticated owner reads, including private data and photo bytes. Browser saves, uploads, recognition requests and source changes receive 503. The MCP server omits its write and recognition tools and preview input, so even cached write calls fail. Scheduled recovery returns without running. The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) throws on blocked steps, including failure recording. [Retries can run out](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/). Reconcile the actual Workflow state against D1 after drain and before reopening. Already admitted work must have drained first. To abort, overwrite the key with the plain closure marker and repeat the denial checks. To reopen, finish step 5 above.
 
 ## D1 migration lineage
 

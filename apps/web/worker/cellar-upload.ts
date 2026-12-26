@@ -7,15 +7,18 @@ import { approval, digest, capturePlan, freshLookup } from "../shared/cellar-cap
 import { inPersonalCellar } from "./api/auth.ts";
 import { readCaptureFormData } from "./api/request-body.ts";
 import { photo, reservePhotos, stagePhotos, verifyManifest, retainLookup } from "./cellar-media.ts";
-import { readingRequest, requestReading } from "./cellar-reading.ts";
-import { dispatch, type Media } from "./cellar-media-api.ts";
+import { dispatch } from "./cellar-reading.ts";
+import type { Media } from "./cellar-media-api.ts";
 import { ChangeError } from "./cellar-effects.ts";
 import { requireOpen } from "./maintenance.ts";
 
-export const prepare = z.strictObject({ prepare: approval });
-export const recognise = readingRequest.required({ version: true, predecessor: true });
+const prepare = z.strictObject({ prepare: approval });
+const keepPlan = capturePlan.extend({ mode: z.literal("keep") });
+export const prepareWithoutReader = z.strictObject({
+  prepare: approval.extend({ plan: keepPlan }),
+});
 export const retain = z.strictObject({ retain: z.uuid() });
-export const mediaCommand = z.union([retain, recognise, prepare]);
+export const mediaCommand = z.union([retain, prepare]);
 const grant = z.strictObject({
   client: z.string(),
   subject: z.string(),
@@ -28,15 +31,11 @@ export type MediaAccess = Media & { client: string; origin: string; directUpload
 
 // The only authority stored alongside an unpublished batch is the challenge.
 // No secret, URL, filename or bearer token enters the operation log.
-export async function authorise(
+export async function applyMediaCommand(
   ctx: MediaAccess,
   input: z.infer<typeof mediaCommand>,
-): Promise<{ requestId: string; expires: number } | { captureId: string; readingId?: string }> {
+): Promise<{ requestId: string; expires: number } | { captureId: string }> {
   if ("retain" in input) return retainLookup(ctx, input.retain);
-  if (!("prepare" in input)) {
-    if (!ctx.workflow) throw new ChangeError("unavailable");
-    return requestReading(ctx, ctx.workflow, input);
-  }
   if (!ctx.directUpload) throw new ChangeError("unavailable");
   return prepareGrant(ctx, input.prepare);
 }
@@ -138,6 +137,6 @@ export async function transferApproved(
     approved.guide,
     { authority },
   );
-  await dispatch(ctx, result.selection?.readingId);
+  await dispatch(ctx, ctx.workflow, result.selection?.readingId);
   return result;
 }

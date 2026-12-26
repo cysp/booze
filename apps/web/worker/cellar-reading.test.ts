@@ -60,8 +60,8 @@ await test("explicit recognition resumes a lost launch and retains immutable ord
   const input = recognise(evidenceIds.toReversed());
   assert.deepEqual((await read(["readings"])).data.readings, []);
   interrupt();
-  await assert.rejects(requestReading(ctx, workflow, input), /lost launch/u);
   const reply = await requestReading(ctx, workflow, input);
+  assert.deepEqual(await requestReading(ctx, workflow, input), reply);
   assert.deepEqual([...started], [reply.readingId]);
   assert.equal(reply.captureId, captureId);
   await assert.rejects(requestReading(ctx, workflow, { ...input, evidenceIds }), {
@@ -325,29 +325,24 @@ await test("maintenance recovers a committed launch intent with no client retry 
   const { workflow, started } = launches();
   const { evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), files);
   const input = recognise(evidenceIds);
-  await assert.rejects(
-    requestReading(
-      ctx,
-      {
-        async createBatch() {
-          throw new Error("offline");
-        },
+  const accepted = await requestReading(
+    ctx,
+    {
+      async createBatch() {
+        throw new Error("offline");
       },
-      input,
-    ),
-    /offline/u,
+    },
+    input,
   );
   const stored = raw.prepare("select id from cellar_evidence where source='reading'").get()?.["id"];
+  assert.equal(accepted.readingId, stored);
   assert.equal(started.size, 0);
   await launchPending(ctx, workflow);
   assert.deepEqual([...started], [stored]);
-  const noLaunch = {
-    async createBatch() {
-      return assert.fail("already launched");
-    },
-  };
+  const noLaunch = { createBatch: t.mock.fn(async () => assert.fail("already launched")) };
   await launchPending(ctx, noLaunch);
   assert.equal((await requestReading(ctx, noLaunch, input)).readingId, stored);
+  assert.equal(noLaunch.createBatch.mock.callCount(), 0);
 });
 
 await test("terminal reader failure is visible without diagnostics and a fresh request reuses the original", async (t) => {
