@@ -1,6 +1,6 @@
 # Drizzle migrations on D1
 
-Booze uses Drizzle ORM and Kit for schema definitions, SQL export, and migration generation. The database workspace pins both versions. Wrangler applies migrations and owns the `d1_migrations` ledger. The v1 snapshot graph allows compatible editor branches to coexist without a shared journal. It is still a release candidate: graph checking, SQL replay, and migration review serve different purposes. [Database workspace manifest](../packages/db/package.json) · [Drizzle v1 guide](https://orm.drizzle.team/docs/upgrade-v1).
+Booze uses Drizzle ORM and Kit for schema definitions, SQL export, and migration generation. The database workspace pins both versions. The pinned `cf` CLI applies migrations and owns the `d1_migrations` ledger. The v1 snapshot graph allows compatible editor branches to coexist without a shared journal. It is still a release candidate: graph checking, SQL replay, and migration review serve different purposes. [Database workspace manifest](../packages/db/package.json) · [Drizzle v1 guide](https://orm.drizzle.team/docs/upgrade-v1).
 
 ## Authoring and parallel changes
 
@@ -20,15 +20,22 @@ Before validating a PR locally, fetch current `origin/main`. `pnpm check` then t
 BOOZE_MIGRATION_BASE=<target-commit-sha> pnpm --filter @chikachow/booze-web test
 ```
 
+Local development continues to use the existing state directory. From `apps/web`, apply the checked-in migrations locally with the same discovery settings as the release job.
+
+```sh
+DB_ID=$(node --input-type=module -e 'import config from "./cloudflare.config.ts"; console.log(config.worker.env.DB.id)')
+pnpm exec cf d1 migrations apply "$DB_ID" --local --persist-to .wrangler/state --dir ../../packages/db/migrations --pattern '../../packages/db/migrations/**/*.sql'
+```
+
 CI supplies the PR's target-branch SHA, or the previous main SHA for a push, and checks out full Git history. The required `ci` status must require an up-to-date branch; the infrastructure repository manages `booze_ruleset_ci.strict_required_status_checks_policy`. Use the latest target HEAD, not an older merge base. This prevents a previously green result from authorizing a merge after another schema change lands.
 
-Wrangler orders pending filenames rather than snapshot dependencies. Keep dependent folder names ordered after their parents, including every parent of a merge migration. Timestamp prefixes do not eliminate clock skew or same-second naming mistakes. Review the pending order before deployment. [Wrangler implementation](https://github.com/cloudflare/workers-sdk/blob/wrangler%404.135.0/packages/wrangler/src/d1/migrations/helpers.ts).
+`cf` orders pending filenames rather than snapshot dependencies. Keep dependent folder names ordered after their parents, including every parent of a merge migration. Timestamp prefixes do not eliminate clock skew or same-second naming mistakes. Review the pending order before deployment. [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/).
 
 ## What the checks establish
 
 - The database tests compare Drizzle export with every SQL migration replayed into SQLite, including nullability, keys, indexes, and other schema features. They also check the snapshot graph and require no-change generation to leave a temporary copy unchanged.
 - The [populated upgrade test](../apps/web/worker/migration-upgrade.test.ts) applies the accepted target's SQL to disposable local D1. It seeds both the current cellar and retained historical data before applying the candidate. It checks immutable SQL, ledger entries, all columns of the seeded rows, foreign keys, fresh schema parity and a no-op second application. If a migration adds or transforms a field, specify the expected change while continuing to compare all retained values.
-- A separate local D1 check uses the actual application Wrangler configuration and requires its applied filenames to match the entire SQL history. This catches discovery patterns that omit nested migrations.
+- The fresh database uses the release directory and discovery pattern. The test compares its ledger in order against an independent recursive listing of all SQL files. This catches discovery patterns that omit nested migrations.
 - Regression fixtures exercise independent additions arriving out of filename order, RC4's missed generated-chain conflict, and valid and deliberately corrupted D1 table rebuilds.
 
 These are complementary checks, not a proof for every production row or custom SQL effect. Add representative fixtures and expected transformations when changing data, constraints, or referenced tables. Preserve relevant row identities/counts, especially with CASCADE or SET NULL actions. The built-in upgrade fixture covers representative catalogue relationships; it does not populate every table or possible record shape. Test against an appropriate private backup before a data-changing production release; see [deployment and recovery](deployment.md).
@@ -74,9 +81,9 @@ Use a migration-specific guard table name and keep the assertion in the same SQL
 
 ## Preserved legacy history and v1 baseline
 
-The original nine flat SQL files, `0000` through `0008`, remain unchanged at their deployed paths. `migrations_pattern` discovers both these files and future nested folders. Moving old SQL into v1 folders would change the relative filenames Wrangler records and make old migrations appear pending. There is no flattening bridge or alternative runtime migrator. [Cloudflare migration discovery](https://developers.cloudflare.com/d1/reference/migrations/).
+The original nine flat SQL files, `0000` through `0008`, remain unchanged at their deployed paths. The [release command](../apps/web/scripts/apply-d1-migrations.ts) uses `--dir` and a recursive `--pattern` to discover both these files and future nested folders. Moving old SQL into v1 folders would change the relative filenames D1 records and make old migrations appear pending. There is no flattening bridge or alternative runtime migrator. [Cloudflare migration discovery](https://developers.cloudflare.com/d1/reference/migrations/).
 
-`20260922015545_baseline_after_0008` starts the v1 graph with a generated snapshot of the complete current schema and comment-only SQL. The preceding historical files create its schema. Applying the baseline adds one normal Wrangler ledger entry without changing application data or schema. Fresh and already-migrated local D1 databases were verified to converge, preserve all nine historical ledger records, and become no-ops on reapplication.
+`20260922015545_baseline_after_0008` starts the v1 graph with a generated snapshot of the complete current schema and comment-only SQL. The preceding historical files create its schema. Applying the baseline adds one normal D1 ledger entry without changing application data or schema. Fresh and already-migrated local D1 databases were verified to converge, preserve all nine historical ledger records, and become no-ops on reapplication.
 
 The baseline was generated into a temporary directory, retaining its snapshot and replacing the redundant initial CREATE statements with an explanation. This one-time transition removes obsolete journal metadata without renaming deployed SQL. Do not run `drizzle-kit up` over the old sparse snapshot history or recreate this baseline after adoption.
 
