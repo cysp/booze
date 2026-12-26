@@ -68,7 +68,6 @@ await describe("OCR extractor response validation", async () => {
     let requests = 0;
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
       requests += 1;
-      assert.equal(typeof init?.body, "string");
       assert.ok(typeof init?.body === "string");
       const request = z
         .object({
