@@ -518,6 +518,17 @@ export function reviewedViews(review: z.infer<typeof resumed>): Partial<Draft> {
 }
 export function reopen(local: Draft, review: z.infer<typeof resumed>): Draft {
   const { captureId } = review;
+  // An unresolved launch can only be retried against its original inputs.
+  // A newer attempt in the review already answers the request to read them.
+  if (
+    local.captureId === captureId &&
+    local.launch !== undefined &&
+    !review.requiresSelection &&
+    local.version === review.version &&
+    (local.predecessor ?? null) === (review.reading?.id ?? null) &&
+    local.evidenceIds.join() === review.evidenceIds.join()
+  )
+    return { ...local, find: review.temporary === true };
   return {
     ...(local.captureId === captureId ? local : fresh(local.location)),
     captureId,
