@@ -394,6 +394,7 @@ await test("only the authorised owner discovers actions and read-only queries", 
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
   assert.deepEqual(tools.map((tool) => tool.name).toSorted(), ["cellar.read", "cellar.write"]);
   const write = tools.find((tool) => tool.name === "cellar.write");
+  assert.match(write?.description ?? "", /cellar\.read\(\{schema:\["actions"\]\}\)/u);
   assert.deepEqual(write?.inputSchema.required?.toSorted(), [
     "actions",
     "expectedRevision",

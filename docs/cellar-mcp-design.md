@@ -46,6 +46,8 @@ Connect to [`/mcp` with Clerk OAuth](deployment.md#codex-sign-in). Use `tools/li
 
 Use one read form per call. Check for errors before using `result`. Booze supplies `revision`, `asOf` and `coverage` independently of the answer.
 
+If a client displays the members of `cellar.write`’s action array as `unknown`, request `{"schema":["actions"]}` to see the action types and current revision in one read. Include `"actions"` in an existing schema request when convenient. This describes the writer’s input without loading records or running a program. It adds no queryable dataset. Skip the lookup when the required shape is already clear.
+
 | Input                                                                                                 | Result                                                                                        |
 | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `{"schema":["bottles","beverages"]}`                                                                  | Selected array types, including units and null meanings.                                      |
