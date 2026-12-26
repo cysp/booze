@@ -75,7 +75,7 @@ importers:
         version: 4.55.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@cloudflare/vite-plugin':
         specifier: 1.72.3
-        version: 1.72.3(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))(workerd@1.20261210.1)(wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))))
+        version: 1.72.3(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))(workerd@1.20261210.1)(wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))))
       '@cloudflare/workers-types':
         specifier: 5.20261216.1
         version: 5.20261216.1
@@ -101,8 +101,8 @@ importers:
         specifier: 4.14.1
         version: 4.14.1
       jsdom:
-        specifier: 31.0.1
-        version: 31.0.1
+        specifier: 31.3.0
+        version: 31.3.0
       unplugin:
         specifier: 2.3.11
         version: 2.3.11
@@ -111,10 +111,10 @@ importers:
         version: 8.4.4(@types/node@24.19.5)(esbuild@0.28.2)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))
       wrangler:
         specifier: 4.175.0
-        version: 4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
+        version: 4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
 
   packages/db:
     dependencies:
@@ -1301,11 +1301,11 @@ packages:
     resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
     engines: {node: '>=4'}
 
-  bcp-47-match@2.0.3:
-    resolution: {integrity: sha512-JtTezzbAibu8G0R9op9zb3vcWZd9JF6M0xOYGPn0fNCd7wOpRB1mU2mH9T8gaBGbAAyIIVgB2G7xG0GP98zMAQ==}
+  bcp-47-match@3.0.0:
+    resolution: {integrity: sha512-uwPxc1+D4ARZZXFRL5PDUv4QwUXVTXM58FarV9lL0I1iOmSBqWEaRyjxYHtDAb5ine+cOmX2WxqJAz1JRQ8yyQ==}
 
-  bcp-47@2.1.2:
-    resolution: {integrity: sha512-wsv86UuNFuPnVieKLyECTT+CP1WSAHeoIg5P3xu2kA9Z+7fVPoKt7dxzSeEhtJel0AI+NW3fIW3KtTKQKUCngg==}
+  bcp-47@3.0.1:
+    resolution: {integrity: sha512-yQfnwU37ZGoP8z+g4rKCp9JtsrFWlWxI3xJXo/M47HX5YBibBzFjlYUUho7gtaOdZ+mtEqEpbJbw68nI6WoKqA==}
 
   body-parser@2.4.0:
     resolution: {integrity: sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==}
@@ -1330,6 +1330,9 @@ packages:
   chalk@5.3.0:
     resolution: {integrity: sha512-dLitG79d+GV1Nb/VYcCDFivJeK1hiukt9QjRNVOsUtTy1rR1YJsmpGGTZ3qJos+uw7WmWF4wUwBd9jxjocFC2w==}
     engines: {node: ^12.17.0 || ^14.13 || >=16.0.0}
+
+  character-entities@2.0.2:
+    resolution: {integrity: sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==}
 
   cloudflare@5.2.0:
     resolution: {integrity: sha512-dVzqDpPFYR9ApEC9e+JJshFJZXcw4HzM8W+3DHzO5oy9+8rLC53G7x6fEf9A7/gSuSCxuvndzui5qJKftfIM9A==}
@@ -1786,8 +1789,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  jsdom@31.0.1:
-    resolution: {integrity: sha512-CbhJL8ZQg3eKswxSZth4QO9tW0jPIhmR0vtSXQSbKSfWbwIT6hoRc17wdHIVTQ43KI0mdV5iTJr3281IDgVZ5g==}
+  jsdom@31.3.0:
+    resolution: {integrity: sha512-hyf2HAV7ephSEDFJmJDEgNqPb303dTULcAgSJWnbNMzSd1Rcaj/CNZ6NUKnA3b59WvlMnq4jufTJ1x9TNY1fmQ==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
       '@napi-rs/canvas': ^1.0.13
@@ -2491,13 +2494,13 @@ snapshots:
     optionalDependencies:
       workerd: 1.20261210.1
 
-  '@cloudflare/vite-plugin@1.72.3(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))(workerd@1.20261210.1)(wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))))':
+  '@cloudflare/vite-plugin@1.72.3(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))(workerd@1.20261210.1)(wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))))':
     dependencies:
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261210.1)
       miniflare: 5.20261210.1(@types/node@24.19.5)
       unenv: 2.0.0-rc.24
       vite: 8.4.4(@types/node@24.19.5)(esbuild@0.28.2)
-      wrangler: 4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
+      wrangler: 4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
       ws: 8.23.1
     transitivePeerDependencies:
       - '@types/node'
@@ -2525,14 +2528,14 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261216.1': {}
 
-  '@cloudflare/workers-utils@0.66.0(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))':
+  '@cloudflare/workers-utils@0.66.0(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))':
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
       undici: 8.13.1
     optionalDependencies:
-      vitest: 5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))
+      vitest: 5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -3199,9 +3202,9 @@ snapshots:
 
   axe-core@4.14.1: {}
 
-  bcp-47-match@2.0.3: {}
+  bcp-47-match@3.0.0: {}
 
-  bcp-47@2.1.2:
+  bcp-47@3.0.1:
     dependencies:
       is-alphabetical: 2.0.1
       is-alphanumerical: 2.0.1
@@ -3236,6 +3239,8 @@ snapshots:
   chai@6.3.0: {}
 
   chalk@5.3.0: {}
+
+  character-entities@2.0.2: {}
 
   cloudflare@5.2.0:
     dependencies:
@@ -3561,11 +3566,12 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  jsdom@31.0.1:
+  jsdom@31.3.0:
     dependencies:
       '@exodus/bytes': 1.16.0
-      bcp-47: 2.1.2
-      bcp-47-match: 2.0.3
+      bcp-47: 3.0.1
+      bcp-47-match: 3.0.0
+      character-entities: 2.0.2
       data-urls: 8.0.0
       decimal.js: 10.6.0
       html-encoding-sniffer: 7.0.0
@@ -4087,7 +4093,7 @@ snapshots:
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
 
-  vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)):
+  vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))
@@ -4105,7 +4111,7 @@ snapshots:
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 24.19.5
-      jsdom: 31.0.1
+      jsdom: 31.3.0
     transitivePeerDependencies:
       - msw
 
@@ -4150,12 +4156,12 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261210.1
       '@cloudflare/workerd-windows-64': 1.20261210.1
 
-  wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))):
+  wrangler@4.175.0(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2))):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261210.1)
       '@cloudflare/workers-types': 5.20261210.1
-      '@cloudflare/workers-utils': 0.66.0(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.0.1)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
+      '@cloudflare/workers-utils': 0.66.0(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)))
       '@cspotcode/source-map-support': 0.8.1
       '@types/yargs': 17.0.24
       cloudflare: 5.2.0
