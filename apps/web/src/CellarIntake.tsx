@@ -9,6 +9,7 @@ import {
   needsConfirmation,
   fresh,
   group,
+  identityLabels,
   part,
   label,
   distinguish,
@@ -198,12 +199,12 @@ function Group({
             choose({ beverage: e.target.value === "unidentified" ? null : e.target.value });
           }}
         >
-          <option value="">{prompt ?? "Choose a beverage"}</option>
-          {!identify && <option value="unidentified">Unidentified</option>}
-          <option value="new">Describe a new beverage</option>
+          <option value="">{prompt ?? identityLabels.choose}</option>
+          {!identify && <option value="unidentified">{identityLabels.unidentified}</option>}
+          <option value="new">{identityLabels.describe}</option>
           {missing && (
             <option value={g.beverage ?? ""} disabled>
-              Unavailable beverage
+              {identityLabels.unavailable}
             </option>
           )}
           {options}
@@ -393,9 +394,11 @@ function addition(
   }
   const offer = repeatChoice(draft, review);
   if (!offer || draft.upload || row.search || bottle.source) {
-    return { proposal: draft, prompt: "Choose a beverage", undecided: true };
+    return { proposal: draft, undecided: true };
   }
   const { candidate, source } = offer;
+  const name = catalogue.get(candidate.id)?.title ?? candidate.name;
+  const suggestion = "Suggested · " + name;
   const location =
     workspace.data.locations.find((l) => l.id === draft.location)?.name ?? "Unplaced";
   const size = bottle.size === "" ? "" : " · " + bottle.size + " mL";
@@ -404,15 +407,10 @@ function addition(
       ...draft,
       groups: [{ ...row, beverage: candidate.id, bottles: [{ ...bottle, source }] }],
     },
-    prompt: "Suggested · " + (catalogue.get(candidate.id)?.title ?? candidate.name),
-    namedAction:
-      "Add " +
-      bottle.quantity +
-      " × " +
-      (catalogue.get(candidate.id)?.title ?? candidate.name) +
-      size +
-      " · " +
-      location,
+    prompt: Array.from(catalogue.values()).some((v) => v.title === suggestion)
+      ? undefined
+      : suggestion,
+    namedAction: "Add " + bottle.quantity + " × " + name + size + " · " + location,
     undecided: false,
   };
 }

@@ -9,6 +9,7 @@ import {
   distinguish,
   fresh,
   group,
+  type Beverage,
   type Workspace,
 } from "./cellar-intake.ts";
 
@@ -172,42 +173,96 @@ test("bottle history resolves destinations at the move and retains unknown locat
   screen.getByText(/Added to stock · Unknown location \(lost\)/u);
 });
 
+const renderStock = (releases: Omit<Beverage, "bottleIds">[]) => {
+  const [base] = workspace.data.bottles;
+  if (!base) throw new Error("Missing fixture bottle");
+  const beverages = releases.map((v) => ({ ...v, bottleIds: ["bottle_" + v.id] }));
+  const bottles = beverages.flatMap((v) =>
+    v.bottleIds.map((id) => ({ ...base, id, beverageId: v.id })),
+  );
+  const data = { ...workspace.data, beverages, bottles, evidence: [] };
+  render(<CellarBrowser request={async (url) => reply(data, url)} />);
+};
+
 test("catalogue and stock distinguish releases by brand and producer, without treating an importer as the producer", async () => {
-  const beverages = ["Cedar", "Grove"].map((brand, i) => ({
-    id: "wine" + i,
-    name: "Rosé",
-    bottleIds: [],
-    details: {
-      brand,
-      vintage: 2019,
-      parties: [
-        { name: brand + " Estate", role: "producer" },
-        { name: "Merchant", role: "importer" },
-      ],
-    },
-  }));
-  const bottles = workspace.data.bottles
-    .slice(0, 2)
-    .map((b, i) => ({ ...b, beverageId: "wine" + i }));
-  render(
-    <CellarBrowser
-      request={async () =>
-        Response.json({ ...workspace, data: { ...workspace.data, beverages, bottles } })
-      }
-    />,
+  renderStock(
+    ["Cedar", "Grove"].map((brand, i) => ({
+      id: "wine" + i,
+      name: "Rosé",
+      details: {
+        brand,
+        vintage: 2019,
+        parties: [
+          { name: brand + " Estate", role: "producer" },
+          { name: "Merchant", role: "importer" },
+        ],
+      },
+    })),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
-  expect(screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" })).toBeDefined();
-  expect(screen.getByRole("option", { name: "Grove · Grove Estate · Rosé · 2019" })).toBeDefined();
+  screen.getByRole("option", { name: "Cedar · Cedar Estate · Rosé · 2019" });
+  screen.getByRole("option", { name: "Grove · Grove Estate · Rosé · 2019" });
   fireEvent.change(screen.getByLabelText("Search catalogue"), {
     target: { value: "Cedar Estate" },
   });
   expect(screen.queryByRole("option", { name: /Grove/u })).toBeNull();
-  expect(screen.getByRole("option", { name: /Cedar/u })).toBeDefined();
+  screen.getByRole("option", { name: /Cedar/u });
   fireEvent.click(screen.getByRole("button", { name: "Stock" }));
   fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "Grove" } });
-  expect(screen.getByText("1 bottle")).toBeDefined();
-  expect(screen.getByText(/Grove Estate/u)).toBeDefined();
+  screen.getByText("1 bottle");
+  screen.getByText(/Grove Estate/u);
+});
+
+test("a literal title cannot impersonate the empty identity prompt", async () => {
+  renderStock([{ id: "prompt", name: "Choose a beverage", details: null }]);
+  fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
+  expect(screen.getByRole("option", { name: "Choose a beverage" })).toHaveProperty("value", "");
+  expect(
+    screen.getByRole("option", { name: "Choose a beverage · Catalogue prompt" }),
+  ).toHaveProperty("value", "prompt");
+});
+
+test("literal separators and catalogue suffixes cannot impersonate stock or correction labels", async () => {
+  renderStock([
+    { id: "brand", name: "Red", details: { brand: "Hill" } },
+    { id: "printed", name: "Red Hill ·", details: null },
+    { id: "maker", name: "Red", details: { brand: "Hill · Catalogue brand" } },
+    { id: "literal", name: "Red Hill · · Catalogue printed", details: null },
+    { id: "unknown", name: "Unidentified", details: null },
+  ]);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Hill · Catalogue brand \(1\) · 750 mL/u }),
+  );
+  screen.getByRole("dialog", { name: "Red Hill · Catalogue brand (1) · 750 mL" });
+  fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+  expect(screen.getByRole("option", { name: "Red Hill · · Catalogue printed (1)" })).toHaveProperty(
+    "value",
+    "printed",
+  );
+  expect(screen.getByRole("option", { name: "Unidentified · Catalogue unknown" })).toHaveProperty(
+    "value",
+    "unknown",
+  );
+});
+
+test("stock and corrections distinguish a vintage printed in the name from a structured year", async () => {
+  renderStock([
+    { id: "printed", name: "Red 2021", details: { origin: "Hill" } },
+    { id: "dated", name: "Red", details: { vintage: 2021, origin: "Vale" } },
+  ]);
+  const search = await screen.findByLabelText("Search stock");
+  screen.getByRole("button", { name: /Red 2021.*Hill/u });
+  fireEvent.change(search, { target: { value: "bottle_dated" } });
+  fireEvent.click(screen.getByRole("button", { name: /Red\s2021.*Vale/u }));
+  expect(screen.getByRole("dialog", { name: /Red\s2021.*Vale · 750 mL/u }).textContent).toContain(
+    "bottle_dated",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+  expect(screen.getByLabelText("Correct identity")).toHaveProperty("value", "dated");
+  expect(screen.getByRole("option", { name: "Red 2021 · Hill" })).toHaveProperty(
+    "value",
+    "printed",
+  );
 });
 
 test("opening the same photo review resumes edits, and switching reviews cannot bypass upload recovery", async () => {
