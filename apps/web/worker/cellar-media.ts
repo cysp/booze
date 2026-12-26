@@ -167,7 +167,9 @@ export async function stagePhotos(
     } catch (error) {
       const current = await find();
       if (current.some((r) => r.readyAt === null)) {
-        if ((await selected(ctx, targetId))?.version !== (guide?.version ?? undefined))
+        if (
+          (await selected(ctx, targetId, guide?.append))?.version !== (guide?.version ?? undefined)
+        )
           throw new ChangeError("stale");
         throw error;
       }

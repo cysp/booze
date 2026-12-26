@@ -1039,3 +1039,36 @@ for (const field of ["note", "instruction"] as const)
       [field === "note" ? "instructions" : "corrections"]: [],
     });
   });
+
+await test("withdrawal during an append leaves the prior version incomplete and reports a stale selection", async (t) => {
+  let withdraw: (() => Promise<void>) | undefined;
+  const { ctx } = fixture(t, { afterComplete: async () => withdraw?.() });
+  const keep = { ...first, mode: "keep" } as const;
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    keep,
+  );
+  const [version, photoId] = evidenceIds;
+  assert.ok(version !== undefined && photoId !== undefined);
+  withdraw = async () => {
+    await decidePhoto(ctx, { photoId, readingIds: [], action: "withdraw" });
+  };
+  await assert.rejects(
+    stagePhotos(ctx, crypto.randomUUID(), files.slice(1), captureId, "retain", {
+      ...keep,
+      version,
+      append: true,
+    }),
+    /stale/u,
+  );
+  const { result } = await captureReview(ctx, { captureId });
+  assert.partialDeepStrictEqual(result, {
+    version,
+    requiresSelection: true,
+    evidenceIds: [version],
+  });
+});

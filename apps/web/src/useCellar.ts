@@ -227,12 +227,12 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           const { result } = await loadReview(request, next.captureId);
           requireActive();
           if (
-            result.version !== undefined &&
-            result.version !== next.version &&
+            (result.requiresSelection ||
+              (result.version !== undefined && result.version !== next.version)) &&
             current.current.draft.upload?.id === id
           ) {
-            // The original version can never win again. Retain its local
-            // files until the owner chooses how to use the newer views.
+            // A withdrawal can invalidate the selection without changing its
+            // version. Keep local files until the owner chooses how to proceed.
             persist({
               ...current.current,
               draft: {
