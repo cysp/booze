@@ -152,12 +152,14 @@ Use the paired D1 and R2 backup below for recovery. The portable archive omits s
 
 ## Recovery preparation
 
-Before a data-changing release, keep a D1 export, its recovery bookmark and the matching R2 objects and metadata in a new private backup directory outside Git. Save the bookmark returned by the first command with the export. Both commands read the remote database.
+Before a data-changing release, keep a D1 export, its recovery bookmark and the matching R2 objects and metadata in a new private backup directory outside Git. From the repository root, capture the remote Time Travel bookmark while writes are frozen.
 
 ```sh
-pnpm --filter @chikachow/booze-web exec wrangler d1 time-travel info booze --json
-pnpm --filter @chikachow/booze-web exec wrangler d1 export booze --remote --output /absolute/private/backup/booze-before-release.sql
+DB_ID=$(node --input-type=module -e 'import config from "./apps/web/cloudflare.config.ts"; console.log(config.worker.env.DB.id)')
+pnpm --filter @chikachow/booze-web exec cf d1 time-travel get-bookmark "$DB_ID"
 ```
+
+Save that bookmark alongside the export. Use the [D1 export API](https://developers.cloudflare.com/d1/best-practices/import-export-data/#export-an-existing-d1-database) for the same account and database. Start `POST /accounts/{account_id}/d1/database/{database_id}/export` with `{"output_format":"polling"}`. Continue using the returned polling bookmark as `current_bookmark` until complete. Stop on error. Download the SQL from the signed URL to the private directory without forwarding the API token. Keep the URL out of logs. Checksum the original file and [verify restoration](#test-the-export-as-a-restore-input) before proceeding.
 
 D1 [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) has a retention window determined by the account plan. An [SQL export](https://developers.cloudflare.com/d1/best-practices/import-export-data/) provides a separate portable snapshot. Neither includes R2 image bytes.
 
