@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   reopen,
   submitDraft,
-  batch,
   group,
   part,
   fresh,
@@ -47,13 +46,14 @@ describe("physical additions", () => {
         ],
       },
     ];
-    expect(batch(draft, workspace()).actions).toEqual(
-      Array.from({ length: 2 }, () => ({
+    expect(submitDraft(draft, workspace()).actions).toEqual([
+      {
+        quantity: 2,
         kind: "create",
         type: "bottle",
         fields: { locationId: "garage", beverageId: null },
-      })),
-    );
+      },
+    ]);
     expect(
       repeat({
         id: "x",
@@ -85,25 +85,23 @@ describe("physical additions", () => {
     }));
     const write = submitDraft(draft, workspace());
     expect(write).toMatchObject({
-      intake: {
-        captureId: draft.captureId,
-        proposal: {
-          intent: "add",
-          groups: [
-            { bottles: [{ quantity: 4 }] },
-            { bottles: [{ quantity: 3 }] },
-            { bottles: [{ quantity: 2 }] },
-            { bottles: [{ quantity: 3 }], beverage: null },
-          ],
-        },
-        note: "glare",
-      },
+      captureId: draft.captureId,
+      actions: [
+        { type: "beverage", fields: { name: "Release 0" } },
+        { type: "bottle", quantity: 4, fields: { beverageId: { created: 0 } } },
+        { type: "beverage", fields: { name: "Release 1" } },
+        { type: "bottle", quantity: 3, fields: { beverageId: { created: 2 } } },
+        { type: "beverage", fields: { name: "Release 2" } },
+        { type: "bottle", quantity: 2, fields: { beverageId: { created: 4 } } },
+        { type: "bottle", quantity: 3, fields: { beverageId: null } },
+        { type: "note", fields: { text: "glare", evidence: { captureId: draft.captureId } } },
+      ],
     });
   });
   it("keeps exact pending writes separate from local edits and other owners", () => {
     const draft = fresh();
     draft.groups = [{ ...group(), beverage: null }];
-    const write = batch(draft, workspace());
+    const write = submitDraft(draft, workspace());
     const state = { draft, revision: "r3", pending: { write, reset: true } };
     sessionStorage.setItem("first", JSON.stringify(state));
     expect(restore(workspace(), "first")).toEqual(state);
@@ -118,27 +116,6 @@ it("preserves unanswered and explicit unidentified choices locally and only subm
   const local = restore(workspace(), "mixed").draft;
   expect(local.groups.map((g) => g.beverage)).toEqual(["", null]);
   expect(() => submitDraft(local, workspace())).toThrow(/Choose a beverage/u);
-});
-
-it("recovers an in-flight save when an older tab reloads into grouped sizes", () => {
-  const draft = {
-    ...fresh("rack"),
-    groups: [{ quantity: "6", size: "750", selected: [], name: "", search: "", beverage: "wine" }],
-  };
-  const pending = {
-    write: {
-      requestId: crypto.randomUUID(),
-      expectedRevision: "r2",
-      actions: [{ kind: "create", type: "bottle", fields: { beverageId: "wine" } }],
-    },
-    reset: true,
-  };
-  sessionStorage.setItem("reload", JSON.stringify({ draft, pending, revision: "r2" }));
-  const restored = restore(workspace(), "reload");
-  expect(restored.pending).toEqual(pending);
-  expect(restored.draft.groups).toMatchObject([
-    { beverage: "wine", bottles: [{ quantity: "6", size: "750" }] },
-  ]);
 });
 
 it("rechecks only the named choice made against a replaced photo", () => {
@@ -170,16 +147,11 @@ it("rechecks only the named choice made against a replaced photo", () => {
   resumed.groups = [{ ...named, selectionVersion: next }, ...rest];
   const result = submitDraft(resumed, workspace());
   expect(result).toMatchObject({
-    intake: {
-      proposal: {
-        locationId: "garage",
-        groups: [
-          { beverage: "wine", selectionVersion: next },
-          { beverage: "other" },
-          { beverage: null },
-        ],
-      },
-    },
+    actions: [
+      { fields: { locationId: "garage", beverageId: "wine" }, selectionVersion: next },
+      { fields: { beverageId: "other" } },
+      { fields: { beverageId: null } },
+    ],
   });
 });
 
@@ -214,14 +186,14 @@ it("keeps an uncertain reading request only while the selection and predecessor 
   ).toBeUndefined();
 });
 
-it("counts a new release, correction and instruction toward the guided change limit", () => {
+it("counts expanded quantities, a new release and a note toward the change limit", () => {
   const draft = fresh();
   draft.captureId = crypto.randomUUID();
   draft.note = "Correction";
   draft.groups = [
     { ...group(), beverage: "new", name: "Farm", bottles: [{ ...part(), quantity: "30" }] },
   ];
-  expect(submitDraft(draft, workspace())).toHaveProperty("intake.note", draft.note);
-  draft.instruction = "Check the year";
+  expect(submitDraft(draft, workspace()).actions).toHaveLength(3);
+  draft.groups.push({ ...group(), beverage: null });
   expect(() => submitDraft(draft, workspace())).toThrow(/32 changes/u);
 });

@@ -58,6 +58,7 @@ function visible(b: Bottle, availability: string, exact: boolean) {
   if (availability === "all") return true;
   if (availability === "past") return b.status !== "inStock";
   if (b.status !== "inStock") return false;
+  if (availability === "opened") return b.opened === true;
   return availability === "" || b.reserved === (availability === "reserved");
 }
 

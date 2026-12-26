@@ -17,14 +17,7 @@ export function stockSearch(
       return " ";
     },
   );
-  const words = [];
-  for (const term of text.split(/[\s·]+/u)) {
-    if (term === "unreserved") conditions.push((b) => b.status === "inStock" && !b.reserved);
-    else if (term === "reserved") conditions.push((b) => b.status === "inStock" && b.reserved);
-    else if (term === "opened") conditions.push((b) => b.opened === true);
-    else words.push(term);
-  }
-  const matches = searchFor(words.join(" "));
+  const matches = searchFor(text);
   return (v: Beverage | undefined, b: Bottle, place: string) =>
     conditions.every((test) => test(b)) && matches(v, b, place);
 }
@@ -69,8 +62,6 @@ export function searchFor(
         b.bottleNumber,
         b.details?.lot,
         b.volumeMl === null ? "" : b.volumeMl + " mL",
-        b.reserved ? "reserved" : "",
-        b.opened === true ? "opened" : "",
       ].join(" "),
     );
     return needed.every((term) => details.includes(term));

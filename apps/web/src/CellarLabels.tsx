@@ -4,7 +4,7 @@ import { guidance } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { fresh, group, manualSelection, type Allocation } from "./cellar-intake.ts";
+import { fresh, group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
@@ -128,8 +128,8 @@ export function Photo({ id, index }: { id: string; index: number }): React.React
 function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
   const { draft, photos, setMessage } = cellar;
   const n = draft.evidenceIds.length;
-  const kept = n > 0 && draft.readingId === undefined;
-  function choose(list: FileList | null, extend: boolean, keep: boolean) {
+  const skipReading = n > 0 && draft.readingId === undefined;
+  function choose(list: FileList | null, extend: boolean, read: boolean, replaceId?: string) {
     const files = Array.from(list ?? []);
     if (files.length === 0) return;
     if (files.some((file) => file.size > MAX_PHOTO_BYTES)) {
@@ -140,29 +140,42 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
       setMessage("Use up to four views. Choose fewer photos or retake.");
       return;
     }
+    if (replaceId !== undefined && files.length !== 1) {
+      setMessage("Choose one photo to replace this view.");
+      return;
+    }
+    const keep = !read && n === 0 && draft.captureId === undefined;
     void photos(
       {
         ...draft,
         upload: {
-          id: draft.find ? lookupId() : crypto.randomUUID(),
+          id: keep ? crypto.randomUUID() : lookupId(),
+          purpose: keep ? "retain" : "find",
+          replaceId,
           extend: extend && (n === 0 || draft.version !== undefined),
-          mode: keep ? "keep" : "read",
+          mode: read ? "read" : "skip",
         },
       },
       files,
     );
   }
-  function picker(label: string, camera: boolean, extend: boolean, keep = false) {
+  function picker(
+    label: string,
+    camera: boolean,
+    extend: boolean,
+    withoutReading = false,
+    replaceId?: string,
+  ) {
     return (
-      <label className={camera ? "shutter" : "pick"}>
+      <label key={replaceId} className={camera ? "shutter" : "pick"}>
         {label}
         <input
           type="file"
           accept="image/*"
           capture={camera ? "environment" : undefined}
-          multiple={!camera}
+          multiple={!camera && replaceId === undefined}
           onChange={(e) => {
-            choose(e.currentTarget.files, extend, keep);
+            choose(e.currentTarget.files, extend, !withoutReading, replaceId);
             e.currentTarget.value = "";
           }}
         />
@@ -197,7 +210,6 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
         {picker("Replace photos", false, false, true)}
       </div>
     );
-  if (draft.find && n > 0) return null;
   if (n > 0 && draft.version === undefined)
     return (
       <div className="actions">
@@ -214,9 +226,17 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
         picker(n === 0 ? "Choose photos" : "More photos and read together", false, true)}
       {!draft.find &&
         n < MAX_CAPTURE_FILES &&
-        picker(n === 0 ? "Keep photo only" : "Keep without reading", false, true, true)}
-      {n > 1 && <small>Retake replaces all selected views. Earlier photos stay in Photos.</small>}
-      {n > 0 && picker("Retake", false, false, kept)}
+        picker(
+          n === 0 && draft.captureId === undefined ? "Keep photo only" : "Add without reading",
+          false,
+          true,
+          true,
+        )}
+      {n === 1 && picker("Retake", false, false, skipReading)}
+      {n > 1 &&
+        draft.evidenceIds.map((id, index) =>
+          picker("Retake view " + (index + 1), false, false, skipReading, id),
+        )}
     </div>
   );
 }
@@ -298,7 +318,15 @@ export function CellarLabels({
         : undefined;
     return (
       <>
-        {!cellar.refreshRequired && <Capture cellar={cellar} cue={cue} />}
+        {!cellar.refreshRequired && (
+          <>
+            <small>
+              Recognition sends the selected views to Gemini via Cloudflare AI Gateway and
+              OpenRouter. New photos are temporary unless you choose Keep.
+            </small>
+            <Capture cellar={cellar} cue={cue} />
+          </>
+        )}
         {children}
         {field !== undefined && question && focus && !draft.find && (
           <div className="reading" role="status">
@@ -387,6 +415,7 @@ export function CellarLabels({
     groups[index] = {
       ...(match >= 0 && current.beverage === choice.beverage ? current : group()),
       ...choice,
+      identify: current.identify,
       previewUpload: undefined,
       selectionVersion: source ? undefined : manualSelection(draft, choice.beverage ?? ""),
       bottles: current.bottles.map((b, i) => {
@@ -497,9 +526,7 @@ export function CellarLabels({
             </div>
           )}
           {notes.map((a) => (
-            <p key={a.id}>
-              {a.body.instruction === true ? "Standing instruction" : "Note"} · {a.body.text}
-            </p>
+            <p key={a.id}>Note · {a.body.text}</p>
           ))}
           <ReviewActions
             start={start}
@@ -525,24 +552,43 @@ function ReviewActions({
   start: (draft: Cellar["draft"]) => void;
 }) {
   const { draft, decide, edit, photos } = cellar;
-  const result = reading?.result;
   if (draft.upload || cellar.refreshRequired) return null;
   return (
     <div className="actions">
+      {draft.temporary === true &&
+        draft.version !== undefined &&
+        draft.requiresSelection !== true && (
+          <button
+            onClick={() => {
+              void decide(
+                {
+                  captureId: draft.captureId,
+                  version: draft.version,
+                  evidenceIds: draft.evidenceIds,
+                  readingId: draft.readingId ?? null,
+                },
+                { ...draft, temporary: false, find: false },
+              );
+            }}
+          >
+            Keep these photos
+          </button>
+        )}
       {draft.find && (
         <button
           onClick={() => {
-            void decide({ retain: draft.captureId }, { ...draft, find: false });
+            edit({ ...draft, find: false });
           }}
         >
-          Keep these photos
+          Use for addition
         </button>
       )}
       {draft.evidenceIds.length > 0 &&
         draft.requiresSelection !== true &&
         !disconnected &&
         reading?.current !== false &&
-        (draft.readingId === undefined || reading?.failed === true || result !== undefined) && (
+        draft.version !== undefined &&
+        (draft.readingId === undefined || reading?.failed === true) && (
           <button
             onClick={() => {
               void photos({
@@ -556,9 +602,7 @@ function ReviewActions({
           >
             {draft.readingId === undefined && draft.launch === undefined
               ? "Read these photos"
-              : reading?.failed === true || !result
-                ? "Retry recognition"
-                : "Read again"}
+              : "Retry recognition"}
           </button>
         )}
       <button
@@ -567,17 +611,7 @@ function ReviewActions({
             start(fresh(draft.location));
             return;
           }
-          edit({
-            ...draft,
-            find: false,
-            requiresSelection: undefined,
-            evidenceIds: [],
-            captureId: undefined,
-            readingId: undefined,
-            launch: undefined,
-            version: undefined,
-            predecessor: undefined,
-          });
+          edit(withoutPhotos(draft));
         }}
       >
         {draft.find ? "Dismiss lookup" : "Next bottle"}
@@ -599,7 +633,7 @@ function UploadChoices({
   function useFiles(extend: boolean) {
     void photos({
       ...draft,
-      upload: { id: draft.find ? lookupId() : crypto.randomUUID(), localId, mode, extend },
+      upload: { id: lookupId(), purpose: "find", localId, mode, extend },
     });
   }
   return (
@@ -626,7 +660,7 @@ function UploadChoices({
                   useFiles(true);
                 }}
               >
-                {mode === "keep" ? "Append my photos" : "Append and read together"}
+                {mode === "skip" ? "Append my photos" : "Append and read together"}
               </button>
             )}
           <button
@@ -634,7 +668,7 @@ function UploadChoices({
               useFiles(false);
             }}
           >
-            {mode === "keep" ? "Replace with my photos" : "Replace and read my photos"}
+            {mode === "skip" ? "Replace with my photos" : "Replace and read my photos"}
           </button>
         </>
       )}

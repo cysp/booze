@@ -1,3 +1,5 @@
+import { describeReceipt } from "./cellar-receipt.ts";
+import { maximumActions, writeReceipt } from "../shared/cellar-change.ts";
 import { uploadReceipt } from "../shared/cellar-capture.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -15,6 +17,7 @@ import {
   resumed,
   reopen,
   reviewedViews,
+  withoutPhotos,
   snapshot,
   type Draft,
   type Session,
@@ -36,17 +39,68 @@ export async function inventory(request: typeof fetch): Promise<Workspace> {
   if (!response.ok) throw new Error("Cellar unavailable.");
   return snapshot.parse(await response.json());
 }
-const receipt = z.object({
-  changed: z.int(),
-  revision: z.string(),
-  created: z.array(z.object({ id: z.string(), type: z.string() })),
-});
 const rejection = z.object({
   error: z.string(),
-  winner: z.object({ bottleIds: z.array(z.string()) }).optional(),
+  limit: z.string().optional(),
+  index: z.int().nonnegative().optional(),
+  member: z.int().nonnegative().optional(),
+  winner: z
+    .object({
+      operationId: z.string(),
+      bottleIds: z.array(z.string()),
+      createdCount: z.int(),
+    })
+    .optional(),
 });
 
+function limitMessage(limit: string | undefined) {
+  switch (limit ?? "") {
+    case "actions":
+      return (
+        "Use at most " + maximumActions + " changes, including each bottle, new beverage and note."
+      );
+    case "mutations":
+      return "Use at most " + maximumActions + " changes, including links to notes.";
+    case "effectBytes":
+      return "The history for these changes is too large. Try fewer bottles or shorter notes.";
+    case "receiptBytes":
+      return "The receipt would be too large. Select fewer bottles.";
+    default:
+      return "These changes are too large to save together. Try fewer bottles or shorter notes.";
+  }
+}
+
+function rejectedMessage(
+  { error, limit, index, member, winner }: z.infer<typeof rejection>,
+  write: Write,
+) {
+  if (winner)
+    return (
+      "Scan already used. Added " +
+      winner.createdCount +
+      " and identified " +
+      (winner.bottleIds.length - winner.createdCount) +
+      ". Check the winning IDs. Your edits were not saved."
+    );
+  const messages = ["Nothing saved."];
+  if (error === "limit") messages.push(limitMessage(limit));
+  if (error === "stale") messages.push("The cellar changed. Review your selection again.");
+  if (index !== undefined) {
+    const action = write.actions[index];
+    let target = "Check change " + (index + 1);
+    if (member !== undefined && action?.type === "bottle" && action.kind === "update") {
+      target += ", bottle " + (member + 1);
+      const id = action.ids[member];
+      if (id !== undefined) target += " (" + id + ")";
+    }
+    messages.push(target + ".");
+  }
+  if (messages.length === 1) messages.push("Check your selection and evidence.");
+  return messages.join(" ");
+}
+
 const launch = z.object({ readingId: z.uuid() });
+class MissingCapture extends Error {}
 export async function loadReview(
   request: typeof fetch,
   captureId: string,
@@ -56,14 +110,21 @@ export async function loadReview(
     cache: "no-store",
     signal: signal ?? null,
   });
+  if (
+    response.status === 400 &&
+    rejection.safeParse(await response.json()).data?.error === "unavailable"
+  )
+    throw new MissingCapture();
   if (!response.ok) throw new Error("Review unavailable");
   const body = z.object({ revision: z.string(), result: resumed }).parse(await response.json());
   if (body.result.captureId !== captureId) throw new Error("Different capture");
   return body;
 }
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
-  const key = "booze:cellar:1:" + initial.scope;
+  const key = "booze:cellar:2:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
+  const [refreshState, setRefreshState] = useState<"current" | "deferred" | "failed">("current");
+  const deferred = refreshState !== "current";
   const catalogue = useMemo(
     () => catalogueDisplay(workspace.data.beverages),
     [workspace.data.beverages],
@@ -103,11 +164,11 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     current.current = next;
     setSession(next);
   }
-  function recordOutcome(next: Session, summary: string, bottleIds: string[]) {
+  function recordOutcome(next: Session, outcome: NonNullable<Session["outcome"]>) {
     // Sign-in can fail on the refresh after a definitive reply. Keep the
     // result with the owner-scoped draft until the next interaction.
-    persist(next, { message: summary, ids: bottleIds });
-    setMessage(summary);
+    persist(next, outcome);
+    setMessage(outcome.message);
   }
   function edit(next: Draft) {
     if (!lock.current && !pending) {
@@ -137,7 +198,29 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     const next = await inventory(request);
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     setWorkspace(next);
+    setRefreshState("current");
     return next;
+  }
+  function recoverMissing(error: unknown, captureId?: string) {
+    const saved = current.current;
+    if (
+      !(error instanceof MissingCapture) ||
+      captureId === undefined ||
+      saved.draft.captureId !== captureId ||
+      saved.draft.claim
+    )
+      return false;
+    // Preserve manual choices and the revision they were based on. Only
+    // choices based on the missing photos have to be confirmed again.
+    recordOutcome(
+      { ...saved, draft: withoutPhotos({ ...saved.draft, refreshRequired: undefined }) },
+      {
+        message:
+          "Photos no longer available. Your edits are still here. Check any choices that used those photos.",
+        ids: [],
+      },
+    );
+    return true;
   }
   async function refreshRejected() {
     const rejected = current.current;
@@ -154,8 +237,19 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       }
       persist({ ...rejected, draft: { ...next, refreshRequired: undefined } }, rejected.outcome);
       setMessage(rejected.outcome?.message ?? "");
+    } catch (error) {
+      if (recoverMissing(error, captureId)) return;
+      setMessage((rejected.outcome?.message ?? "") + " Refresh failed. Your edits are still here.");
+    }
+  }
+  async function refreshWorkspace() {
+    const outcome = current.current.outcome?.message ?? "";
+    try {
+      await reload();
+      setMessage(outcome);
     } catch {
-      setMessage("Refresh failed. Your edits are still here.");
+      setRefreshState("failed");
+      setMessage(outcome + " Refresh failed. Try again.");
     }
   }
   async function submit(write: Write, reset: boolean) {
@@ -167,56 +261,56 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         const result = rejection.safeParse(await response.json());
         if (!result.success || response.status >= 500) throw new Error("Unknown result");
         const { error, winner } = result.data;
+        const claim = winner
+          ? { operationId: winner.operationId, ids: winner.bottleIds }
+          : draft.claim;
         recordOutcome(
           {
             ...session,
             pending: undefined,
-            draft: reset ? { ...draft, refreshRequired: true } : draft,
+            draft: reset && error !== "limit" ? { ...draft, claim, refreshRequired: true } : draft,
           },
-          winner
-            ? "Already added elsewhere. Recorded " +
-                winner.bottleIds.length +
-                ". This tab requested " +
-                requestedBottles(write) +
-                ". Check the winning IDs. Your edits were not saved."
-            : error === "stale"
-              ? "The cellar changed. Review your selection again."
-              : "Nothing saved. Check your selection and evidence.",
-          winner?.bottleIds ?? [],
+          {
+            message: rejectedMessage(result.data, write),
+            ids: winner?.bottleIds ?? [],
+            operationId: winner?.operationId,
+          },
         );
+        if (error === "limit") return;
         if (reset) await refreshRejected();
-        else await reload();
+        else await refreshWorkspace();
         return;
       }
-      const ack = receipt.parse(await response.json());
-      const bottles = ack.created.filter((c) => c.type === "bottle").map((c) => c.id);
-      const result =
-        bottles.length > 0
-          ? "Added " + bottles.length + (bottles.length === 1 ? " bottle." : " bottles.")
-          : ack.changed === 0
-            ? "No changes."
-            : "Saved.";
+      const ack = writeReceipt.parse(await response.json());
+      const outcome = describeReceipt(ack, write, workspace, catalogue);
       recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
           draft: reset ? fresh(draft.location) : draft,
         },
-        result,
-        bottles,
+        outcome,
       );
-
-      try {
-        await reload();
-      } catch {
-        setMessage(result + " Reload to refresh the cellar.");
+      // A repeat needs only the catalogue, locations and committed revision.
+      // Don't refresh the stock list until the owner actually opens it.
+      if (
+        reset &&
+        !pending &&
+        write.actions.every(
+          (a) =>
+            a.kind === "create" && a.type === "bottle" && typeof a.fields.beverageId === "string",
+        )
+      ) {
+        setRefreshState("deferred");
+        return;
       }
+      await refreshWorkspace();
     });
   }
   async function photos(next: Draft, files?: File[]) {
     if (lock.current || pending || transfer.current) return;
     if (next.upload) {
       const upload = next.upload;
-      const { id, extend, mode, localId = id } = upload;
+      const { id, extend, mode, localId = id, replaceId, purpose } = upload;
       if (upload.competing !== undefined) return;
       const rejected = async (response: Response, count: number) => {
         if (
@@ -246,7 +340,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           }
         }
         setMessage(
-          next.find && response.status === 400
+          purpose === "find" && response.status === 400
             ? "Check your clock. Start a new search if this upload is over 15 minutes old."
             : response.status === 409
               ? "Photos changed elsewhere. Review the capture before retrying."
@@ -278,16 +372,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             body: form,
             headers: {
               "x-cellar-request-id": id,
-              "x-cellar-purpose": next.find ? "find" : "retain",
-              ...(mode === undefined
-                ? {}
-                : {
-                    "x-cellar-plan": JSON.stringify({
-                      mode,
-                      append: extend && next.captureId !== undefined,
-                      version: next.version ?? null,
-                    }),
-                  }),
+              "x-cellar-purpose": purpose,
+              "x-cellar-plan": JSON.stringify({
+                mode,
+                append: extend && next.captureId !== undefined,
+                replaceId,
+                version: next.version ?? null,
+              }),
             },
           });
           if (!response.ok) {
@@ -307,6 +398,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             ...current.current.draft,
             upload: undefined,
             captureId: ack.captureId,
+            temporary: purpose === "find",
             requiresSelection: undefined,
             evidenceIds:
               ack.selection?.ids ??
@@ -322,13 +414,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             predecessor: undefined,
           },
         });
+        const status = purpose === "find" ? "Temporary photos." : "Photos saved.";
         setMessage(
-          readingId === undefined && mode !== "keep"
-            ? "Photos saved. Recognition unavailable. Enter details manually."
-            : next.find
-              ? "Temporary lookup."
-              : "Photos saved.",
+          readingId === undefined && mode === "read"
+            ? status + " Recognition unavailable. Enter details manually."
+            : status,
         );
+
         void discard(localId);
       };
       transfer.current = true;
@@ -359,7 +451,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       return;
     }
     await run(async () => {
-      if (next.launch !== undefined) {
+      if (next.launch !== undefined && next.version !== undefined) {
         persist({ ...current.current, draft: next });
         requireActive();
         const response = await request(
@@ -368,9 +460,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             requestId: next.launch,
             evidenceIds: next.evidenceIds,
             recogniseLabels: true,
-            ...(next.version === undefined
-              ? {}
-              : { version: next.version, predecessor: next.predecessor ?? null }),
+            version: next.version,
+            predecessor: next.predecessor ?? null,
           }),
         );
         if (!response.ok) {
@@ -380,7 +471,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         const { readingId } = launch.parse(await response.json());
         persist({
           ...current.current,
-          draft: { ...current.current.draft, readingId, launch: undefined, predecessor: undefined },
+          draft: {
+            ...current.current.draft,
+            readingId,
+            temporary: true,
+            launch: undefined,
+            predecessor: undefined,
+          },
         });
       }
     });
@@ -390,12 +487,18 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       const response = await request(media, json(body));
       if (!response.ok) {
         setMessage("Check the latest photos and readings before trying again.");
-        await reload();
+        if ("photoId" in body) await reload();
+        else if (draft.captureId !== undefined) {
+          const latest = await loadReview(request, draft.captureId);
+          persist({ ...session, draft: reopen(draft, latest.result) });
+        }
         return;
       }
       persist({ ...session, draft: next });
-      await reload();
-      setMessage("Evidence updated.");
+      if ("photoId" in body) {
+        await reload();
+        setMessage("Evidence updated.");
+      } else setMessage("Photos saved.");
     });
   }
   function review() {
@@ -410,22 +513,22 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     busy,
     uploading,
     previews,
-    ids: session.outcome?.ids ?? [],
+    outcome: session.outcome,
+    deferred,
+    revision: deferred ? session.revision : workspace.revision,
     refreshRequired,
     message,
     edit,
     review,
+    recoverMissing,
     photos,
     submit,
     decide,
     request,
     setMessage,
-    stale: session.revision !== workspace.revision,
-    refresh: async (): Promise<void> =>
-      run(async () => {
-        if (refreshRequired) await refreshRejected();
-        else await reload();
-      }),
+    stale: !deferred && session.revision !== workspace.revision,
+    refreshFailed: refreshState === "failed",
+    refresh: async (): Promise<void> => run(refreshRequired ? refreshRejected : refreshWorkspace),
   };
 }
 export type Cellar = {
@@ -436,12 +539,16 @@ export type Cellar = {
   busy: boolean;
   uploading: boolean;
   previews: string[];
-  ids: string[];
+  outcome: Session["outcome"];
+  deferred: boolean;
+  refreshFailed: boolean;
+  revision: string;
   message: string;
   stale: boolean;
   refreshRequired: boolean;
   edit: (draft: Draft) => void;
   review: () => void;
+  recoverMissing: (error: unknown, captureId: string) => boolean;
   photos: (next: Draft, files?: File[]) => Promise<void>;
   submit: (write: Write, reset: boolean) => Promise<void>;
   decide: (body: object, next: Draft) => Promise<void>;
@@ -456,14 +563,4 @@ async function discard(id: string) {
   } catch {
     /* recovered by expiry */
   }
-}
-
-function requestedBottles(write: Write) {
-  if ("actions" in write)
-    return write.actions.filter((a) => a.kind === "create" && a.type === "bottle").length;
-  let count = 0;
-  if (write.intake.proposal.intent === "add")
-    for (const group of write.intake.proposal.groups)
-      for (const b of group.bottles) count += b.quantity;
-  return count;
 }
