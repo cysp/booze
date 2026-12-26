@@ -13,16 +13,14 @@ const c = "20260604000000_c/migration.sql";
 // B reached main before the independently authored A.
 const history = [[first], [first, b], [first, a, b], [first, a, b, c]];
 
-function response(names: string[]) {
+function response(names: string[], firstId = 1, lastId = firstId + names.length - 1) {
   return JSON.stringify([
     {
       success: true,
-      results: names.map((name, index) => ({
-        id: index + 1,
-        lastId: names.length,
-        name,
-        applied_at: "2026-06-10",
-      })),
+      results: {
+        columns: ["id", "name", "applied_at", "lastId"],
+        rows: names.map((name, index) => [firstId + index, name, "2026-06-10", lastId]),
+      },
     },
   ]);
 }
@@ -43,7 +41,7 @@ void it("stops before any write on missing, unknown, duplicate, or inexplicably 
         return response(names);
       });
     }, /D1 ledger/u);
-    assert.deepEqual(calls, ["execute"]);
+    assert.deepEqual(calls, ["raw"]);
   }
 });
 
@@ -61,7 +59,7 @@ void it("rejects a reordered baseline before applying pending SQL", () => {
       },
     );
   }, /reordered D1 ledger baseline/u);
-  assert.deepEqual(calls, ["execute"]);
+  assert.deepEqual(calls, ["raw"]);
 });
 
 void it("accepts deployed or skipped intermediate releases, applying only after verification", () => {
@@ -73,10 +71,7 @@ void it("accepts deployed or skipped intermediate releases, applying only after 
       calls.push(String(command));
       return response(migrated ? [...prior, ...pending] : prior);
     });
-    assert.deepEqual(
-      calls,
-      pending.length > 0 ? ["execute", "migrations", "execute"] : ["execute"],
-    );
+    assert.deepEqual(calls, pending.length > 0 ? ["raw", "migrations", "raw"] : ["raw"]);
   }
 });
 
@@ -85,6 +80,7 @@ void it("rejects malformed reads and refuses deployment after a partial apply or
     "",
     "[]",
     '{"success":false}',
+    response([first, b, a, c]).replace('"name"', '"unknown"'),
     response([first, b]),
     response([first, a, b, c]),
     response([first, b, a, c]).replace("2026", "2027"),
@@ -101,27 +97,17 @@ void it("rejects missing trailing ledger entries before treating them as pending
   assert.throws(() => {
     applyRelease(history, ([command]) => {
       calls.push(String(command));
-      return response([first]).replace('"lastId":1', '"lastId":2');
+      return response([first], 1, 2);
     });
   }, /D1 ledger/u);
-  assert.deepEqual(calls, ["execute"]);
+  assert.deepEqual(calls, ["raw"]);
 });
 
 void it("accepts an established production sequence that starts above one", () => {
   const names = [first, a, b, c];
   applyRelease(history, ([command]) => {
-    assert.equal(command, "execute");
-    return JSON.stringify([
-      {
-        success: true,
-        results: names.map((name, index) => ({
-          id: index + 10,
-          lastId: names.length + 9,
-          name,
-          applied_at: "2026-06-10",
-        })),
-      },
-    ]);
+    assert.equal(command, "raw");
+    return response(names, 10);
   });
 });
 

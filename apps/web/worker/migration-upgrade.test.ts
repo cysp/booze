@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,40 +7,20 @@ import { env } from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { fileURLToPath, URL } from "node:url";
-import { z } from "zod";
+import { localD1, localId, migrateLocal, databaseFile } from "../test/local-d1.ts";
 
-// oxlint-disable-next-line import/max-dependencies -- This integration test coordinates Node fixtures, Wrangler, and schema validation.
+// oxlint-disable-next-line import/max-dependencies -- This integration test coordinates Node fixtures, cf, and schema validation.
 import { applyRelease, releaseHistory } from "../scripts/apply-d1-migrations.ts";
 import { schemaQueries } from "../../../packages/db/src/schema-test-support.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const migrationPath = "packages/db/migrations/";
-const cli = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 
 function git(...args: readonly string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" });
 }
 
 type MigrationFiles = Readonly<Record<string, string>>;
-
-function localD1(config: string, state: string, args: readonly string[]) {
-  const result = spawnSync(
-    "node",
-    [cli, "d1", ...args, "--local", "--persist-to", state, "--config", config],
-    {
-      cwd: path.dirname(config),
-      encoding: "utf8",
-      timeout: 60_000,
-      env: { ...env, CI: "true", WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false" },
-    },
-  );
-  assert.equal(
-    result.status,
-    0,
-    `${config}: ${result.error ?? ""}\n${result.stdout}\n${result.stderr}`,
-  );
-  return result.stdout;
-}
 
 function preserveHistory(base: MigrationFiles, candidate: MigrationFiles) {
   for (const [name, sql] of Object.entries(base)) {
@@ -52,11 +32,26 @@ function preserveHistory(base: MigrationFiles, candidate: MigrationFiles) {
   }
 }
 
-// Use Wrangler itself: its pending-file ordering, ledger, and D1 transactions
-// are independent of Drizzle's snapshot checker and node:sqlite's defaults.
+// Only cf applies SQL migrations. Inspect the resulting rows independently,
+// including every retained table (cf d1 raw returns only the last result).
+function inspect(state: string, retainedRows: string) {
+  using db = new DatabaseSync(databaseFile(state), { readOnly: true });
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  return {
+    ledger: db.prepare("SELECT id,name,applied_at FROM d1_migrations ORDER BY id").all(),
+    rows: retainedRows
+      .split(";")
+      .filter((sql) => sql.trim() !== "")
+      .map((sql) => db.prepare(sql).all()),
+    schema: Object.fromEntries(
+      Object.entries(schemaQueries).map(([name, sql]) => [name, db.prepare(sql).all()]),
+    ),
+  };
+}
+
 function verifyUpgrade(
   base: MigrationFiles,
-  candidate: MigrationFiles,
+  source: MigrationFiles | "application",
   {
     seed = "",
     retainedRows = "",
@@ -67,121 +62,76 @@ function verifyUpgrade(
     readonly expectedFailure?: RegExp;
   } = {},
 ) {
+  const application = source === "application";
+  const candidate = application ? readCandidateMigrations() : source;
   preserveHistory(base, candidate);
   const directory = mkdtempSync(path.join(tmpdir(), "booze-d1-upgrade-"));
-  const database = "migration-test";
+  const existing = path.join(directory, "existing");
+  const fresh = path.join(directory, "fresh");
+  const candidateDir = application ? undefined : path.join(directory, "candidate");
+  const files = Object.keys(candidate).toSorted();
   try {
-    for (const [layout, files] of Object.entries({ base, candidate })) {
+    for (const [layout, sqlFiles] of Object.entries(application ? { base } : { base, candidate })) {
       const folder = path.join(directory, layout);
       mkdirSync(folder);
-      for (const [name, sql] of Object.entries(files)) {
-        const filename = path.join(folder, "migrations", name);
+      for (const [name, sql] of Object.entries(sqlFiles)) {
+        const filename = path.join(folder, name);
         mkdirSync(path.dirname(filename), { recursive: true });
         writeFileSync(filename, sql);
       }
-      writeFileSync(
-        path.join(folder, "wrangler.json"),
-        JSON.stringify({
-          name: database,
-          compatibility_date: "2026-09-22",
-          d1_databases: [
-            {
-              binding: "DB",
-              database_name: database,
-              database_id: "00000000-0000-0000-0000-000000000001",
-              migrations_dir: "migrations",
-              migrations_pattern: "migrations/**/*.sql",
-            },
-          ],
-        }),
-      );
     }
-    const run = (layout: string, state: string, args: readonly string[]) =>
-      localD1(path.join(directory, layout, "wrangler.json"), path.join(directory, state), args);
-    const query = (layout: string, state: string, sql: string) => {
-      return z
-        .array(
-          z.object({
-            results: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))),
-          }),
-        )
-        .parse(JSON.parse(run(layout, state, ["execute", database, "--command", sql, "--json"])))
-        .map((statement) => statement.results);
-    };
-    const apply = (layout: string, state: string) =>
-      run(layout, state, ["migrations", "apply", database]);
-    const ledger = "SELECT id, name, applied_at FROM d1_migrations ORDER BY id";
-    apply("base", "existing");
-    if (seed !== "") query("base", "existing", seed);
-    const [beforeLedger = []] = query("base", "existing", ledger);
-    assert.equal(beforeLedger.length, Object.keys(base).length);
-    const beforeRows = retainedRows === "" ? [] : query("base", "existing", retainedRows);
+    migrateLocal(existing, path.join(directory, "base"));
+    if (seed !== "") {
+      using db = new DatabaseSync(databaseFile(existing));
+      db.exec(seed);
+    }
+    const before = inspect(existing, retainedRows);
+    const accepted = Object.keys(base).toSorted();
+    assert.deepEqual(
+      before.ledger.map((row) => row["name"]),
+      accepted,
+    );
     if (expectedFailure !== undefined) {
-      const schema = "SELECT type, name, sql FROM sqlite_schema ORDER BY type, name";
-      const beforeSchema = query("base", "existing", schema);
-      assert.throws(() => {
-        apply("candidate", "existing");
-      }, expectedFailure);
-      assert.deepEqual(query("candidate", "existing", ledger), [beforeLedger]);
-      assert.deepEqual(query("candidate", "existing", schema), beforeSchema);
-      if (retainedRows !== "") {
-        assert.deepEqual(query("candidate", "existing", retainedRows), beforeRows);
-      }
-      assert.deepEqual(query("candidate", "existing", "PRAGMA foreign_key_check"), [[]]);
+      assert.throws(() => migrateLocal(existing, candidateDir), expectedFailure);
+      assert.deepEqual(inspect(existing, retainedRows), before);
       return;
     }
-    applyRelease(
-      [Object.keys(base).toSorted(), Object.keys(candidate).toSorted()],
-      (args) => run("candidate", "existing", args),
-      database,
-    );
-    const [afterLedger = []] = query("candidate", "existing", ledger);
-    assert.deepEqual(afterLedger.slice(0, beforeLedger.length), beforeLedger);
+    applyRelease([accepted, files], (args) => localD1(existing, args), localId, candidateDir);
+    const after = inspect(existing, retainedRows);
+    assert.deepEqual(after.ledger.slice(0, before.ledger.length), before.ledger);
+    assert.deepEqual(after.ledger.map((row) => String(row["name"])).toSorted(), files);
+    assert.deepEqual(after.rows, before.rows);
+    assert.deepEqual(JSON.parse(migrateLocal(existing, candidateDir)), []);
+    // Use the actual release directory for the application history, so
+    // the independent filesystem listing also checks cf discovery and order.
+    migrateLocal(fresh, candidateDir);
+    const initial = inspect(fresh, "");
     assert.deepEqual(
-      afterLedger.map((row) => z.string().parse(row["name"])).toSorted(),
-      Object.keys(candidate).toSorted(),
+      initial.ledger.map((row) => row["name"]),
+      files,
     );
-    if (retainedRows !== "")
-      assert.deepEqual(query("candidate", "existing", retainedRows), beforeRows);
-    assert.deepEqual(query("candidate", "existing", "PRAGMA foreign_key_check"), [[]]);
-    assert.match(apply("candidate", "existing"), /No migrations to apply/u);
-
-    apply("candidate", "fresh");
-    const inspect = (state: string) => {
-      // D1 restricts some table-valued PRAGMAs. Parse its actual DDL in SQLite
-      // to use the same column-order-insensitive oracle as the export test.
-      const [definitions = []] = query(
-        "candidate",
-        state,
-        `SELECT sql FROM sqlite_schema
-        WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
-          AND name != 'd1_migrations'
-        ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name`,
-      );
-      const parsed = new DatabaseSync(":memory:");
-      try {
-        for (const { sql } of definitions) {
-          parsed.exec(z.string().parse(sql));
-        }
-        return Object.fromEntries(
-          Object.entries(schemaQueries).map(([name, sql]) => [name, parsed.prepare(sql).all()]),
-        );
-      } finally {
-        parsed.close();
+    assert.deepEqual(
+      after.schema,
+      initial.schema,
+      "An upgrade must reach the same schema as a fresh database",
+    );
+    assert.deepEqual(JSON.parse(migrateLocal(fresh, candidateDir)), []);
+    if (application) {
+      if (env["CI"] === "true") assert.deepEqual(releaseHistory().at(-1), files);
+      const readOnly = (args: string[]) => {
+        assert.equal(args[0], "raw", "Fresh application should have no pending SQL");
+        return localD1(fresh, args);
+      };
+      applyRelease([files], readOnly, localId);
+      // A deleted final entry can otherwise look like an older release.
+      {
+        using db = new DatabaseSync(databaseFile(fresh));
+        db.exec("DELETE FROM d1_migrations WHERE id=(SELECT max(id) FROM d1_migrations)");
       }
-    };
-    assert.deepEqual(
-      inspect("existing"),
-      inspect("fresh"),
-      "Upgrade from the target branch must reach the same schema as a fresh database",
-    );
-    const [freshLedger = []] = query("candidate", "fresh", ledger);
-    assert.deepEqual(
-      freshLedger.map((row) => z.string().parse(row["name"])).toSorted(),
-      Object.keys(candidate).toSorted(),
-    );
-    assert.deepEqual(query("candidate", "fresh", "PRAGMA foreign_key_check"), [[]]);
-    assert.match(apply("candidate", "fresh"), /No migrations to apply/u);
+      assert.throws(() => {
+        applyRelease([files.slice(0, -1), files], readOnly, localId);
+      }, /Missing entries in D1 ledger/u);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -199,7 +149,7 @@ void it("upgrades the accepted target history on populated local D1 without repl
   const base = Object.fromEntries(
     names.map((name) => [name.slice(migrationPath.length), git("show", `${sha}:${name}`)]),
   );
-  verifyUpgrade(base, readCandidateMigrations(), populatedCellar());
+  verifyUpgrade(base, "application", populatedCellar());
 });
 
 function readCandidateMigrations(): MigrationFiles {
@@ -284,50 +234,6 @@ function populatedCellar() {
       SELECT * FROM bottle_captures ORDER BY id;`,
   };
 }
-
-void it("the application Wrangler config applies every checked-in SQL migration", () => {
-  const state = mkdtempSync(path.join(tmpdir(), "booze-d1-config-"));
-  const config = fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
-  try {
-    localD1(config, state, ["migrations", "apply", "DB"]);
-    const files = Object.keys(readCandidateMigrations()).toSorted();
-    // Check Wrangler's discovery and ordering independently of the release gate.
-    const ledger = localD1(config, state, [
-      "execute",
-      "DB",
-      "--command",
-      "SELECT name FROM d1_migrations ORDER BY id",
-      "--json",
-    ]);
-    const [applied] = z
-      .tuple([z.object({ results: z.array(z.object({ name: z.string() })) })])
-      .parse(JSON.parse(ledger));
-    assert.deepEqual(
-      applied.results.map((row) => row.name),
-      files,
-    );
-    // Local development can include SQL that isn't committed to Git yet.
-    const run = (args: string[]) => {
-      assert.equal(args[0], "execute", "Fresh application should have no pending SQL");
-      return localD1(config, state, args);
-    };
-    applyRelease([files], run);
-    if (env["CI"] === "true") assert.deepEqual(releaseHistory().at(-1), files);
-    // Simulate a dropped last ledger entry, where the remaining names alone
-    // could look like a legitimate older release.
-    localD1(config, state, [
-      "execute",
-      "DB",
-      "--command",
-      "DELETE FROM d1_migrations WHERE id=(SELECT max(id) FROM d1_migrations)",
-    ]);
-    assert.throws(() => {
-      applyRelease([files.slice(0, -1), files], run);
-    }, /Missing entries in D1 ledger/u);
-  } finally {
-    rmSync(state, { recursive: true, force: true });
-  }
-});
 
 void it("rejects removed, renamed, and edited accepted migrations", () => {
   const base = { "0000.sql": "CREATE TABLE sites (id TEXT);" };
