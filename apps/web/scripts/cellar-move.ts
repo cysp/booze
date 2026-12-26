@@ -1,13 +1,14 @@
 // oxlint-disable import/max-dependencies -- End-to-end harness owns the database, browser, Worker, MCP and temporary filesystem.
 // oxlint-disable node/no-top-level-await -- Standalone local verification script.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "@playwright/test";
-import { unstable_dev } from "wrangler";
+import { build } from "vite";
+import { localWorker } from "../test/local-worker.ts";
+import { databaseFile, migrateLocal } from "../test/local-d1.ts";
 import { z } from "zod";
 import { tmpdir } from "node:os";
 
@@ -66,83 +67,72 @@ const browserOnly = process.argv.includes("--browser");
 const withBrowser = !scale && !isolation;
 const offline = process.argv.includes("--without-reader");
 const directory = mkdtempSync(path.join(tmpdir(), "booze-move-"));
-const config = path.join(directory, "wrangler.json");
 const state = path.join(directory, "state");
-function setup() {
-  cpSync(path.resolve("../../packages/db/migrations"), path.join(directory, "migrations"), {
-    recursive: true,
-  });
-  writeFileSync(
-    config,
-    JSON.stringify({
-      name: "booze-move-trial",
-      compatibility_date: "2026-12-10",
-      compatibility_flags: ["nodejs_compat"],
-      workers_dev: false,
-      preview_urls: false,
-      observability: { enabled: false },
-      assets: withBrowser ? { directory: path.join(directory, "browser") } : undefined,
-      worker_loaders: browserOnly ? [] : [{ binding: "CELLAR_LOADER" }],
-      ratelimits: [{ name: "PROGRAMS", namespace_id: "1001", simple: { limit: 20, period: 60 } }],
-      r2_buckets: [{ binding: "IMAGE_BUCKET", bucket_name: "synthetic-labels" }],
-      workflows: offline
-        ? []
-        : [
-            {
-              binding: "CELLAR_READING_WORKFLOW",
-              name: "local-read-label",
-              class_name: "TrialReading",
-            },
-          ],
-      d1_databases: [
-        {
-          binding: "DB",
-          database_name: "synthetic",
-          database_id: "00000000-0000-4000-8000-000000000099",
-          migrations_dir: "migrations",
-          migrations_pattern: "migrations/**/*.sql",
-        },
-      ],
-    }),
-  );
-  const d1 = (...args: string[]) =>
-    execFileSync(
-      process.execPath,
-      [
-        path.resolve("node_modules/wrangler/bin/wrangler.js"),
-        "d1",
-        ...args,
-        "--config",
-        config,
-        "--local",
-        "--persist-to",
-        state,
-      ],
-      { cwd: directory, encoding: "utf8", timeout: 60000, stdio: "pipe" },
-    );
-  d1("migrations", "apply", "synthetic");
-  d1(
-    "execute",
-    "synthetic",
-    "--command",
-    `
-    INSERT INTO users(id,clerk_user_id) VALUES ('person','dev:${owner}');
+async function setup() {
+  migrateLocal(state);
+  using db = new DatabaseSync(databaseFile(state));
+  db.prepare("INSERT INTO users(id,clerk_user_id) VALUES ('person',?)").run("dev:" + owner);
+  db.exec(`
     INSERT INTO sites(id,name) VALUES ('home','Synthetic');
     INSERT INTO site_memberships(site_id,user_id,role) VALUES ('home','person','owner');
     CREATE TRIGGER trial_failure BEFORE INSERT ON cellar_bottles WHEN NEW.position='trial fault'
-    BEGIN SELECT RAISE(ABORT,'synthetic final action'); END;`,
-  );
+    BEGIN SELECT RAISE(ABORT,'synthetic final action'); END;`);
+  if (scale) await seedScale(db, "dev:" + owner, path.join(directory, "export"));
 }
-function databaseFile() {
-  const folder = path.join(state, "v3", "d1");
-  const files = readdirSync(folder, { recursive: true, encoding: "utf8" }).filter(
-    (file) => file.endsWith(".sqlite") && path.basename(file) !== "metadata.sqlite",
-  );
-  assert.equal(files.length, 1);
-  return path.join(folder, files[0] ?? "");
+
+async function startTrial() {
+  const assets = path.join(directory, "browser");
+  if (withBrowser) {
+    const { buildCellar } = await import("./build-cellar.ts");
+    await buildCellar(assets, null);
+  }
+  const result = await build({
+    configFile: false,
+    envDir: false,
+    publicDir: false,
+    logLevel: "error",
+    ssr: { noExternal: true, target: "webworker" },
+    build: {
+      write: false,
+      ssr: "worker/trial/move.ts",
+      target: "esnext",
+      rolldownOptions: { external: [/^cloudflare:/u, /^node:/u], output: { codeSplitting: false } },
+    },
+  });
+  assert.ok("output" in result);
+  const [entry] = result.output;
+  assert.equal(result.output.length, 1);
+  assert.ok(entry?.type === "chunk");
+  const name = "booze-move-trial";
+  const workflow = "local-read-label";
+  return localWorker(state, {
+    name,
+    manifest: {
+      mainModule: entry.fileName,
+      modules: { [entry.fileName]: { type: "esm", contents: entry.code } },
+    },
+    assets: withBrowser ? { directory: assets, hasUserWorker: true } : undefined,
+    exports: offline ? {} : { TrialReading: { type: "workflow", name: workflow } },
+    env: {
+      CELLAR_SITE_ID: { type: "text", value: "home" },
+      CELLAR_OWNER_SUBJECT: { type: "text", value: "dev:" + owner },
+      PROGRAMS: { type: "rate-limit", namespace: "1001", simple: { limit: 20, period: 60 } },
+      ...(browserOnly ? {} : { CELLAR_LOADER: { type: "worker-loader" } }),
+      ...(offline
+        ? {}
+        : {
+            CELLAR_READING_WORKFLOW: {
+              type: "workflow",
+              worker: name,
+              exportName: "TrialReading",
+              name: workflow,
+            },
+          }),
+    },
+  });
 }
 function rows(sql: string) {
-  const db = new DatabaseSync(databaseFile(), { readOnly: true });
+  const db = new DatabaseSync(databaseFile(state), { readOnly: true });
   try {
     return db
       .prepare(sql)
@@ -264,7 +254,7 @@ async function exercise(port: number) {
     );
     await reserve(second, null, "r3");
     const reviewed = await review("r4");
-    // Drop the reply and prove commit independently before retrying in a fresh app server.
+    // Drop the reply and prove commit independently before retrying in a fresh MCP session.
     await mcpCall(url, owner, "cellar.write", reviewed);
     const beforeRetry = rows("SELECT id FROM cellar_operations WHERE revision=5");
     assert.equal(beforeRetry.length, 1);
@@ -445,46 +435,20 @@ async function exercise(port: number) {
   }
 }
 try {
-  if (withBrowser) {
-    const { buildCellar } = await import("./build-cellar.ts");
-    await buildCellar(path.join(directory, "browser"), null);
-  }
-  setup();
-
-  if (scale) {
-    const db = new DatabaseSync(databaseFile());
-    try {
-      await seedScale(db, "dev:" + owner, path.join(directory, "export"));
-    } finally {
-      db.close();
-    }
-  }
-  const worker = await unstable_dev(path.resolve("worker/trial/move.ts"), {
-    config,
-    local: true,
-    ip: "127.0.0.1",
-    port: 0,
-    inspectorPort: 0,
-    persist: true,
-    persistTo: state,
-    logLevel: "error",
-    vars: {
-      CELLAR_SITE_ID: "home",
-      CELLAR_OWNER_SUBJECT: "dev:" + owner,
-    },
-    experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
-  });
+  await setup();
+  const worker = await startTrial();
   try {
+    const port = Number((await worker.ready).port);
     if (browserOnly) {
       const { exerciseBrowser } = await import("../test/cellar-browser-trial.ts");
-      await exerciseBrowser(worker.port, owner, rows, offline);
-    } else if (scale) await exerciseScale(worker.port, owner);
+      await exerciseBrowser(port, owner, rows, offline);
+    } else if (scale) await exerciseScale(port, owner);
     else if (isolation) {
       const { checkIsolation } = await import("../test/isolation.ts");
-      await checkIsolation(worker.port, owner);
-    } else await exercise(worker.port);
+      await checkIsolation(port, owner);
+    } else await exercise(port);
   } finally {
-    await worker.stop();
+    await worker.dispose();
   }
 } finally {
   rmSync(directory, { force: true, recursive: true });
