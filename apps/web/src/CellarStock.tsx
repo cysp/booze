@@ -1,3 +1,4 @@
+import { identifiable } from "../shared/cellar-allocation.ts";
 import {
   initialFilters,
   locationFilter,
@@ -19,11 +20,11 @@ import {
   bottleSummary,
   recordedBottles,
   type Workspace,
-  fresh,
   repeat,
   type Draft,
   type Bottle,
 } from "./cellar-intake.ts";
+import { useResume } from "./useResume.tsx";
 import { Photo } from "./CellarLabels.tsx";
 
 type Props = { cellar: Cellar; start: (draft: Draft) => void };
@@ -249,7 +250,7 @@ function BottleAction({
   const [reason, setReason] = useState("");
   const changedIdentity = identity !== (b.beverageId ?? "");
   function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
-    save(cellar, { kind: "update", type: "bottle", id: b.id, fields });
+    save(cellar, { kind: "update", type: "bottle", id: b.id, selection: "identified", fields });
     cancel();
   }
   return (
@@ -861,7 +862,7 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
             <p>Finish or clear this photo review in Add bottles first.</p>
           )}
           <button
-            disabled={cellar.draft.captureId === photo.captureId}
+            disabled={cellar.draft.captureId === photo.captureId || !!cellar.draft.upload}
             onClick={() => {
               void cellar.decide(
                 { action: mode, photoId: id, readingIds: readings.map((r) => r.id) },
@@ -877,9 +878,15 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
   );
 }
 const photoTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-export function Reviews({ cellar, start }: Props): React.ReactElement {
+export function Reviews({
+  cellar,
+  start,
+  linked,
+}: Props & { linked: string | null }): React.ReactElement {
   const { data } = cellar.workspace;
   const targets = recordedBottles(data);
+  const [filter, setFilter] = useState(linked);
+  const { resume, notice, blocked } = useResume(cellar, start);
   const submissions = Map.groupBy(data.evidence, (photo) => photo.captureId);
   return (
     <div className="panel">
@@ -890,53 +897,86 @@ export function Reviews({ cellar, start }: Props): React.ReactElement {
       >
         Refresh reviews
       </button>
+      {notice}
+      {filter !== null && (
+        <>
+          {submissions.has(filter) ? (
+            <p>Linked photo review</p>
+          ) : z.uuid().safeParse(filter).success ? (
+            <button
+              disabled={blocked}
+              onClick={() => {
+                void resume(filter);
+              }}
+            >
+              Open linked review
+            </button>
+          ) : (
+            <p>This review is unavailable.</p>
+          )}
+          <button
+            onClick={() => {
+              setFilter(null);
+            }}
+          >
+            Show all photos
+          </button>
+        </>
+      )}
       {submissions.size === 0 && <p>No retained photos yet.</p>}
-      {[...submissions].map(([id, photos]) => {
-        let latest = "";
-        for (const photo of photos) if (photo.recordedAt > latest) latest = photo.recordedAt;
-        const recorded = targets.get(id);
-        const count = recorded?.length ?? 0;
-        const current = data.readings.find((r) => r.captureId === id && r.current);
-        const active = photos.filter((p) => !p.withdrawn).map((p) => p.id);
-        return (
-          <section className="review" key={id}>
-            <h2>
-              {count > 0
-                ? count + " recorded"
-                : recorded
-                  ? "No bottles available to identify"
-                  : "No stock recorded"}
-            </h2>
-            <time dateTime={latest}>Last photo added {photoTime.format(new Date(latest))}</time>
-            <p>
-              {current?.lines?.join(" · ") ??
-                (current?.failed === true ? "Recognition failed" : current ? "Reading…" : "Photos")}
-            </p>
-            {active.length > 0 && (!recorded || count > 0) && (
-              <button
-                onClick={() => {
-                  start({
-                    ...fresh(cellar.draft.location),
-                    captureId: id,
-                    evidenceIds: current?.evidenceIds ?? active.slice(-4),
-                    readingId: current?.id,
-                  });
-                }}
-              >
-                {count > 0 ? "Identify " + count + " recorded" : "Review addition"}
-              </button>
-            )}
-            {photos.map((p, i) => (
-              <PhotoTools
-                key={p.id + String(p.withdrawn) + String(p.removal)}
-                cellar={cellar}
-                id={p.id}
-                index={i + 1}
-              />
-            ))}
-          </section>
-        );
-      })}
+      {[...submissions]
+        .filter(([id]) => filter === null || filter === id)
+        .map(([id, photos]) => {
+          let latest = "";
+          for (const photo of photos) if (photo.recordedAt > latest) latest = photo.recordedAt;
+          const recorded = targets.get(id);
+          const count = recorded?.length ?? 0;
+          const remaining = recorded ? identifiable(recorded).size : 0;
+          const current = data.readings.find((r) => r.captureId === id && r.current);
+          const active = photos.filter((p) => !p.withdrawn).map((p) => p.id);
+          return (
+            <section className="review" key={id}>
+              <h2>
+                {count > 0
+                  ? count + " recorded"
+                  : recorded
+                    ? "No bottles available to identify"
+                    : "No stock recorded"}
+              </h2>
+              <time dateTime={latest}>Last photo added {photoTime.format(new Date(latest))}</time>
+              <p>
+                {current?.lines?.join(" · ") ??
+                  (current?.failed === true
+                    ? "Recognition failed"
+                    : current
+                      ? "Reading…"
+                      : "Photos")}
+              </p>
+              {(count > 0 || (!recorded && active.length > 0)) && (
+                <button
+                  disabled={blocked}
+                  onClick={() => {
+                    void resume(id);
+                  }}
+                >
+                  {remaining > 0
+                    ? "Identify " + remaining + " recorded"
+                    : count > 0
+                      ? "Review " + count + " recorded"
+                      : "Review addition"}
+                </button>
+              )}
+              {photos.map((p, i) => (
+                <PhotoTools
+                  key={p.id + String(p.withdrawn) + String(p.removal)}
+                  cellar={cellar}
+                  id={p.id}
+                  index={i + 1}
+                />
+              ))}
+            </section>
+          );
+        })}
     </div>
   );
 }

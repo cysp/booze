@@ -1,7 +1,9 @@
+import { canonicalAdditionInput } from "../shared/addition-operation.ts";
 import { z } from "zod";
 import { cellarDatasets, type CellarData } from "../shared/cellar.ts";
-import { browserWrite, type CellarAction } from "../shared/cellar-change.ts";
-import { labelRegion } from "../shared/cellar-facts.ts";
+import { browserWrite, guidedWrite, type GuidedWrite } from "../shared/cellar-change.ts";
+import { allocate, identifiable } from "../shared/cellar-allocation.ts";
+import { labelRegion, proposal, type Proposal } from "../shared/cellar-facts.ts";
 
 export const snapshot = z.object({
   scope: z.string(),
@@ -20,74 +22,109 @@ export const snapshot = z.object({
 export type Workspace = z.infer<typeof snapshot>;
 export type Bottle = CellarData["bottles"][number];
 export type Beverage = CellarData["beverages"][number];
-export type Write = z.infer<typeof browserWrite>;
+export type Write = z.infer<typeof browserWrite> | GuidedWrite;
 
-const allocation = z.object({
+const subset = z.object({
   quantity: z.string(),
-  search: z.string(),
-  beverage: z.string(),
-  name: z.string(),
   size: z.string(),
   selected: z.array(z.string()),
   source: z.object({ readingId: z.uuid(), region: labelRegion }).optional(),
 });
+export function part(): z.infer<typeof subset> {
+  return { quantity: "1", size: "", selected: [] };
+}
+const allocation = z.object({
+  search: z.string(),
+  // An empty control is undecided. Null is an explicit choice to leave the bottles unidentified.
+  beverage: z.string().nullable(),
+  selectionVersion: z.uuid().optional(),
+  previewUpload: z.uuid().optional(),
+  name: z.string(),
+  vintage: z.string().optional(),
+  brand: z.string().optional(),
+  designation: z.string().optional(),
+  edition: z.string().optional(),
+  bottles: z.array(subset).min(1),
+});
 export type Allocation = z.infer<typeof allocation>;
 export function group(): Allocation {
-  return { quantity: "1", search: "", beverage: "", name: "", size: "", selected: [] };
+  return { search: "", beverage: "", name: "", bottles: [part()] };
 }
+// A tab can reload the new client with an unsettled write. Lift the old
+// flat controls locally without rewriting the pending request or its ID.
+const tabGroup = z.union([
+  allocation,
+  allocation
+    .omit({ bottles: true })
+    .extend(subset.shape)
+    .transform(({ quantity, size, selected, source, ...choice }) => ({
+      ...choice,
+      bottles: [{ quantity, size, selected, source }],
+    })),
+]);
+const savedReview = z.object({ id: z.uuid(), progress: z.int().positive().optional(), proposal });
 export const draftSchema = z.object({
   location: z.string(),
   locationEdited: z.boolean().optional(),
-  groups: z.array(allocation).nonempty(),
+  groups: z.array(tabGroup).nonempty(),
   note: z.string(),
   instruction: z.string().optional(),
   captureId: z.uuid().optional(),
   evidenceIds: z.array(z.uuid()),
   readingId: z.uuid().optional(),
   find: z.boolean(),
-  upload: z.object({ id: z.uuid(), extend: z.boolean() }).optional(),
+  version: z.uuid().optional(),
+  requiresSelection: z.boolean().optional(),
+  base: savedReview.optional(),
+  predecessor: z.uuid().nullable().optional(),
+  upload: z
+    .object({
+      id: z.uuid(),
+      extend: z.boolean(),
+      localId: z.uuid().optional(),
+      competing: z.int().positive().optional(),
+      mode: z.enum(["keep", "read"]).optional(),
+    })
+    .optional(),
   launch: z.uuid().optional(),
 });
 export type Draft = z.infer<typeof draftSchema>;
 export function fresh(location = ""): Draft {
   return { location, groups: [group()], note: "", evidenceIds: [], find: false };
 }
-// A successful save remembers the working location without starting a new addition.
-export function hasDraft(draft: Draft): boolean {
-  const [g] = draft.groups;
-  return (
-    draft.locationEdited === true ||
-    draft.find ||
-    draft.captureId !== undefined ||
-    draft.upload !== undefined ||
-    draft.launch !== undefined ||
-    draft.evidenceIds.length > 0 ||
-    draft.note !== "" ||
-    (draft.instruction ?? "") !== "" ||
-    draft.groups.length > 1 ||
-    !g ||
-    g.quantity !== "1" ||
-    g.name !== "" ||
-    g.search !== "" ||
-    g.size !== "" ||
-    g.beverage !== "" ||
-    g.selected.length > 0 ||
-    g.source !== undefined
-  );
-}
 export function repeat(b: Bottle): Draft {
   const draft = fresh(b.locationId ?? "");
-  draft.groups = [{ ...group(), beverage: b.beverageId ?? "", size: b.volumeMl?.toString() ?? "" }];
+  draft.groups = [
+    {
+      ...group(),
+      beverage: b.beverageId,
+      bottles: [{ ...part(), size: b.volumeMl?.toString() ?? "" }],
+    },
+  ];
   return draft;
+}
+function release(g: Allocation) {
+  const v = g.vintage?.trim().toUpperCase() ?? "";
+  if (v !== "" && !/^(?:NV|[1-9][0-9]{3})$/u.test(v))
+    throw new Error("Enter a four-digit vintage or NV.");
+  const details = {
+    ...(v === "" ? {} : { vintage: v === "NV" ? ("NV" as const) : Number(v) }),
+    ...(g.brand?.trim() !== undefined && g.brand.trim() !== "" ? { brand: g.brand.trim() } : {}),
+    ...(g.edition?.trim() !== undefined && g.edition.trim() !== ""
+      ? { edition: g.edition.trim() }
+      : {}),
+    ...(g.designation?.trim() !== undefined && g.designation.trim() !== ""
+      ? { designation: g.designation.trim() }
+      : {}),
+  };
+  return { name: g.name.trim(), ...(Object.keys(details).length > 0 ? { details } : {}) };
 }
 function catalogueFields(v: Beverage): string[] {
   return [v.name, v.details?.vintage, v.details?.edition, v.details?.designation]
     .filter((x) => x !== undefined)
     .map(String);
 }
-export function catalogueTitle(v: Beverage): string {
-  return catalogueFields(v).join(" · ");
-}
+export { catalogueTitle } from "../shared/cellar-match.ts";
 function producers(v: Beverage) {
   return (
     v.details?.parties
@@ -196,11 +233,11 @@ export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
       entry.maker = [entry.maker, key].filter(Boolean).join(" · ");
     }
   }
-  return new Map(entries.map(({ v, ...display }) => [v.id, display]));
+  return new Map(entries.map((entry) => [entry.v.id, entry]));
 }
 export type CatalogueDisplay = ReadonlyMap<
   string,
-  { title: string; name: string; maker: string; sortBy: string }
+  { v: Beverage; title: string; name: string; maker: string; sortBy: string }
 >;
 
 // Ordinals distinguish otherwise identical display labels within the current list only.
@@ -270,127 +307,108 @@ export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> 
 }
 
 export function label(g: Allocation, catalogue: CatalogueDisplay): string {
-  if (g.beverage === "new") return g.name.trim() || "New beverage";
-  return catalogue.get(g.beverage)?.title ?? (g.beverage ? "Unavailable beverage" : "Unidentified");
+  if (g.beverage === "") return "Choose a beverage";
+  if (g.beverage === "new")
+    return [g.name.trim() || "New beverage", g.vintage, g.edition, g.designation]
+      .filter(Boolean)
+      .join(" · ");
+  return g.beverage === null
+    ? "Unidentified"
+    : (catalogue.get(g.beverage)?.title ?? "Unavailable beverage");
 }
-function appendStock(
-  actions: CellarAction[],
-  groups: Allocation[],
-  identify: boolean,
-  location: string,
-) {
-  const chosen = new Set<string>();
-  const names = new Map<string, number>();
-  for (const g of groups) {
-    const n = identify ? g.selected.length : Number(g.quantity);
-    if (!Number.isInteger(n) || n < 1 || n > 32)
-      throw new Error(
-        identify ? "Select the exact bottles to identify." : "Choose a quantity from 1 to 32.",
-      );
-    if (identify && g.beverage === "")
-      throw new Error("Choose an identity for the selected bottles.");
-    const volume = Number(g.size);
-    const beverageId = resolveBeverage(g, names, actions);
-    const identity = { beverageId, ...(beverageId === null ? {} : g.source) };
-    if (identify) {
-      for (const id of g.selected) {
-        if (chosen.has(id)) throw new Error("Each bottle must belong to one group.");
-        chosen.add(id);
-        actions.push({ kind: "update", type: "bottle", id, fields: identity });
-      }
-    } else {
-      for (let i = 0; i < n; i += 1)
-        actions.push({
-          kind: "create",
-          type: "bottle",
-          fields: {
-            ...identity,
-            locationId: location || null,
-            ...(volume > 0 ? { netContent: { value: volume, unitCode: "MLT" } } : {}),
-          },
-        });
+export function manualSelection(
+  draft: Draft,
+  beverage: Allocation["beverage"],
+): string | undefined {
+  return beverage === null ||
+    beverage === "" ||
+    draft.requiresSelection === true ||
+    draft.evidenceIds.length === 0
+    ? undefined
+    : (draft.version ?? draft.readingId ?? draft.evidenceIds[0]);
+}
+export function needsConfirmation(g: Allocation, draft: Draft): boolean {
+  if (g.beverage === null || g.beverage === "") return false;
+  return (
+    (g.previewUpload !== undefined && g.previewUpload !== draft.upload?.id) ||
+    (g.selectionVersion !== undefined &&
+      g.selectionVersion !== manualSelection(draft, g.beverage)) ||
+    g.bottles.some((b) => b.source !== undefined && b.source.readingId !== draft.readingId)
+  );
+}
+
+function draftProposal(draft: Draft, identify: boolean, later: boolean): Proposal {
+  const { groups, location } = draft;
+  function decision(g: Allocation) {
+    if (g.beverage === "") {
+      if (!later) throw new Error("Choose a beverage for each group.");
+      return {};
     }
+    if (g.beverage === "new" && !g.name.trim()) throw new Error("Describe the new beverage.");
+    if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
+    return {
+      beverage: g.beverage === "new" ? release(g) : g.beverage,
+      selectionVersion: g.selectionVersion,
+    };
   }
+  let count = 0;
+  for (const g of groups) {
+    if (g.beverage === "new") count += 1;
+    for (const b of g.bottles) count += identify ? b.selected.length : Number(b.quantity);
+  }
+  if (count > 32) throw new Error("Use at most 32 changes including new beverages.");
+  return identify
+    ? {
+        intent: "identify",
+        groups: groups.map((g) => ({
+          ...decision(g),
+          bottles: g.bottles.map((b) => ({
+            bottleIds: b.selected,
+            source: g.beverage !== null && g.beverage !== "" ? b.source : undefined,
+          })),
+        })),
+      }
+    : {
+        intent: "add",
+        locationId: location || null,
+        groups: groups.map((g) => ({
+          ...decision(g),
+          bottles: g.bottles.map((b) => {
+            const quantity = Number(b.quantity);
+            if (!Number.isInteger(quantity) || quantity < 1 || quantity > 32)
+              throw new Error("Choose a quantity from 1 to 32.");
+            if (b.size !== "" && (!Number.isFinite(Number(b.size)) || Number(b.size) <= 0))
+              throw new Error("Enter a positive size in mL.");
+            return {
+              quantity,
+              ...(b.size === "" ? {} : { volumeMl: Number(b.size) }),
+              source: g.beverage !== null && g.beverage !== "" ? b.source : undefined,
+            };
+          }),
+        })),
+      };
 }
-function resolveBeverage(g: Allocation, names: Map<string, number>, actions: CellarAction[]) {
-  const name = g.name.trim();
-  const volume = Number(g.size);
-  if (g.size !== "" && (!Number.isFinite(volume) || volume <= 0))
-    throw new Error("Enter a positive size in mL.");
-  let beverageId: string | { created: number } | null = g.beverage || null;
-  if (g.beverage === "new") {
-    if (name === "") throw new Error("Describe the new beverage.");
-    const index = names.get(name) ?? actions.length;
-    if (!names.has(name)) actions.push({ kind: "create", type: "beverage", fields: { name } });
-    names.set(name, index);
-    beverageId = { created: index };
-  }
-  return beverageId;
-}
-export function batch(draft: Draft, workspace: Workspace, later = false): Write {
-  const { data, revision } = workspace;
-  const { captureId, groups, location, note } = draft;
-  if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
-  const linked = captureId === undefined ? undefined : recordedBottles(data).get(captureId);
-  const identify = linked !== undefined;
-  if (groups.some((g) => g.selected.some((id) => linked?.some((b) => b.id === id) !== true)))
-    throw new Error("A selected bottle is unavailable. Review your selection.");
-  const actions: CellarAction[] = [];
-  if (!later) appendStock(actions, groups, identify, location);
-  const catalogue = later ? catalogueDisplay(data.beverages) : undefined;
-  const summary = catalogue
-    ? groups
-        .map((g) =>
-          [
-            identify ? g.selected.join(", ") : g.quantity,
-            label(g, catalogue),
-            g.size === "" ? "" : g.size + " mL",
-            data.locations.find((l) => l.id === location)?.name,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        )
-        .join("\n")
-    : "";
-  const text = [note.trim(), summary].filter(Boolean).join("\n");
-  if (text !== "") {
-    const citation = groups.length === 1 ? groups[0]?.source : undefined;
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: {
-        text,
-        ...(captureId === undefined ? {} : { evidence: { captureId, ...citation } }),
-      },
-    });
-  }
-  if (
-    draft.instruction !== undefined &&
-    draft.instruction.trim() !== "" &&
-    captureId !== undefined
-  ) {
-    actions.push({
-      kind: "create",
-      type: "note",
-      fields: { text: draft.instruction.trim(), instruction: true, evidence: { captureId } },
-    });
-  }
+// Manual additions have no capture or claim. Existing pending action
+// batches can still replay exactly, even after upgrading the browser.
+export function batch(draft: Draft, workspace: Workspace): z.infer<typeof browserWrite> {
+  if (draft.find || draft.upload || draft.captureId !== undefined)
+    throw new Error("Finish the photo review first.");
+  const actions = allocate(draftProposal(draft, false, false));
+  const text = draft.note.trim();
+  if (text !== "") actions.push({ kind: "create", type: "note", fields: { text } });
   if (actions.length > 32)
-    throw new Error(
-      "Use at most 32 changes in a single save, including new beverages and corrections.",
-    );
+    throw new Error("Use at most 32 changes including new beverages and corrections.");
   return browserWrite.parse({
     actions,
-    expectedRevision: revision,
+    expectedRevision: workspace.revision,
     requestId: crypto.randomUUID(),
-    ...(!later && !identify && captureId !== undefined ? { captureId } : {}),
   });
 }
 export const saved = z.object({
   draft: draftSchema,
   revision: z.string(),
   outcome: z.object({ message: z.string(), ids: z.array(z.string()) }).optional(),
-  pending: z.object({ write: browserWrite, reset: z.boolean() }).optional(),
+  pending: z.object({ write: z.union([browserWrite, guidedWrite]), reset: z.boolean() }).optional(),
 });
 export type Session = z.infer<typeof saved>;
 export function restore(workspace: Workspace, key: string): Session {
@@ -398,4 +416,208 @@ export function restore(workspace: Workspace, key: string): Session {
   return raw === null
     ? { draft: fresh(), revision: workspace.revision }
     : saved.parse(JSON.parse(raw));
+}
+
+export function submitDraft(draft: Draft, workspace: Workspace, later: boolean): Write {
+  const { captureId } = draft;
+  if (captureId === undefined) {
+    if (later) throw new Error("Keep a photo to save this review.");
+    return batch(draft, workspace);
+  }
+  if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
+  const linked = recordedBottles(workspace.data).get(captureId);
+  const identify = linked !== undefined;
+  if (linked) {
+    const eligible = identifiable(linked);
+    for (const g of draft.groups)
+      for (const b of g.bottles)
+        if (b.selected.length === 0 || b.selected.some((id) => !eligible.delete(id)))
+          throw new Error("Select the exact bottles to identify. One or more are unavailable.");
+  }
+  const choice = draftProposal(draft, identify, later);
+  const request = guidedWrite.safeParse({
+    requestId: crypto.randomUUID(),
+    expectedRevision: workspace.revision,
+    intake: {
+      captureId,
+      proposal: choice,
+      baseReviewId: draft.base?.id ?? null,
+      baseProgress: draft.base?.progress,
+      saveForLater: later || undefined,
+      note: draft.note.trim() || undefined,
+      instruction: (draft.instruction ?? "").trim() || undefined,
+    },
+  });
+  if (!request.success)
+    throw new Error("Check the quantity, selected bottles and size in each group.");
+  return request.data;
+}
+export const resumed = z.object({
+  temporary: z.boolean().optional(),
+  captureId: z.uuid(),
+  version: z.uuid().optional(),
+  evidenceIds: z.array(z.uuid()),
+  requiresSelection: z.boolean(),
+  reading: z.object({ id: z.uuid() }).nullable(),
+  saved: savedReview.nullable(),
+});
+function values(p: Proposal) {
+  return {
+    location: p.intent === "add" ? (p.locationId ?? "") : "",
+    groups: p.groups.map((g) => {
+      const proposed = typeof g.beverage === "object" ? g.beverage : null;
+      const details = proposed?.details ?? {};
+      return {
+        ...group(),
+        selectionVersion: g.selectionVersion,
+        beverage:
+          typeof g.beverage === "object"
+            ? g.beverage === null
+              ? null
+              : "new"
+            : (g.beverage ?? ""),
+        name: proposed?.name ?? "",
+        vintage: details.vintage?.toString(),
+        edition: details.edition,
+        designation: details.designation,
+        brand: details.brand,
+        bottles: g.bottles.map((b) => ({
+          ...part(),
+          ...("quantity" in b
+            ? { quantity: String(b.quantity), size: b.volumeMl?.toString() ?? "" }
+            : { selected: b.bottleIds }),
+          source: b.source,
+        })),
+      };
+    }),
+  };
+}
+export function hasDraft(draft: Draft): boolean {
+  return (
+    draft.find ||
+    draft.upload !== undefined ||
+    draft.captureId !== undefined ||
+    draft.launch !== undefined ||
+    draft.evidenceIds.length > 0 ||
+    unfinished(draft)
+  );
+}
+export function unfinished(draft: Draft): boolean {
+  if (draft.locationEdited === true && !draft.base) return true;
+  if (draft.note.trim() || (draft.instruction ?? "").trim()) return true;
+  const savedChoice = draft.base ? values(draft.base.proposal) : fresh(draft.location);
+  return (
+    savedChoice.location !== draft.location ||
+    canonicalAdditionInput(draft.groups) !== canonicalAdditionInput(savedChoice.groups)
+  );
+}
+const singleAddition = (d: Pick<Draft, "groups">) =>
+  d.groups.length === 1 &&
+  d.groups[0]?.bottles.length === 1 &&
+  d.groups[0].bottles[0]?.selected.length === 0;
+function identity({
+  beverage,
+  name,
+  vintage,
+  brand,
+  designation,
+  edition,
+  bottles,
+  selectionVersion,
+}: Allocation) {
+  return {
+    beverage,
+    name,
+    vintage,
+    brand,
+    designation,
+    edition,
+    selectionVersion,
+    source: bottles[0]?.source,
+  };
+}
+const targets = (g: Allocation) =>
+  g.bottles.map(({ quantity, size, selected }) => ({ quantity, size, selected }));
+
+export function reviewedViews(review: z.infer<typeof resumed>): Partial<Draft> {
+  return {
+    find: review.temporary === true,
+    evidenceIds: review.evidenceIds,
+    requiresSelection: review.requiresSelection,
+    version: review.version,
+    readingId: review.reading?.id,
+    launch: undefined,
+    predecessor: undefined,
+  };
+}
+export function reopen(
+  local: Draft,
+  review: z.infer<typeof resumed>,
+): { draft: Draft; conflict?: Draft } {
+  const { captureId, saved: remoteReview } = review;
+  const remote: Draft = {
+    ...fresh(local.location),
+    ...(remoteReview ? values(remoteReview.proposal) : {}),
+    captureId,
+    ...reviewedViews(review),
+    base: remoteReview ?? undefined,
+  };
+  if (local.captureId !== captureId) return { draft: remote };
+  const next = {
+    ...local,
+    ...reviewedViews(review),
+    base: remoteReview ?? undefined,
+  };
+  if (canonicalAdditionInput(local.base) === canonicalAdditionInput(remoteReview ?? undefined))
+    return { draft: next };
+  const base = local.base ? values(local.base.proposal) : fresh();
+  let conflict = false;
+  function resolve(preferSaved: boolean) {
+    const merged = { ...next };
+
+    function merge<T>(before: T, here: T, there: T): T {
+      if (canonicalAdditionInput(before) === canonicalAdditionInput(here)) return there;
+      if (
+        canonicalAdditionInput(before) !== canonicalAdditionInput(there) &&
+        canonicalAdditionInput(here) !== canonicalAdditionInput(there)
+      ) {
+        conflict = true;
+        if (preferSaved) return there;
+      }
+      return here;
+    }
+    const firstAdd = !local.base && remoteReview?.proposal.intent === "add";
+    merged.location =
+      merge(
+        firstAdd ? undefined : base.location,
+        firstAdd && local.locationEdited !== true ? undefined : local.location,
+        remote.location,
+      ) ?? "";
+    // Only Add quantities can move independently of the choice. Identify binds exact IDs.
+    const [a] = base.groups,
+      [b] = local.groups,
+      [c] = remote.groups;
+    if (
+      a &&
+      b &&
+      c &&
+      local.base?.proposal.intent !== "identify" &&
+      remoteReview?.proposal.intent !== "identify" &&
+      singleAddition(base) &&
+      singleAddition(local) &&
+      singleAddition(remote)
+    ) {
+      const { source, ...choice } = merge(identity(a), identity(b), identity(c));
+      merged.groups = [
+        {
+          ...choice,
+          search: b.search,
+          bottles: merge(targets(a), targets(b), targets(c)).map((t) => ({ ...t, source })),
+        },
+      ];
+    } else merged.groups = merge(base.groups, local.groups, remote.groups);
+    return merged;
+  }
+  const draft = resolve(false);
+  return conflict ? { draft, conflict: resolve(true) } : { draft };
 }

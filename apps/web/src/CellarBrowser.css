@@ -144,6 +144,10 @@ nav,
   display: grid;
   gap: 16px;
 }
+.personal .assignments {
+  display: grid;
+  gap: 10px;
+}
 .personal .group,
 .personal .review {
   border-top: 1px solid var(--rule);

@@ -1,3 +1,4 @@
+import { uploadReceipt } from "../shared/cellar-capture.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
@@ -11,6 +12,9 @@ import {
   catalogueDisplay,
   type CatalogueDisplay,
   restore,
+  resumed,
+  reopen,
+  reviewedViews,
   snapshot,
   type Draft,
   type Session,
@@ -41,8 +45,22 @@ const rejection = z.object({
   error: z.string(),
   winner: z.object({ bottleIds: z.array(z.string()) }).optional(),
 });
-const transfer = z.object({ captureId: z.uuid(), evidenceIds: z.array(z.uuid()) });
+
 const launch = z.object({ readingId: z.uuid() });
+export async function loadReview(
+  request: typeof fetch,
+  captureId: string,
+  signal?: AbortSignal,
+): Promise<{ revision: string; result: z.infer<typeof resumed> }> {
+  const response = await request(media + "?captureId=" + captureId, {
+    cache: "no-store",
+    signal: signal ?? null,
+  });
+  if (!response.ok) throw new Error("Review unavailable");
+  const body = z.object({ revision: z.string(), result: resumed }).parse(await response.json());
+  if (body.result.captureId !== captureId) throw new Error("Different capture");
+  return body;
+}
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:1:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
@@ -55,6 +73,17 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const [ids, setIds] = useState<string[]>(session.outcome?.ids ?? []);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const current = useRef(session);
+  const [uploading, setUploading] = useState(false);
+  const [previews, setPreviews] = useState<string[]>([]);
+  useLayoutEffect(
+    () => () => {
+      for (const url of previews) URL.revokeObjectURL(url);
+    },
+    [previews],
+  );
+
+  const transfer = useRef(false);
   // An earlier request can finish after sign-in recovery remounts this workspace.
   const active = useRef(true);
   useLayoutEffect(() => {
@@ -71,6 +100,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     requireActive();
     const next = { ...value, outcome };
     sessionStorage.setItem(key, JSON.stringify(next));
+    current.current = next;
     setSession(next);
   }
   function recordOutcome(next: Session, summary: string, bottleIds: string[]) {
@@ -81,10 +111,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setIds(bottleIds);
   }
   function edit(next: Draft) {
-    if (!lock.current && !pending) persist({ ...session, draft: next });
+    if (!lock.current && !pending) {
+      if (transfer.current && next.upload?.id !== current.current.draft.upload?.id) return;
+      persist({ ...current.current, draft: next });
+    }
   }
   async function run(work: () => Promise<void>) {
-    if (lock.current) return;
+    if (lock.current || transfer.current) return;
     lock.current = true;
     setBusy(true);
     setMessage("");
@@ -104,7 +137,24 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setWorkspace(next);
     return next;
   }
-  async function submit(write: Write, reset: boolean) {
+  async function refreshRejected(write: Write, error: string) {
+    const latest = await reload();
+    // When stock changed the explicit review action will fetch and merge
+    // once. A photo-only change leaves the revision untouched.
+    if (
+      latest.revision === session.revision &&
+      ["unavailable", "stale"].includes(error) &&
+      "intake" in write &&
+      draft.captureId === write.intake.captureId
+    ) {
+      const body = await loadReview(request, write.intake.captureId);
+      const next = reopen(draft, body.result);
+      if (body.revision !== latest.revision || next.conflict) {
+        setMessage("Open the latest review in Photos to reconcile your choices.");
+      } else persist({ ...current.current, draft: next.draft }, current.current.outcome);
+    }
+  }
+  async function submit(write: Write, reset: boolean, after?: Draft) {
     if (pending && pending.write !== write) return;
     await run(async () => {
       persist({ ...session, pending: { write, reset } });
@@ -119,14 +169,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             ? "Already added elsewhere. Recorded " +
                 winner.bottleIds.length +
                 ". This tab requested " +
-                write.actions.filter((a) => a.kind === "create" && a.type === "bottle").length +
+                requestedBottles(write) +
                 ". Check the winning IDs. Your edits were not saved."
             : error === "stale"
               ? "The cellar changed. Review your selection again."
               : "Nothing saved. Check your selection and evidence.",
           winner?.bottleIds ?? [],
         );
-        await reload();
+        await refreshRejected(write, error);
         return;
       }
       const ack = receipt.parse(await response.json());
@@ -136,11 +186,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           ? "Added " + bottles.length + (bottles.length === 1 ? " bottle." : " bottles.")
           : ack.changed === 0
             ? "No changes."
-            : "Saved.";
+            : "intake" in write && write.intake.saveForLater === true
+              ? "Photos and review saved. Stock unchanged."
+              : "Saved.";
       recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
-          draft: reset ? fresh(draft.location) : draft,
+          draft: reset ? (after ?? fresh(draft.location)) : draft,
         },
         result,
         bottles,
@@ -154,65 +206,175 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     });
   }
   async function photos(next: Draft, files?: File[]) {
-    await run(async () => {
-      let current = next;
-      if (next.upload) {
-        const { id, extend } = next.upload;
-        if (files) await savePhotos(id, files);
-        persist({ ...session, draft: next });
-        const form = new FormData();
-        try {
-          for (const file of files ?? (await loadPhotos(id))) form.append("files", file);
-        } catch (error) {
-          if (!(error instanceof PhotoSelectionUnavailable)) throw error;
-          persist({ ...session, draft: { ...next, upload: undefined } });
-          setMessage(
-            next.find
-              ? "The local photos are unavailable. Choose photos again to search."
-              : "The local photos are unavailable. Check Photos for the upload before choosing again.",
-          );
-          return;
+    if (lock.current || pending || transfer.current) return;
+    if (next.upload) {
+      const upload = next.upload;
+      const { id, extend, mode, localId = id } = upload;
+      if (upload.competing !== undefined) return;
+      const rejected = async (response: Response, count: number) => {
+        if (
+          response.status === 409 &&
+          next.captureId !== undefined &&
+          rejection.safeParse(await response.json()).data?.error === "stale"
+        ) {
+          const { result } = await loadReview(request, next.captureId);
+          requireActive();
+          if (
+            result.version !== undefined &&
+            result.version !== next.version &&
+            current.current.draft.upload?.id === id
+          ) {
+            // The original version can never win again. Retain its local
+            // files until the owner chooses how to use the newer views.
+            persist({
+              ...current.current,
+              draft: {
+                ...current.current.draft,
+                ...reviewedViews(result),
+                upload: { ...upload, competing: count },
+              },
+            });
+            setMessage("Photos changed elsewhere. Your selected files are still on this device.");
+            return;
+          }
         }
-        if (next.captureId !== undefined) form.append("captureId", next.captureId);
-        requireActive();
-        const response = await request(media, {
-          method: "POST",
-          headers: { "x-cellar-request-id": id, "x-cellar-purpose": next.find ? "find" : "retain" },
-          body: form,
+        setMessage(
+          next.find && response.status === 400
+            ? "Check your clock. Start a new search if this upload is over 15 minutes old."
+            : response.status === 409
+              ? "Photos changed elsewhere. Review the capture before retrying."
+              : "Photo upload failed. Retry or choose another image.",
+        );
+      };
+      const deliver = async (): Promise<z.infer<typeof uploadReceipt> | null> => {
+        // Resolve uncertain publication before resending any bytes.
+        const recovered = files
+          ? undefined
+          : await request(media + "?uploadId=" + id, { cache: "no-store" });
+        if (recovered && !recovered.ok) throw new Error("Receipt unavailable");
+        const prior = recovered ? await recovered.json() : null;
+        if (z.object({ status: z.literal("withdrawn") }).safeParse(prior).success) {
+          setMessage("Photos were withdrawn. Cancel this upload and choose a new photo.");
+          return null;
+        }
+        const stored = uploadReceipt.safeParse(prior);
+        let ack;
+        if (stored.success) ack = stored.data;
+        else {
+          const form = new FormData();
+          const selectedFiles = files ?? (await loadPhotos(localId));
+          for (const file of selectedFiles) form.append("files", file);
+          if (next.captureId !== undefined) form.append("captureId", next.captureId);
+          requireActive();
+          const response = await request(media, {
+            method: "POST",
+            body: form,
+            headers: {
+              "x-cellar-request-id": id,
+              "x-cellar-purpose": next.find ? "find" : "retain",
+              ...(mode === undefined
+                ? {}
+                : {
+                    "x-cellar-plan": JSON.stringify({
+                      mode,
+                      append: extend && next.captureId !== undefined,
+                      version: next.version ?? null,
+                    }),
+                  }),
+            },
+          });
+          if (!response.ok) {
+            await rejected(response, selectedFiles.length);
+            return null;
+          }
+          ack = uploadReceipt.parse(await response.json());
+        }
+        return ack;
+      };
+      const acknowledge = (ack: z.infer<typeof uploadReceipt>) => {
+        const readingId = ack.selection?.readingId ?? undefined;
+        const version = ack.selection ? ack.evidenceIds[0] : undefined;
+        persist({
+          ...current.current,
+          draft: {
+            ...current.current.draft,
+            upload: undefined,
+            captureId: ack.captureId,
+            requiresSelection: undefined,
+            evidenceIds:
+              ack.selection?.ids ??
+              (extend ? [...next.evidenceIds, ...ack.evidenceIds] : ack.evidenceIds),
+            version,
+            groups: current.current.draft.groups.map((g) =>
+              g.previewUpload === id
+                ? { ...g, previewUpload: undefined, selectionVersion: version }
+                : g,
+            ),
+            readingId,
+            launch: undefined,
+            predecessor: undefined,
+          },
         });
-        if (!response.ok) {
-          setMessage("Photo upload failed. Retry or choose another image.");
-          return;
+        setMessage(
+          readingId === undefined && mode !== "keep"
+            ? "Photos saved. Recognition unavailable. Enter details manually."
+            : next.find
+              ? "Temporary lookup."
+              : "Photos saved.",
+        );
+        void discard(localId);
+      };
+      transfer.current = true;
+      setUploading(true);
+      setMessage("Uploading photos…");
+      try {
+        persist({ ...current.current, draft: next });
+        if (files) {
+          setPreviews(files.map((file) => URL.createObjectURL(file)));
+          await savePhotos(id, files);
         }
-        const stored = transfer.parse(await response.json());
-        current = {
-          ...next,
-          captureId: stored.captureId,
-          evidenceIds: [...(extend ? next.evidenceIds : []), ...stored.evidenceIds],
-          readingId: undefined,
-          upload: undefined,
-          launch: crypto.randomUUID(),
-        };
-        persist({ ...session, draft: current });
-        await deletePhotos(id);
+        requireActive();
+        const ack = await deliver();
+        if (!ack) return;
+        if (current.current.draft.upload?.id !== id) return;
+        acknowledge(ack);
+      } catch (error) {
+        if (error instanceof PhotoSelectionUnavailable) {
+          setMessage(
+            "Local photos unavailable. Retry to check the upload receipt or cancel to choose again.",
+          );
+        } else setMessage("Could not confirm. Check your connection and retry.");
+      } finally {
+        transfer.current = false;
+        setUploading(false);
+        setPreviews([]);
       }
-      if (current.launch !== undefined) {
+      return;
+    }
+    await run(async () => {
+      if (next.launch !== undefined) {
+        persist({ ...current.current, draft: next });
         requireActive();
         const response = await request(
           media,
           json({
-            requestId: current.launch,
-            evidenceIds: current.evidenceIds,
+            requestId: next.launch,
+            evidenceIds: next.evidenceIds,
             recogniseLabels: true,
+            ...(next.version === undefined
+              ? {}
+              : { version: next.version, predecessor: next.predecessor ?? null }),
           }),
         );
-        if (response.ok) {
-          const { readingId } = launch.parse(await response.json());
-          persist({ ...session, draft: { ...current, readingId, launch: undefined } });
-        } else
-          setMessage(
-            "Recognition unavailable. You can still enter details or add unidentified bottles.",
-          );
+        if (!response.ok) {
+          setMessage("Check the latest photo review before retrying.");
+          return;
+        }
+        const { readingId } = launch.parse(await response.json());
+        persist({
+          ...current.current,
+          draft: { ...current.current.draft, readingId, launch: undefined, predecessor: undefined },
+        });
       }
     });
   }
@@ -239,6 +401,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     draft,
     pending,
     busy,
+    uploading,
+    previews,
     ids,
     message,
     edit,
@@ -261,15 +425,35 @@ export type Cellar = {
   draft: Draft;
   pending: Session["pending"];
   busy: boolean;
+  uploading: boolean;
+  previews: string[];
   ids: string[];
   message: string;
   stale: boolean;
   edit: (draft: Draft) => void;
   review: () => void;
   photos: (next: Draft, files?: File[]) => Promise<void>;
-  submit: (write: Write, reset: boolean) => Promise<void>;
+  submit: (write: Write, reset: boolean, after?: Draft) => Promise<void>;
   decide: (body: object, next: Draft) => Promise<void>;
   request: typeof fetch;
   setMessage: (text: string) => void;
   refresh: () => Promise<void>;
 };
+
+async function discard(id: string) {
+  try {
+    await deletePhotos(id);
+  } catch {
+    /* recovered by expiry */
+  }
+}
+
+function requestedBottles(write: Write) {
+  if ("actions" in write)
+    return write.actions.filter((a) => a.kind === "create" && a.type === "bottle").length;
+  let count = 0;
+  if (write.intake.proposal.intent === "add")
+    for (const group of write.intake.proposal.groups)
+      for (const b of group.bottles) count += b.quantity;
+  return count;
+}

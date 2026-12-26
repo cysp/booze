@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
-import { fresh, hasDraft, type Draft, type Workspace } from "./cellar-intake.ts";
+import {
+  fresh,
+  hasDraft,
+  unfinished,
+  submitDraft,
+  type Draft,
+  type Workspace,
+} from "./cellar-intake.ts";
 import { inventory, useCellar } from "./useCellar.ts";
 import { initialFilters, locationFilter } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
@@ -58,9 +65,14 @@ type Screen = (typeof screens)[number];
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit, ids, message } = cellar;
-  const [screen, setScreen] = useState<Screen>(() =>
-    pending || hasDraft(draft) ? "Add bottles" : "Stock",
+  const [linked, setLinked] = useState(() =>
+    new URLSearchParams(window.location.search).get("captureId"),
   );
+  const [screen, setScreen] = useState<Screen>(() => {
+    if (pending || draft.upload) return "Add bottles";
+    if (linked !== null) return "Photos";
+    return hasDraft(draft) ? "Add bottles" : "Stock";
+  });
   const confirmation = useRef<HTMLDialogElement>(null);
   const [replacement, setReplacement] = useState<Draft>();
   const [filters, setFilters] = useState(initialFilters);
@@ -80,23 +92,31 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       return;
     }
     if (
-      draft.captureId !== undefined &&
-      draft.captureId === next.captureId &&
-      draft.readingId === next.readingId &&
-      draft.evidenceIds.join() === next.evidenceIds.join()
+      (draft.captureId === undefined || draft.captureId !== next.captureId) &&
+      (unfinished(draft) ||
+        draft.launch !== undefined ||
+        (draft.find && draft.captureId !== undefined))
     ) {
-      setScreen("Add bottles");
-      return;
-    }
-    if (hasDraft(draft)) {
       setReplacement(next);
       confirmation.current?.showModal();
       return;
     }
     begin(next);
   }
-  function begin(next: Draft) {
-    edit(next);
+  function begin(next: Draft, save = false) {
+    if (linked !== null) {
+      setLinked(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("captureId");
+      window.history.replaceState(null, "", url);
+    }
+    if (save) {
+      try {
+        void cellar.submit(submitDraft(draft, workspace, true), true, next);
+      } catch (error) {
+        cellar.setMessage(error instanceof Error ? error.message : "Check your choices.");
+      }
+    } else edit(next);
     setScreen("Add bottles");
   }
   function matches(text: string, beverageId = "") {
@@ -140,11 +160,21 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         <form method="dialog">
           <h2 id="replace-title">Replace your draft?</h2>
           <p>
-            Your unsaved edits in this tab will be lost. Saved bottles and retained photos will stay
-            in the cellar.
+            Replacing this draft discards unsaved edits in this tab. Saved bottles and retained
+            photos stay in the cellar.
           </p>
           <div className="actions">
             <button className="primary">Keep draft</button>
+            {draft.captureId !== undefined && !draft.find && (
+              <button
+                disabled={cellar.stale}
+                onClick={() => {
+                  if (replacement) begin(replacement, true);
+                }}
+              >
+                Save for later and continue
+              </button>
+            )}
             <button
               onClick={() => {
                 if (replacement) begin(replacement);
@@ -166,7 +196,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           <button
             key={s}
             className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={busy || !!pending}
+            disabled={busy || !!pending || cellar.uploading}
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
@@ -216,11 +246,13 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
               The cellar changed. Review the latest details before saving this addition.
             </p>
           )}
-          {screen === "Add bottles" && <CellarIntake cellar={cellar} findMatches={matches} />}
+          {screen === "Add bottles" && (
+            <CellarIntake start={start} cellar={cellar} findMatches={matches} />
+          )}
           {screen === "Stock" && (
             <Stock cellar={cellar} start={start} filters={filters} setFilters={setFilters} />
           )}
-          {screen === "Photos" && <Reviews cellar={cellar} start={start} />}
+          {screen === "Photos" && <Reviews cellar={cellar} start={start} linked={linked} />}
           {screen === "Locations" && (
             <Places
               cellar={cellar}
