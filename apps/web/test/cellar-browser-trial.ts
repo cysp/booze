@@ -544,29 +544,32 @@ async function delayed(
   await page.goto("/");
   await button(page, "Add bottles").click();
   const hold = Promise.withResolvers<boolean>();
-  const arrived = Promise.withResolvers<boolean>();
-  const delivered = Promise.withResolvers<boolean>();
+  let arrived = false;
+  let delivered = false;
   await page.route(
     "**/media?readingId=*",
     async (route) => {
       const response = await route.fetch();
-      arrived.resolve(true);
+      arrived = true;
       await hold.promise;
       await route.fulfill({ response });
-      delivered.resolve(true);
+      delivered = true;
     },
     { times: 1 },
   );
-  await page.getByLabel("Choose photos").setInputFiles(label);
-  await expect(page.getByText(/Reading label…/u)).toBeVisible();
-  await arrived.promise;
-  await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Tea" });
-  await button(page, "Add 1 bottle").click();
-  await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
   const search = page.getByLabel("Search catalogue");
-  await search.fill("Next bottle");
-  hold.resolve(true);
-  await delivered.promise;
+  try {
+    await page.getByLabel("Choose photos").setInputFiles(label);
+    await expect(page.getByText(/Reading label…/u)).toBeVisible();
+    await expect.poll(() => arrived).toBe(true);
+    await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Tea" });
+    await button(page, "Add 1 bottle").click();
+    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await search.fill("Next bottle");
+  } finally {
+    hold.resolve(true);
+  }
+  await expect.poll(() => delivered).toBe(true);
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("Next bottle");
   await expect(page.getByText("On the label")).toHaveCount(0);
@@ -623,6 +626,23 @@ async function delayed(
   await expect(page.getByRole("status")).toContainText("Cellar unavailable");
   await expect(page.getByRole("textbox")).toHaveCount(0);
 }
+async function holdRequest(page: Page, pattern: string, interact: () => Promise<void>) {
+  const hold = Promise.withResolvers<boolean>();
+  await page.route(
+    pattern,
+    async (route) => {
+      await hold.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await interact();
+  } finally {
+    hold.resolve(true);
+  }
+}
+
 async function conflictingEdit(
   page: Page,
   rows: Rows,
@@ -650,19 +670,11 @@ async function conflictingEdit(
   await expect(page.locator(".status")).toContainText("cellar changed");
   await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
   await expect(button(page, "Add 3 bottles")).toBeDisabled();
-  const hold = Promise.withResolvers<boolean>();
-  await page.route(
-    "**/media?captureId=*",
-    async (route) => {
-      await hold.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  await button(page, "Review latest choices").click();
-  await expect(page.getByLabel("Correction or review note")).toBeDisabled();
-  await expect(page.getByRole("combobox", { name: "Location", exact: true })).toBeDisabled();
-  hold.resolve(true);
+  await holdRequest(page, "**/media?captureId=*", async () => {
+    await button(page, "Review latest choices").click();
+    await expect(page.getByLabel("Correction or review note")).toBeDisabled();
+    await expect(page.getByRole("combobox", { name: "Location", exact: true })).toBeDisabled();
+  });
   await expect(button(page, "Add 3 bottles")).toBeEnabled();
   await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
   assert.deepEqual(rows("select id from cellar_bottles order by id"), before);
@@ -676,22 +688,14 @@ async function reviewChoices(
   await page.goto("/");
   await button(page, "Add bottles").click();
   const identity = page.getByRole("combobox", { name: "Identity" });
-  const hold = Promise.withResolvers<boolean>();
-  await page.route(
-    "**/media?readingId=*",
-    async (route) => {
-      await hold.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
   const picker = page.getByLabel("Choose photos");
-  await picker.setInputFiles(label);
-  await expect(page.getByText(/Reading label…/u)).toBeVisible();
   const add = button(page, "Add 1 bottle");
-  await expect(add).toBeDisabled();
-  await identity.selectOption({ label: "Unidentified" });
-  hold.resolve(true);
+  await holdRequest(page, "**/media?readingId=*", async () => {
+    await picker.setInputFiles(label);
+    await expect(page.getByText(/Reading label…/u)).toBeVisible();
+    await expect(add).toBeDisabled();
+    await identity.selectOption({ label: "Unidentified" });
+  });
   await expect(button(page, "Choose existing")).toBeVisible();
   await expect(identity.locator("option:checked")).toHaveText("Unidentified");
   await add.click();
@@ -800,7 +804,6 @@ async function guideVintage(page: Page, rows: Rows) {
       "select json_array_length(details_json,'$.evidenceIds') n from cellar_evidence where source='reading' order by rowid",
     );
   const start = inputs().length;
-  const hold = Promise.withResolvers<boolean>();
   let transfers = 0;
   page.on("request", (request) => {
     if (
@@ -809,20 +812,13 @@ async function guideVintage(page: Page, rows: Rows) {
     )
       transfers += 1;
   });
-  await page.route(
-    "**/api/cellar/media",
-    async (route) => {
-      await hold.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  await page.getByLabel("Choose photos").setInputFiles(front);
-  await expect(page.getByAltText("Uploading view 1")).toBeVisible();
   const quantity = page.getByLabel("Quantity");
-  await quantity.fill("6");
+  await holdRequest(page, "**/api/cellar/media", async () => {
+    await page.getByLabel("Choose photos").setInputFiles(front);
+    await expect(page.getByAltText("Uploading view 1")).toBeVisible();
+    await quantity.fill("6");
+  });
   const released = performance.now();
-  hold.resolve(true);
   await expect(button(page, "2020")).toBeVisible();
   await expect(button(page, "2021")).toBeVisible();
   const questionMs = Math.round(performance.now() - released);
@@ -882,21 +878,13 @@ async function draftSizes(
   const readings = () => rows("select id from cellar_evidence where source='reading' order by id");
   const before = readings();
   const stock = rows("select id from cellar_bottles order by id");
-  const hold = Promise.withResolvers<boolean>();
-  await page.route(
-    "**/api/cellar/media",
-    async (route) => {
-      await hold.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  await page.getByLabel("Keep photo only").setInputFiles(label);
-  await expect(page.getByAltText("Uploading view 1")).toBeVisible();
   const identity = page.getByRole("combobox", { name: "Identity" });
-  await identity.selectOption("new");
-  await page.getByLabel("Description").fill("Chosen while uploading");
-  hold.resolve(true);
+  await holdRequest(page, "**/api/cellar/media", async () => {
+    await page.getByLabel("Keep photo only").setInputFiles(label);
+    await expect(page.getByAltText("Uploading view 1")).toBeVisible();
+    await identity.selectOption("new");
+    await page.getByLabel("Description").fill("Chosen while uploading");
+  });
   await expect(button(page, "Read these photos")).toBeVisible();
   await expect(button(page, "Confirm my choice")).toHaveCount(0);
   await page.getByLabel("Retake").setInputFiles(label);
