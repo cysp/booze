@@ -93,7 +93,12 @@ export const cellarAction = z.union([
     type: z.literal("location"),
     fields: z.strictObject({ name: z.string().regex(/\S/u) }),
   }),
-  z.strictObject({ kind: z.literal("create"), type: z.literal("bottle"), fields: stock }),
+  z.strictObject({
+    kind: z.literal("create"),
+    type: z.literal("bottle"),
+    quantity: z.int().positive().optional(),
+    fields: stock,
+  }),
   z.strictObject({
     kind: z.literal("update"),
     type: z.literal("bottle"),

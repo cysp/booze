@@ -107,6 +107,20 @@ export function validateActions(input: unknown): CellarAction[] {
     const index = parsed.error.issues[0]?.path[0];
     throw new ChangeError("invalid", typeof index === "number" ? index : undefined);
   }
+  let total = 0;
+  for (const [index, action] of parsed.data.entries()) {
+    if (action.type === "bottle" && action.kind === "create") {
+      const count = action.quantity ?? 1;
+      if (
+        count > 1 &&
+        (action.fields.bottleNumber != null ||
+          action.fields.details?.identifiers?.some((i) => i.scope === "instance"))
+      )
+        throw new ChangeError("invalid", index);
+      total += count;
+    } else total++;
+    if (total > maximumActions) throw new ChangeError("limit", index);
+  }
   return parsed.data;
 }
 
@@ -492,7 +506,9 @@ export function calculateEffects(actions: CellarAction[], inventory: Inventory):
         action.kind === "create"
           ? annotate(action, index, actions, inventory)
           : reviseAnnotation(action, index, inventory);
-    if (canonicalAdditionInput(effect.before) !== canonicalAdditionInput(effect.after))
+    if (action.type === "bottle" && action.kind === "create") {
+      for (let member = 0; member < (action.quantity ?? 1); member++) effects.push({ ...effect });
+    } else if (canonicalAdditionInput(effect.before) !== canonicalAdditionInput(effect.after))
       effects.push(effect);
   }
   if (effects.some((e) => e.after === null))
@@ -528,7 +544,12 @@ function checkReference(
     return;
   }
   const target = actions[id.created];
-  if (id.created >= index || target?.kind !== "create" || target.type !== type)
+  if (
+    id.created >= index ||
+    target?.kind !== "create" ||
+    target.type !== type ||
+    (target.type === "bottle" && (target.quantity ?? 1) !== 1)
+  )
     throw new ChangeError("invalid", index);
 }
 

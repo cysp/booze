@@ -1,4 +1,4 @@
-import { retain, retainLookup, type Media } from "../cellar-media-api.ts";
+import { type Media } from "../cellar-media-api.ts";
 import { readingRequest, requestReading } from "../cellar-reading.ts";
 import { captureReview, reviewQuery } from "../cellar-review.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -7,11 +7,10 @@ import { z } from "zod";
 import { entityIdSchema as id } from "../../shared/entity-id.ts";
 
 import {
+  browserWrite,
   guidedChange,
-  guidedWrite,
   datasetSelection,
   programChange,
-  programWrite,
 } from "../../shared/cellar-change.ts";
 import { ChangeError, previewChange, writeChange, type WriterContext } from "../cellar-writer.ts";
 import { cellarDatasets, dataset } from "../../shared/cellar.ts";
@@ -102,34 +101,7 @@ function readSchema(writable: boolean, withMedia = false) {
       })),
     });
 }
-function writeForm(form: z.ZodObject) {
-  const { properties, required } = z.toJSONSchema(form, { target: "draft-7", io: "input" });
-  return { type: "object", properties, required, additionalProperties: false };
-}
-const stockWrite = z.union([programWrite, guidedWrite]);
-const stockForms = stockWrite.options.map((form) => writeForm(form));
 type MediaAccess = Media & { origin: string };
-function writeSchema(media?: typeof retain) {
-  const photos = media && z.strictObject({ media });
-  const input = z
-    .strictObject({
-      ...programWrite.shape,
-      ...guidedWrite.shape,
-      ...(media ? { media } : {}),
-    })
-    .partial();
-  return input
-    .refine(
-      (value) =>
-        value.media === undefined
-          ? stockWrite.safeParse(value).success
-          : Object.keys(value).length === 1,
-      "Choose one write form",
-    )
-    .meta({ oneOf: photos ? [...stockForms, writeForm(photos)] : stockForms });
-}
-const stockOnly = writeSchema();
-const withRetention = writeSchema(retain);
 const recognise = readingRequest.omit({ recogniseLabels: true }).required();
 const readOnlyInput = readSchema(false);
 const readerWriterInput = readSchema(true);
@@ -266,29 +238,17 @@ export function registerCellarTools(
     server.registerTool(
       "cellar.write",
       {
+        title: "Save a cellar change",
         description:
-          (media
-            ? "For photos already in Booze, check review first. Keep a temporary lookup only on explicit request with media:{retain:captureId}. Media commands never add stock. "
-            : "") +
-          "For a guided addition or identification use intake with requestId and expectedRevision. Group once per beverage. Nest bottles with quantity and optional volumeMl for add, or exact unassigned bottleIds for identify. Cite source per subset. When interpreting retained photos yourself, only use an intact selection (requiresSelection false). Pin review.version ?? review.reading?.id ?? review.evidenceIds[0] as selectionVersion on each group relying on them. Supply beverage for every group. Use null only to add deliberately unidentified stock. A photo alone never authorises stock. For other changes use code. " +
-          `Return an ordered array from a JS function over selected arrays. Use a fresh requestId UUID and observed expectedRevision. Up to 32 mutations including one extra for each linked annotation. Example with datasets: [] — () => [{kind:"create",type:"beverage",fields:{name:"DASSAI 23"}},{kind:"create",type:"bottle",fields:{beverageId:{created:0},netContent:{value:720,unitCode:"MLT"}}}]. Creates have no IDs. {created:i} references earlier creations by zero-based index.
-
-For a photo addition supply captureId at the top level. All bottle creations in a single write belong to that submission. When using recognition, include fields.readingId with the new beverageId on each bottle. Use a current ready reading from that same submission. On captureClaimed no action from your request committed. Inspect winner.bottleIds and update those IDs instead.
-
-Use {kind:"update",type,id,fields} once per target. Omit unchanged fields. Null clears optional values. Replace details or purchase as a whole. See read schema for beverage and bottle details. Location fields use name. Bottle fields include beverageId, locationId, position, bottleNumber, netContent, reservedFor, purchase, details and removal:{outcome:"consumed"|"gift"|"sale"|"loss"|"breakage",occurredOn?:ISOdate}. Cite readingId and optionally a matching region from readings.subjects on identification. A note may link evidence:{captureId,readingId?,region?}. Explicitly clear a reservation on departure. Set selection:"allocated" on automatic updates. Correct a departure with fields:{restore:{corrects:operationId,reason}}. Use void for mistaken additions.
-
-To remove superseded beverages, submit only {kind:"update",type:"beverage",id,fields:{delete:true,discardNoteIds:[]}}. Check all bottle statuses and annotations, including withdrawn ones. Any bottle, assessment, observation or instruction blocks deletion. List exact IDs of ordinary notes solely on this beverage to discard. Shared notes retain their other subjects. History remains. Preview and supply expectedEffects.
-
-Create note, assessment or observation with body fields and subject:{type,id}. Notes may have subjects or none. Use {opened:true}, {remainingMl:300} or {count:0} for an observation. Withdraw via fields:{withdraw:{corrects:operationId,reason}} or revise note text via {text,corrects:operationId}. Preview instruction notes and supply expectedEffects. Retry identical input after a lost reply.`,
+          "Submit one ordered list of authorised actions at the observed revision. Use quantity for identical bottle creations. {created:i} references an earlier singleton creation by zero-based action index. After an uncertain reply retry the identical request including its UUID.",
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: true,
           openWorldHint: false,
         },
-        inputSchema: media ? withRetention : stockOnly,
+        inputSchema: browserWrite,
         outputSchema: z.strictObject({
-          ...(media ? { media: z.strictObject({ captureId: z.uuid() }).optional() } : {}),
           operationId: z.string().nullable(),
           revision: z.string(),
           changed: z.int().nonnegative(),
@@ -301,18 +261,7 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           ),
         }),
       },
-      async (input) =>
-        commandResponse(async () => {
-          if (input.media === undefined || !media)
-            return writeChange(agent, stockWrite.parse(input));
-          return {
-            media: await retainLookup(media, retain.parse(input.media).retain),
-            operationId: null,
-            revision: (await read([])).revision,
-            changed: 0,
-            created: [],
-          };
-        }),
+      async (input) => commandResponse(async () => writeChange(agent, input)),
     );
 
   server.registerTool(
