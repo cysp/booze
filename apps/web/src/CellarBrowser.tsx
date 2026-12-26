@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
-import { inventory, useCellar } from "./useCellar.ts";
+import { inventory, useCellar, type Cellar } from "./useCellar.ts";
 import { initialFilters, locationFilter } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
@@ -55,9 +55,43 @@ function Verification({ workspace }: { workspace: Workspace }) {
 
 const screens = ["Stock", "Photos", "Locations", "Add bottles"] as const;
 type Screen = (typeof screens)[number];
+function SaveStatus({ cellar }: { cellar: Cellar }) {
+  const { busy, message, outcome } = cellar;
+  return (
+    <>
+      <div role="status" className="status">
+        {busy && !message ? "Saving or refreshing…" : message}
+      </div>
+      {outcome?.counts?.map((count) => (
+        <p key={count}>{count}</p>
+      ))}
+      {outcome && (outcome.ids.length > 0 || typeof outcome.operationId === "string") && (
+        <details>
+          <summary>Recorded bottle IDs</summary>
+          {typeof outcome.operationId === "string" && <p>Operation {outcome.operationId}</p>}
+          {outcome.revision !== undefined && <p>Revision {outcome.revision}</p>}
+          {outcome.ids.map((id) => (
+            <div key={id}>{id}</div>
+          ))}
+        </details>
+      )}
+      {(cellar.refreshRequired || cellar.refreshFailed) && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            void cellar.refresh();
+          }}
+        >
+          Refresh cellar
+        </button>
+      )}
+    </>
+  );
+}
+
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
-  const { draft, workspace, busy, pending, edit, ids, message } = cellar;
+  const { draft, workspace, busy, pending, edit } = cellar;
   const [linked, setLinked] = useState(() =>
     new URLSearchParams(window.location.search).get("captureId"),
   );
@@ -111,6 +145,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   function matches(text: string, beverageId = "") {
     setFilters({ ...initialFilters, query: text, beverageId });
     setScreen("Stock");
+    if (cellar.deferred) void cellar.refresh();
   }
   function find() {
     if (draft.find) setScreen("Add bottles");
@@ -168,7 +203,11 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         <strong>
           <CellarIcon name="storage" size={26} /> Booze
         </strong>
-        <span>{workspace.data.bottles.filter((b) => b.status === "inStock").length} in stock</span>
+        {!cellar.deferred && (
+          <span>
+            {workspace.data.bottles.filter((b) => b.status === "inStock").length} in stock
+          </span>
+        )}
       </header>
       <nav aria-label="Cellar">
         {screens.map((s) => (
@@ -179,7 +218,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
-              if (s === "Photos") void cellar.refresh();
+              if (s === "Photos" || (s !== "Add bottles" && cellar.deferred)) void cellar.refresh();
             }}
           >
             {s === "Add bottles" && <CellarIcon name="plus" />}
@@ -193,27 +232,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </h1>
         {headingAction()}
       </div>
-      <div role="status" className="status">
-        {busy ? "Saving or refreshing…" : message}
-      </div>
-      {ids.length > 0 && (
-        <details>
-          <summary>Recorded bottle IDs</summary>
-          {ids.map((id) => (
-            <div key={id}>{id}</div>
-          ))}
-        </details>
-      )}
-      {cellar.refreshRequired && (
-        <button
-          disabled={busy}
-          onClick={() => {
-            void cellar.refresh();
-          }}
-        >
-          Refresh cellar
-        </button>
-      )}
+      <SaveStatus cellar={cellar} />
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -228,7 +247,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             Recover save
           </button>
         </section>
-      ) : (
+      ) : cellar.deferred && screen !== "Add bottles" ? null : (
         <fieldset className="body" disabled={busy}>
           {cellar.stale && (
             <p role="alert">

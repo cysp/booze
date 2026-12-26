@@ -38,8 +38,8 @@ export function useResume(
         cellar.setMessage("Review retained photos before replacing the selection.");
       if (id === cellar.draft.captureId) cellar.review();
       start(reopen(cellar.draft, body.result));
-    } catch {
-      if (!controller.signal.aborted)
+    } catch (error) {
+      if (!controller.signal.aborted && !cellar.recoverMissing(error, id))
         cellar.setMessage(
           "Review unavailable. Check your connection and retry. Temporary photos may have expired.",
         );

@@ -33,7 +33,7 @@ const inventory = {
     assessments: [],
   },
 };
-const key = "booze:cellar:1:personal";
+const key = "booze:cellar:2:personal";
 function startRecovery() {
   clerk.session.getToken.mockResolvedValue("current");
   const write = {
@@ -47,7 +47,13 @@ function startRecovery() {
   );
   return write;
 }
-const success = { revision: "r4", changed: 1, created: [{ id: "bottle-one", type: "bottle" }] };
+const success = {
+  operationId: "saved",
+  updated: [],
+  revision: "r4",
+  changed: 1,
+  created: [{ index: 0, id: "bottle-one", type: "bottle" }],
+};
 
 afterEach(() => {
   clerk.session.id = "current";
@@ -190,4 +196,63 @@ it("shows verification without enabling a pending save and restores it on reopen
   render(<CellarSession publishableKey="fixture" />);
   await screen.findByRole("button", { name: "Recover save" });
   expect(sessionStorage.getItem(key)).toContain(requestId);
+});
+
+it("leaves earlier tab data untouched and warns before a repeat", async () => {
+  clerk.session.getToken.mockResolvedValue("current");
+  const previous = "booze:cellar:1:personal";
+  const earlier = JSON.stringify({ pending: { write: { requestId: crypto.randomUUID() } } });
+  sessionStorage.setItem(previous, earlier);
+  const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(inventory));
+  render(<CellarSession publishableKey="fixture" />);
+  await screen.findByText(/Check Stock before repeating/u);
+  expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
+  expect(sessionStorage.getItem(previous)).toBe(earlier);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("shows the receipt while the refresh is still pending and keeps it on refresh failure", async () => {
+  startRecovery();
+  const refresh = Promise.withResolvers<Response>();
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(inventory))
+    .mockResolvedValueOnce(Response.json(success))
+    .mockImplementationOnce(async () => refresh.promise);
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
+  await screen.findByText("Added 1 bottle.");
+  expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
+  await act(async () => {
+    refresh.resolve(new Response(null, { status: 500 }));
+  });
+  await screen.findByText("Added 1 bottle. Refresh failed. Try again.");
+  screen.getByText("bottle-one");
+  expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).pending).toBeUndefined();
+});
+
+it("preserves a rejected Stock move and the exact blocker through failed refresh", async () => {
+  clerk.session.getToken.mockResolvedValue("current");
+  const write = {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r3",
+    actions: [{ kind: "update", type: "bottle", ids: ["moved"], fields: { locationId: null } }],
+  };
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({ revision: "r3", draft: fresh(), pending: { write, reset: false } }),
+  );
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(inventory))
+    .mockResolvedValueOnce(Response.json({ error: "stale", index: 0, member: 0 }, { status: 409 }))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
+  const retry = await screen.findByRole("button", { name: "Refresh cellar" });
+  screen.getByText(/Nothing saved.*bottle 1 \(moved\).*Refresh failed/u);
+  expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
+  fireEvent.click(retry);
+  await screen.findByText(/Nothing saved.*bottle 1 \(moved\)\.$/u);
+  expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });

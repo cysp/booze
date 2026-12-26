@@ -1,4 +1,3 @@
-import { identifiable } from "../shared/cellar-allocation.ts";
 import {
   initialFilters,
   locationFilter,
@@ -13,12 +12,13 @@ import { CellarIcon } from "./CellarIcon.tsx";
 import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { CellarAction } from "../shared/cellar-change.ts";
-import { api, type Cellar } from "./useCellar.ts";
+import { api, media, type Cellar } from "./useCellar.ts";
 import {
   distinguish,
   markings,
   bottleSummary,
   recordedBottles,
+  identifiable,
   type Workspace,
   repeat,
   type Draft,
@@ -247,7 +247,7 @@ function BottleAction({
   const [reason, setReason] = useState("");
   const changedIdentity = identity !== (b.beverageId ?? "");
   function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
-    save(cellar, { kind: "update", type: "bottle", id: b.id, selection: "identified", fields });
+    save(cellar, { kind: "update", type: "bottle", ids: [b.id], selection: "identified", fields });
     cancel();
   }
   return (
@@ -340,7 +340,7 @@ function BottleAction({
             className="primary"
             disabled={!changedIdentity}
             onClick={() => {
-              update({ beverageId: identity || null });
+              update({ beverageId: identity || null, expectedBeverageId: b.beverageId });
             }}
           >
             Save identity
@@ -563,6 +563,7 @@ function StockFilters({
           <option value="">In stock</option>
           <option value="unreserved">Unreserved</option>
           <option value="reserved">Reserved</option>
+          <option value="opened">Opened</option>
           <option value="past">Past stock</option>
           <option value="all">Include past stock</option>
         </select>
@@ -815,7 +816,20 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
   const { data } = cellar.workspace;
   const photo = data.evidence.find((e) => e.id === id);
   const readings = data.readings.filter((r) => r.evidenceIds.includes(id));
-  const [mode, setMode] = useState("");
+  const [impact, setImpact] = useState<string[]>();
+  async function inspect() {
+    try {
+      const { request } = cellar;
+      const response = await request(media + "?photoId=" + id, { cache: "no-store" });
+      if (!response.ok) throw new Error("Review unavailable");
+      const { readingIds } = z
+        .object({ photoId: z.literal(id), readingIds: z.array(z.uuid()) })
+        .parse(await response.json());
+      setImpact(readingIds);
+    } catch {
+      cellar.setMessage("Could not check linked readings. Try again.");
+    }
+  }
   if (!photo) return null;
   return (
     <details>
@@ -830,49 +844,64 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
           {r.evidenceIds.length} views · {r.lines?.join(" · ") ?? "No transcription"}
         </p>
       ))}
-      <label>
-        Manage source
-        <select
-          value={mode}
-          onChange={(e) => {
-            setMode(e.target.value);
-          }}
-        >
-          <option value="">Choose an action</option>
-          {!photo.withdrawn && <option value="withdraw">Withdraw and keep file</option>}
-          {photo.removal !== "removed" && (
-            <option value="remove">Permanently remove photo only</option>
-          )}
-          <option value="removeWithReadings">
-            Permanently remove photo and all linked readings
-          </option>
-        </select>
-      </label>
-      {mode !== "" && (
-        <>
-          <p>
-            Accepted facts and stock stay unchanged.{" "}
-            {mode === "removeWithReadings" &&
-              "This also erases joint transcriptions of other views."}
-          </p>
-          {cellar.draft.captureId === photo.captureId && (
-            <p>Finish or clear this photo review in Add bottles first.</p>
-          )}
+      {photo.removal !== "removed" &&
+        (cellar.draft.captureId === photo.captureId ? (
+          <p>Finish or clear this photo review in Add bottles first.</p>
+        ) : impact ? (
+          <>
+            <p role="alert">
+              Permanently remove this photo and {impact.length} linked readings? This also erases
+              joint transcriptions. Accepted facts and stock stay unchanged.
+            </p>
+            {impact.map((readingId) => (
+              <p key={readingId}>Reading {readingId}</p>
+            ))}
+            <button
+              disabled={!!cellar.draft.upload}
+              onClick={() => {
+                setImpact(undefined);
+                void cellar.decide(
+                  { action: "removeWithReadings", photoId: id, readingIds: impact },
+                  cellar.draft,
+                );
+              }}
+            >
+              Confirm permanent removal
+            </button>
+            <button
+              onClick={() => {
+                setImpact(undefined);
+              }}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
           <button
-            disabled={cellar.draft.captureId === photo.captureId || !!cellar.draft.upload}
             onClick={() => {
-              void cellar.decide(
-                { action: mode, photoId: id, readingIds: readings.map((r) => r.id) },
-                cellar.draft,
-              );
+              void inspect();
             }}
           >
-            Confirm {mode === "withdraw" ? "withdrawal" : "permanent removal"}
+            Remove photo
           </button>
-        </>
-      )}
+        ))}
     </details>
   );
+}
+function photoReview(recorded: Bottle[] | undefined, available: boolean, unknowns: boolean) {
+  if (!recorded)
+    return { title: "No stock recorded", action: available ? "Review addition" : null };
+  if (recorded.length === 0)
+    return {
+      title: unknowns ? "Original bottles voided" : "No bottles available to identify",
+      action: available && unknowns ? "Identify other bottles" : null,
+    };
+  const remaining = identifiable(recorded).size;
+  const title = recorded.length + " recorded";
+  return {
+    title,
+    action: remaining > 0 ? "Identify " + remaining + " recorded" : "Review " + title,
+  };
 }
 const photoTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 export function Reviews({
@@ -882,6 +911,7 @@ export function Reviews({
 }: Props & { linked: string | null }): React.ReactElement {
   const { data } = cellar.workspace;
   const targets = recordedBottles(data);
+  const unknowns = data.bottles.some((b) => b.status === "inStock" && b.beverageId === null);
   const [filter, setFilter] = useState(linked);
   const { resume, notice, blocked } = useResume(cellar, start);
   const submissions = Map.groupBy(data.evidence, (photo) => photo.captureId);
@@ -926,20 +956,15 @@ export function Reviews({
         .map(([id, photos]) => {
           let latest = "";
           for (const photo of photos) if (photo.recordedAt > latest) latest = photo.recordedAt;
-          const recorded = targets.get(id);
-          const count = recorded?.length ?? 0;
-          const remaining = recorded ? identifiable(recorded).size : 0;
+          const { title, action } = photoReview(
+            targets.get(id),
+            photos.some((p) => !p.withdrawn),
+            unknowns,
+          );
           const current = data.readings.find((r) => r.captureId === id && r.current);
-          const active = photos.filter((p) => !p.withdrawn).map((p) => p.id);
           return (
             <section className="review" key={id}>
-              <h2>
-                {count > 0
-                  ? count + " recorded"
-                  : recorded
-                    ? "No bottles available to identify"
-                    : "No stock recorded"}
-              </h2>
+              <h2>{title}</h2>
               <time dateTime={latest}>Last photo added {photoTime.format(new Date(latest))}</time>
               <p>
                 {current?.lines?.join(" · ") ??
@@ -949,18 +974,14 @@ export function Reviews({
                       ? "Reading…"
                       : "Photos")}
               </p>
-              {(count > 0 || (!recorded && active.length > 0)) && (
+              {action !== null && (
                 <button
                   disabled={blocked}
                   onClick={() => {
                     void resume(id);
                   }}
                 >
-                  {remaining > 0
-                    ? "Identify " + remaining + " recorded"
-                    : count > 0
-                      ? "Review " + count + " recorded"
-                      : "Review addition"}
+                  {action}
                 </button>
               )}
               {photos.map((p, i) => (

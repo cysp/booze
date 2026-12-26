@@ -219,8 +219,8 @@ test("finds terms in any order on one bottle, restricting years to releases and 
   expect(search("pinot bar")).toEqual(["bottle_951", "bottle_953"]);
   expect(search("  BAR 2021 piNot ")).toEqual(["bottle_951"]);
   expect(search("rhone Rose\u0301 ETOILE front")).toEqual(["bottle_951"]);
-  expect(search("rose unreserved abc")).toEqual(["bottle_951"]);
-  expect(search("pinot 2020 opened")).toEqual(["bottle_953"]);
+  expect(search("rose abc")).toEqual(["bottle_951"]);
+  expect(search("pinot 2020")).toEqual(["bottle_953"]);
   expect(search("bar rear")).toEqual([]);
   expect(search("bottle_95")).toEqual([]);
   expect(search("bottle_952")).toEqual(["bottle_952"]);
@@ -237,9 +237,14 @@ test("generated location suffixes cannot impersonate an existing location name",
   expect(new Set([...labels.values(), "Unplaced"]).size).toBe(locations.length + 1);
 });
 
-test("explicit mL terms and status words refer to the bottle even when the name conflicts", () => {
+test("literal status words match release names independently of the physical availability filter", () => {
   const beverages = [
-    { id: "release", name: "Unreserved Rosé", details: { vintage: 2021 }, bottleIds: [] },
+    {
+      id: "release",
+      name: "Reserved Unreserved Opened Rosé",
+      details: { vintage: 2021 },
+      bottleIds: [],
+    },
   ];
   const bottles = [
     bottle("small", { volumeMl: 500, reserved: true }),
@@ -252,7 +257,17 @@ test("explicit mL terms and status words refer to the bottle even when the name 
   expect(search("1500 mL rose")).toEqual(["large"]);
   expect(search("500ml")).toEqual(["small"]);
   expect(search("1500")).toEqual([]);
-  expect(search("unreserved")).toEqual(["large"]);
-  expect(search("reserved")).toEqual(["small"]);
-  expect(search("opened 2021")).toEqual(["large"]);
+  for (const query of ["reserved", "unreserved", "opened 2021"])
+    expect(search(query).toSorted()).toEqual(["large", "small"]);
+  for (const [availability, id] of [
+    ["opened", "large"],
+    ["unreserved", "large"],
+    ["reserved", "small"],
+  ] as const) {
+    const selected = stock(
+      { ...data, beverages, bottles },
+      { ...initialFilters, query: "reserved opened", availability },
+    );
+    expect(selected.groups.flatMap((g) => g.bottles.map((b) => b.id))).toEqual([id]);
+  }
 });
