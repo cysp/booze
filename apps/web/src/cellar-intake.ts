@@ -381,12 +381,14 @@ function draftProposal(draft: Draft, identify: boolean): Proposal {
     if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
     return g.beverage === "new" ? release(g) : g.beverage;
   }
-  let count = 0;
+  let count = draft.note.trim() ? 1 : 0;
+  if (draft.captureId !== undefined && (draft.instruction ?? "").trim() !== "") count += 1;
   for (const g of groups) {
     if (g.beverage === "new") count += 1;
     for (const b of g.bottles) count += identify ? b.selected.length : Number(b.quantity);
   }
-  if (count > 32) throw new Error("Use at most 32 changes including new beverages.");
+  if (count > 32)
+    throw new Error("Use at most 32 changes including new beverages, notes and instructions.");
   return identify
     ? {
         intent: "identify",
@@ -428,8 +430,6 @@ export function batch(draft: Draft, workspace: Workspace): z.infer<typeof browse
   const actions = allocate(draftProposal(draft, false));
   const text = draft.note.trim();
   if (text !== "") actions.push({ kind: "create", type: "note", fields: { text } });
-  if (actions.length > 32)
-    throw new Error("Use at most 32 changes including new beverages and corrections.");
   return browserWrite.parse({
     actions,
     expectedRevision: workspace.revision,

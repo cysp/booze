@@ -213,3 +213,15 @@ it("keeps an uncertain reading request only while the selection and predecessor 
     reopen(draft, { ...review, requiresSelection: true, evidenceIds: [], reading: null }).launch,
   ).toBeUndefined();
 });
+
+it("counts a new release, correction and instruction toward the guided change limit", () => {
+  const draft = fresh();
+  draft.captureId = crypto.randomUUID();
+  draft.note = "Correction";
+  draft.groups = [
+    { ...group(), beverage: "new", name: "Farm", bottles: [{ ...part(), quantity: "30" }] },
+  ];
+  expect(submitDraft(draft, workspace())).toHaveProperty("intake.note", draft.note);
+  draft.instruction = "Check the year";
+  expect(() => submitDraft(draft, workspace())).toThrow(/32 changes/u);
+});
