@@ -1,4 +1,3 @@
-import { entityIdSchema } from "../../shared/entity-id.ts";
 import { cellarDatasets, type CellarData } from "../../shared/cellar.ts";
 import type { CellarReader } from "../cellar-reader.ts";
 type Owned<T> = T & { ownerId: string };
@@ -57,7 +56,6 @@ export function projectCellar(
 }
 
 export function fixtureReader(source: CellarSnapshot): CellarReader {
-  entityIdSchema.parse(source.ownerId);
   return async (names) => {
     const data = projectCellar(source, names);
     return {
