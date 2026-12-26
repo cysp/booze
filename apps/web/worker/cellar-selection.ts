@@ -1,6 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import { cellarEvidence as evidence, type BoozeDatabase } from "@chikachow/booze-db";
-import { selection, type CapturePlan } from "../shared/cellar-capture.ts";
+import { selection, type CapturePlan, type lookupWindow } from "../shared/cellar-capture.ts";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { cellarPermissionGuard, inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
@@ -45,18 +45,20 @@ type Context = { db: BoozeDatabase; scope: PersonalCellar };
 export async function selected(
   { db, scope }: Context,
   captureId: string,
+  requireIntact = false,
 ): Promise<({ version: string } & z.infer<typeof selection>) | undefined> {
   const [row] = await db.all<{
     id: string;
     selection: string;
   }>(sql`select id,json_extract(details_json,'$.selection') selection from cellar_evidence where
- ${inPersonalCellar(scope, sql`site_id`)} and id=${head(scope.siteId, captureId)}`);
+ ${inPersonalCellar(scope, sql`site_id`)} and id=${head(scope.siteId, captureId)}
+ ${requireIntact ? sql`and ${availableInputs("$.selection.ids")}` : sql``}`);
   return row ? { version: row.id, ...selection.parse(JSON.parse(row.selection)) } : undefined;
 }
 export function nextSequence(site: string, capture: string): SQL {
   return sql`(select coalesce(max(sequence),0)+1 from cellar_evidence where site_id=${site} and capture_id=${capture})`;
 }
-// Reject stale and overfull follow-ups before writing R2 objects. The
+// Reject stale, incomplete or overfull appends before reservation. The
 // publication guard still checks the version and each prior view atomically.
 export async function previousViews(
   ctx: Context,
@@ -64,7 +66,7 @@ export async function previousViews(
   plan: CapturePlan,
   count: number,
 ): Promise<string[]> {
-  const prior = await selected(ctx, parent);
+  const prior = await selected(ctx, parent, plan.append);
   if ((prior?.version ?? null) !== plan.version || (plan.append && !prior))
     throw new ChangeError("stale");
   const previous = plan.append && prior ? prior.ids : [];
@@ -74,14 +76,27 @@ export async function previousViews(
 
 export async function publishSelection(
   ctx: Context,
-  plan: CapturePlan,
-  origin: "browser" | "codex",
-  capture: string,
-  previous: string[],
-  ids: string[],
-  fingerprint: string,
-  valid: SQL,
+  {
+    plan,
+    origin,
+    capture,
+    previous,
+    ids,
+    fingerprint,
+    window,
+  }: {
+    plan: CapturePlan;
+    origin: "browser" | "codex";
+    capture: string;
+    previous: string[];
+    ids: string[];
+    fingerprint: string;
+    window: ReturnType<typeof lookupWindow> | undefined;
+  },
 ): Promise<void> {
+  const valid = window
+    ? sql`unixepoch('subsec')*1000 between ${window.earliest} and ${window.latest}`
+    : sql`1`;
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
   const active = [...previous, ...ids];

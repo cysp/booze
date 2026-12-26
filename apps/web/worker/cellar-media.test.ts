@@ -778,8 +778,22 @@ await test("temporary native views can be kept then extended with one angle with
   assert.deepEqual(added.selection?.ids, [...evidenceIds, ...added.evidenceIds]);
   assert.equal(fetched.mock.callCount(), 2);
   assert.equal(storage.counts.completed, 2);
-  const stale = await call("cellar.import_photos", { ...request, requestId: crypto.randomUUID() });
-  assert.match(JSON.stringify(stale.content), /stale/u);
+  for (const [change, reason] of [
+    [{}, /stale/u],
+    [
+      {
+        target: { ...target, version: added.evidenceIds[0] },
+        photos: [...nativePhotos, { ...nativePhotos[1], file_id: "third" }],
+      },
+      /invalid/u,
+    ],
+  ] as const) {
+    const requestId = crypto.randomUUID();
+    const rejected = await call("cellar.import_photos", { ...request, ...change, requestId });
+    assert.match(JSON.stringify(rejected.content), reason);
+    const lookup = await call("cellar.read", { review: { uploadId: requestId } });
+    assert.deepEqual(lookup.structuredContent?.["result"], { status: "unknown" });
+  }
   assert.equal(storage.counts.created, 2);
   assert.deepEqual((await call("cellar.import_photos", request)).structuredContent, added);
   const review = await call("cellar.read", { review: { captureId } });
@@ -796,10 +810,11 @@ await test("native import rejects unsafe batches before fetching and never echoe
     throw new Error("PRIVATE");
   });
   const request = { requestId: crypto.randomUUID(), purpose: "retain", photos: nativePhotos };
-  const denied = async (change: object) => {
+  const denied = async (change: object, guidance?: RegExp) => {
     const result = await call("cellar.import_photos", { ...request, ...change });
     assert.equal(result.isError, true);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE|oaiusercontent/u);
+    if (guidance) assert.match(JSON.stringify(result.content), guidance);
   };
   for (const download_url of [
     "file:///PRIVATE",
@@ -810,13 +825,16 @@ await test("native import rejects unsafe batches before fetching and never echoe
     "https://sdmntprwestus.oaiusercontent.com:8080/",
     "https://elsewhere.oaiusercontent.com/",
   ]) {
-    await denied({ photos: [nativePhotos[0], { file_id: "file-other", download_url }] });
+    await denied(
+      { photos: [nativePhotos[0], { file_id: "file-other", download_url }] },
+      /browser picker/u,
+    );
   }
   for (const change of [
     { photos: [] },
     { photos: Array.from({ length: 5 }, (_, i) => ({ ...nativePhotos[0], file_id: "f" + i })) },
     { photos: [nativePhotos[0], nativePhotos[0]] },
-    { purpose: "find", requestId: lookupId(Date.now() - 1000000) },
+
     {
       purpose: "find",
       requestId: lookupId(),
@@ -826,6 +844,7 @@ await test("native import rejects unsafe batches before fetching and never echoe
     { code: "()=>[]" },
   ])
     await denied(change);
+  await denied({ purpose: "find", requestId: lookupId(Date.now() - 1000000) }, /clock/u);
   assert.equal(fetches.mock.callCount(), 0);
   await denied({});
   assert.equal(fetches.mock.callCount(), 2);
@@ -871,4 +890,40 @@ await test("a redirect, invalid body or excess bytes in one photo prevents the e
   assert.ok(cancelled);
   assert.equal(storage.counts.created, 0);
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+});
+
+await test("native HEIF uses the container brand even when the file metadata disagrees", async (t) => {
+  const { env, ctx } = fixture(t);
+  const { call } = mediaClient(env);
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: URL) =>
+      new Response("0000ftyp" + (url.pathname === "/0" ? "mif1" : "heic") + "0000"),
+  );
+  const result = await call("cellar.import_photos", {
+    requestId: crypto.randomUUID(),
+    purpose: "retain",
+    photos: nativePhotos.map((p) => ({ ...p, mime_type: "image/png" })),
+  });
+  const { evidenceIds } = uploadReceipt.parse(result.structuredContent);
+  assert.deepEqual(
+    await Promise.all(evidenceIds.map(async (id) => (await loadPhoto(ctx, id)).contentType)),
+    ["image/heif", "image/heic"],
+  );
+});
+await test("Find also rejects future request IDs against the database clock at publication", async (t) => {
+  const { ctx, raw } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 120000 });
+  await assert.rejects(
+    stagePhotos(ctx, lookupId(), files, null, "find", {
+      mode: "keep",
+      append: false,
+      version: null,
+    }),
+  );
+  assert.equal(
+    raw.prepare("select count(*) n from cellar_evidence where ready_at is not null").get()?.["n"],
+    0,
+  );
 });

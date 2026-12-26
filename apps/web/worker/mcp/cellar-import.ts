@@ -43,7 +43,7 @@ function downloadUrl(value: string) {
     url.hash ||
     !/^sdmntpr[a-z0-9]+\.oaiusercontent\.com$/u.test(url.hostname)
   )
-    throw new ChangeError("invalid");
+    return null;
   return url;
 }
 
@@ -55,13 +55,43 @@ async function download(url: URL, signal: AbortSignal) {
   return downloadedPhoto(await readBodyBytes(response, MAX_PHOTO_BYTES));
 }
 
+function rejected(error: string, message?: string) {
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify({ error, message }) }],
+  };
+}
+function photoUrls({ requestId, purpose, photos, target }: z.infer<typeof input>) {
+  if (
+    (purpose === "find" && target) ||
+    (target?.action === "append" && (target.version === null || photos.length === 4)) ||
+    new Set(photos.map((p) => p.file_id)).size !== photos.length
+  )
+    return rejected("invalid");
+  if (purpose === "find" && !freshLookup(requestId))
+    return rejected(
+      "invalid",
+      "Check the clock and UUIDv7 time. Find accepts requests up to 15 minutes old. Check review.uploadId before starting another lookup.",
+    );
+  const urls: URL[] = [];
+  for (const photo of photos) {
+    const url = downloadUrl(photo.download_url);
+    if (!url)
+      return rejected(
+        "invalid",
+        "Unsupported file reference. Use the authenticated browser picker.",
+      );
+    urls.push(url);
+  }
+  return urls;
+}
 export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?: RateLimit): void {
   server.registerTool(
     "cellar.import_photos",
     {
       title: "Import selected photos into Booze",
       description:
-        "Import only owner-selected conversation photos into Booze, in order (1–4, 8 MiB each). When visible facts suffice, skip unless the owner asks to keep photos. Use native file references only. Never construct or repeat links. Use find for an authorised temporary 24h lookup with a fresh UUIDv7 requestId (15 min), retain only on explicit request with a fresh UUID. Omit target for new photos. For a retained capture, use the reviewed version (null for unversioned). Append only new angles or explicitly replace the selection, up to four total. A change supersedes any current reading. No recognition or stock change. On uncertainty check cellar.read review:{uploadId:requestId} before retrying. If native files are unavailable, use the browser picker.",
+        "Import only owner-selected conversation photos into Booze, in order (1–4, 8 MiB each). When visible facts suffice, skip unless the owner asks to keep photos. Use native file references only. Never construct or repeat links. Use find for an authorised temporary lookup (eligible for cleanup after 24h) with a fresh UUIDv7 requestId (15 min), retain only on explicit request with a fresh UUID. Omit target for new photos. For a retained capture, use the reviewed version (null for unversioned). Append only new angles or explicitly replace the selection, up to four total. A change supersedes any current reading. No recognition or stock change. On uncertainty check cellar.read review:{uploadId:requestId} before retrying. If native files are unavailable, use the browser picker.",
       _meta: { "openai/fileParams": ["photos"] },
       annotations: {
         readOnlyHint: false,
@@ -72,16 +102,12 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
       inputSchema: input,
       outputSchema: uploadReceipt,
     },
-    async ({ requestId, purpose, photos, target }, { signal }) => {
+    async (request, { signal }) => {
+      const urls = photoUrls(request);
+      if (!Array.isArray(urls)) return urls;
+      const { requestId, purpose, target } = request;
       const batch = new AbortController();
       try {
-        if (
-          (purpose === "find" && (target || !freshLookup(requestId))) ||
-          (target?.action === "append" && (target.version === null || photos.length === 4)) ||
-          new Set(photos.map((p) => p.file_id)).size !== photos.length
-        )
-          throw new ChangeError("invalid");
-        const urls = photos.map((p) => downloadUrl(p.download_url));
         if (limit && !(await limit.limit({ key: "cellar-import" })).success)
           throw new ChangeError("limit");
         const deadline = AbortSignal.any([signal, batch.signal, AbortSignal.timeout(15000)]);
@@ -114,7 +140,7 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
             : cause instanceof HTTPException && cause.status === 413
               ? "limit"
               : "unavailable";
-        return { isError: true, content: [{ type: "text", text: JSON.stringify({ error }) }] };
+        return rejected(error);
       }
     },
   );
