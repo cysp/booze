@@ -1,15 +1,20 @@
-import { z } from "zod";
-import { additionFingerprint, canonicalAdditionInput } from "../shared/addition-operation.ts";
-import { annotationBody } from "../shared/cellar-facts.ts";
+import type { z } from "zod";
+import { canonicalAdditionInput } from "../shared/addition-operation.ts";
+import {
+  annotationBody,
+  beverageDetails,
+  bottleDetails,
+  purchase,
+} from "../shared/cellar-facts.ts";
 import type { CellarData } from "../shared/cellar.ts";
 import {
-  cellarAction,
+  actionSize,
+  maximumActions,
   type correction,
   type removal,
   type CellarAction,
   type AnnotationAction,
 } from "../shared/cellar-change.ts";
-import type { PersonalCellar } from "./api/auth.ts";
 
 export class ChangeError extends Error {
   public constructor(
@@ -20,19 +25,21 @@ export class ChangeError extends Error {
       | "duplicate"
       | "stale"
       | "retryConflict"
-      | "reviewRequired"
       | "reviewChanged"
-      | "limit"
-      | "execution",
+      | "limit",
     index?: number,
-    winner?: { operationId: string; bottleIds: string[] },
+    winner?: { operationId: string; bottleIds: string[]; createdCount: number },
   ) {
     super(reason);
     this.name = "ChangeError";
     this.index = index;
     this.winner = winner;
   }
-  public readonly winner: { operationId: string; bottleIds: string[] } | undefined;
+  public readonly winner:
+    | { operationId: string; bottleIds: string[]; createdCount: number }
+    | undefined;
+  public member?: number;
+  public limit?: string;
   public readonly index: number | undefined;
 }
 
@@ -79,6 +86,7 @@ export type Effect<T = Local> =
   | Change<T, "location", { name: string }>
   | (Change<T, "beverage", Beverage, Beverage | null> & { bottleIds: string[] })
   | (Change<T, "bottle", Bottle<string>, Bottle<T>> & {
+      member?: number;
       captureId?: string;
       readingId?: string;
       region?: NonNullable<CellarData["readings"][number]["subjects"]>[number]["regions"][number];
@@ -92,36 +100,38 @@ export type Prior = {
   operation: string;
   type: string;
   id: string;
-  before: { locationId: string | null; position: string | null; reservedFor: string | null } | null;
+  before: {
+    status: string;
+    locationId: string | null;
+    position: string | null;
+    reservedFor: string | null;
+  } | null;
   status: string | null;
   marked: boolean;
 };
 export type Inventory = Pick<CellarData, "bottles" | "locations" | "reservations"> &
   Partial<Pick<CellarData, "beverages" | "purchases" | "annotations">> & { prior?: Prior[] };
-export const maximumActions = 32;
 
-export function validateActions(input: unknown): CellarAction[] {
-  if (Array.isArray(input) && input.length > maximumActions) throw new ChangeError("limit");
-  const parsed = z.array(cellarAction).safeParse(input);
-  if (!parsed.success) {
-    const index = parsed.error.issues[0]?.path[0];
-    throw new ChangeError("invalid", typeof index === "number" ? index : undefined);
-  }
+export function limitError(limit: string, index?: number): ChangeError {
+  const error = new ChangeError("limit", index);
+  error.limit = limit;
+  return error;
+}
+
+export function validateActions(actions: CellarAction[]): void {
   let total = 0;
-  for (const [index, action] of parsed.data.entries()) {
-    if (action.type === "bottle" && action.kind === "create") {
-      const count = action.quantity ?? 1;
-      if (
-        count > 1 &&
-        (action.fields.bottleNumber != null ||
-          action.fields.details?.identifiers?.some((i) => i.scope === "instance"))
-      )
-        throw new ChangeError("invalid", index);
-      total += count;
-    } else total++;
-    if (total > maximumActions) throw new ChangeError("limit", index);
+  for (const [index, action] of actions.entries()) {
+    const count = actionSize(action);
+    if (
+      action.type === "bottle" &&
+      count > 1 &&
+      (typeof action.fields.bottleNumber === "string" ||
+        action.fields.details?.identifiers?.some((i) => i.scope === "instance") === true)
+    )
+      throw new ChangeError("invalid", index);
+    total += count;
+    if (total > maximumActions) throw limitError("actions", index);
   }
-  return parsed.data;
 }
 
 function requireRecord<T>(value: T | undefined, index: number): T {
@@ -166,8 +176,13 @@ function departure(fields: StockAction["fields"], before: Bottle<string>, index:
   if (placed || (before.reservedFor !== null && fields.reservedFor !== null))
     throw new ChangeError("invalid", index);
   const when = fields.removal?.occurredOn;
-  const arrival = (fields.details === undefined ? before.details : fields.details)?.arrivedOn;
-  if (when !== undefined && arrival !== undefined && when < arrival)
+  const arrival =
+    fields.details === null
+      ? undefined
+      : fields.details?.arrivedOn === undefined
+        ? before.details?.arrivedOn
+        : fields.details.arrivedOn;
+  if (when !== undefined && typeof arrival === "string" && when < arrival)
     throw new ChangeError("invalid", index);
   return { locationId: null, position: null, reservedFor: null };
 }
@@ -189,7 +204,7 @@ function restorePlacement(
   index: number,
 ) {
   if (
-    !prior?.before ||
+    prior?.before?.status !== "inStock" ||
     prior.operation !== corrects ||
     before.status === "inStock" ||
     prior.status !== before.status
@@ -204,6 +219,7 @@ function requireVoid(
   index: number,
 ) {
   if (
+    before.status === "void" ||
     prior?.before !== null ||
     prior.operation !== corrects ||
     prior.marked ||
@@ -229,11 +245,7 @@ function transition(
   if (restore) return restorePlacement(prior, restore.corrects, before, fields, index);
   if (
     before.status !== "inStock" &&
-    (removal ||
-      voiding ||
-      "locationId" in fields ||
-      "position" in fields ||
-      "reservedFor" in fields)
+    (removal || "locationId" in fields || "position" in fields || "reservedFor" in fields)
   )
     throw new ChangeError("unavailable", index);
   if (voiding) {
@@ -248,19 +260,25 @@ function transition(
   return { ...placement(fields, before), status: before.status };
 }
 
+function patch<T extends object>(
+  schema: z.ZodType<T>,
+  before: T | null,
+  changes: object | null | undefined,
+): T | null {
+  if (changes === undefined) return before;
+  if (changes === null) return null;
+  const merged = Object.fromEntries(
+    Object.entries({ ...before, ...changes }).filter(([, v]) => v !== null),
+  );
+  return Object.keys(merged).length > 0 ? schema.parse(merged) : null;
+}
 function physicalFacts(fields: StockAction["fields"], base: Bottle<string>) {
-  const {
-    beverageId = base.beverageId,
-    bottleNumber = base.bottleNumber,
-    details = base.details,
-    purchase = base.purchase,
-    netContent,
-  } = fields;
+  const { beverageId = base.beverageId, bottleNumber = base.bottleNumber, netContent } = fields;
   return {
     beverageId,
     bottleNumber,
-    details,
-    purchase,
+    details: patch(bottleDetails, base.details, fields.details),
+    purchase: patch(purchase, base.purchase, fields.purchase),
     volumeMl: netContent === undefined ? base.volumeMl : (netContent?.value ?? null),
   };
 }
@@ -279,11 +297,29 @@ function citeReading(change: StockChange, action: StockAction) {
     change.region = action.fields.region;
   }
 }
-function stockEffect(action: StockAction, index: number, inventory: Inventory): StockChange {
+function checkIdentity(
+  { beverageId, expectedBeverageId }: Extract<StockAction, { kind: "update" }>["fields"],
+  before: Bottle<string>,
+  index: number,
+) {
+  if (expectedBeverageId === undefined && beverageId === undefined) return;
+  if (expectedBeverageId === undefined || beverageId === undefined)
+    throw new ChangeError("invalid", index);
+  if (before.beverageId !== expectedBeverageId) throw new ChangeError("stale", index);
+  if (expectedBeverageId === null && (beverageId === null || before.status !== "inStock"))
+    throw new ChangeError("unavailable", index);
+}
+
+function stockEffect(
+  action: StockAction,
+  index: number,
+  inventory: Inventory,
+  member: number,
+): StockChange {
   const row =
     action.kind === "update"
       ? requireRecord(
-          inventory.bottles.find((b) => b.id === action.id),
+          inventory.bottles.find((b) => b.id === action.ids[member]),
           index,
         )
       : null;
@@ -291,6 +327,7 @@ function stockEffect(action: StockAction, index: number, inventory: Inventory): 
   const selection = action.kind === "update" ? (action.selection ?? "identified") : undefined;
   if (selection === "allocated" && row?.eligibleForAllocation !== true)
     throw new ChangeError("invalid", index);
+  if (action.kind === "update" && before) checkIdentity(action.fields, before, index);
   const prior = inventory.prior?.find((p) => p.id === row?.id && p.type === "bottle");
   const base = before ?? empty;
   const after = {
@@ -305,7 +342,10 @@ function stockEffect(action: StockAction, index: number, inventory: Inventory): 
     after,
     protected: row ? !row.eligibleForAllocation : false,
   };
-  if (selection) change.selection = selection;
+  if (selection) {
+    change.selection = selection;
+    change.member = member;
+  }
   citeReading(change, action);
   if (action.fields.removal) change.removal = action.fields.removal;
   if (action.kind === "update") {
@@ -335,8 +375,7 @@ function beverageEffect(
   }
   const after = {
     name: action.fields.name ?? existing?.name ?? "",
-    details:
-      action.fields.details === undefined ? (existing?.details ?? null) : action.fields.details,
+    details: patch(beverageDetails, existing?.details ?? null, action.fields.details),
   };
   return { index, type: "beverage", id, before, after, bottleIds: existing?.bottleIds ?? [] };
 }
@@ -403,6 +442,7 @@ function reviseAnnotation(
     inventory.annotations?.find((r) => r.id === action.id && r.kind === action.type && r.current),
     index,
   );
+  if (row.kind === "note" && row.body.instruction === true) throw new ChangeError("invalid", index);
   const { body, subjects, kind } = row;
   const before = { body, subjects, kind, current: true };
   const fields = action.fields;
@@ -421,18 +461,27 @@ function reviseAnnotation(
 
 // A cleanup is reviewed against already-reconciled records. Never turn a
 // single-subject note into a cellar-wide note by removing its last link.
-function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
+function cleanupTargets(actions: CellarAction[]) {
   const deletions = new Map<string, number>();
   const discard = new Map<string, string>();
+  const detachments = new Map<string, Set<string>>();
   for (const [index, action] of actions.entries()) {
     if (action.type !== "beverage" || action.kind !== "update" || !("delete" in action.fields))
       throw new ChangeError("invalid", index);
     deletions.set(action.id, index);
+    const requested = action.fields.detachNoteIds ?? [];
+    const targets = new Set(requested);
+    if (targets.size !== requested.length) throw new ChangeError("duplicate", index);
+    detachments.set(action.id, targets);
     for (const note of action.fields.discardNoteIds ?? []) {
       if (discard.has(note)) throw new ChangeError("duplicate", index);
       discard.set(note, action.id);
     }
   }
+  return { deletions, discard, detachments };
+}
+function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
+  const { deletions, discard, detachments } = cleanupTargets(actions);
   const changes: DetachedNote[] = [];
   for (const row of inventory.annotations ?? []) {
     const detach = row.subjects.flatMap((s) =>
@@ -448,7 +497,10 @@ function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
       if (discard.get(id) !== first || row.subjects.length !== 1)
         throw new ChangeError("invalid", index);
       discard.delete(id);
-    }
+    } else
+      for (const target of detach)
+        if (detachments.get(target)?.delete(id) !== true)
+          throw new ChangeError("invalid", deletions.get(target));
     changes.push({
       type: "annotation",
       index,
@@ -459,14 +511,69 @@ function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
       after: remaining.length === 0 ? null : { ...before, subjects: remaining },
     });
   }
-  if (discard.size > 0) throw new ChangeError("invalid");
+  for (const target of discard.values()) throw new ChangeError("invalid", deletions.get(target));
+  for (const [target, ids] of detachments)
+    if (ids.size > 0) throw new ChangeError("invalid", deletions.get(target));
   return changes;
 }
 
-export function calculateEffects(actions: CellarAction[], inventory: Inventory): Effect[] {
+function stockEffects(
+  action: StockAction,
+  index: number,
+  actions: CellarAction[],
+  inventory: Inventory,
+  updated: Set<string>,
+): Effect[] {
+  function checked(member: number) {
+    const change = stockEffect(action, index, inventory, member);
+    const { locationId, beverageId } = change.after;
+    if (locationId !== change.before?.locationId)
+      checkReference(actions, index, locationId, "location", inventory.locations);
+    if (beverageId !== change.before?.beverageId)
+      checkReference(actions, index, beverageId, "beverage", inventory.beverages ?? []);
+    return change;
+  }
+  if (action.kind === "create") {
+    const change = checked(0);
+    return Array.from({ length: action.quantity ?? 1 }, () => ({ ...change }));
+  }
+  return action.ids.map((id, member) => {
+    try {
+      const key = "bottle/" + id;
+      if (updated.has(key)) throw new ChangeError("duplicate", index);
+      updated.add(key);
+      return checked(member);
+    } catch (error) {
+      if (error instanceof ChangeError) error.member = member;
+      throw error;
+    }
+  });
+}
+
+// Check every requested update at commit, including members already at their destination.
+// Only the changes themselves belong in history or on the receipt.
+export function calculateEffects(
+  actions: CellarAction[],
+  inventory: Inventory,
+): { checks: Pick<Effect, "id" | "type" | "before">[]; effects: Effect[] } {
+  const evaluated = evaluateActions(actions, inventory);
+  const checks = evaluated.flatMap(({ type, id, before }) =>
+    before === null ? [] : [{ type, id, before }],
+  );
+  const effects = evaluated.filter(
+    (e) =>
+      e.before === null || canonicalAdditionInput(e.before) !== canonicalAdditionInput(e.after),
+  );
+  return { effects, checks };
+}
+function evaluateActions(actions: CellarAction[], inventory: Inventory): Effect[] {
   const updated = new Set<string>();
   const effects: Effect[] = [];
   for (const [index, action] of actions.entries()) {
+    if (action.type === "bottle") {
+      effects.push(...stockEffects(action, index, actions, inventory, updated));
+      continue;
+    }
     const id = action.kind === "update" ? action.id : { created: index };
     if (action.kind === "update") {
       const key =
@@ -494,22 +601,12 @@ export function calculateEffects(actions: CellarAction[], inventory: Inventory):
       };
     } else if (action.type === "beverage") {
       effect = beverageEffect(action, index, id, inventory);
-    } else if (action.type === "bottle") {
-      effect = stockEffect(action, index, inventory);
-      const { locationId, beverageId } = effect.after;
-      if (locationId !== effect.before?.locationId)
-        checkReference(actions, index, locationId, "location", inventory.locations);
-      if (beverageId !== effect.before?.beverageId)
-        checkReference(actions, index, beverageId, "beverage", inventory.beverages ?? []);
     } else
       effect =
         action.kind === "create"
           ? annotate(action, index, actions, inventory)
           : reviseAnnotation(action, index, inventory);
-    if (action.type === "bottle" && action.kind === "create") {
-      for (let member = 0; member < (action.quantity ?? 1); member++) effects.push({ ...effect });
-    } else if (canonicalAdditionInput(effect.before) !== canonicalAdditionInput(effect.after))
-      effects.push(effect);
+    effects.push(effect);
   }
   if (effects.some((e) => e.after === null))
     return [...cleanupNotes(actions, inventory), ...effects];
@@ -551,95 +648,4 @@ function checkReference(
     (target.type === "bottle" && (target.quantity ?? 1) !== 1)
   )
     throw new ChangeError("invalid", index);
-}
-
-export async function effectsKey(
-  scope: PersonalCellar,
-  requestFingerprint: string,
-  revision: string,
-  actions: CellarAction[],
-  effects: Effect[],
-  views?: { captureId: string; version: string; groups: number[] },
-): Promise<string> {
-  return additionFingerprint({ scope, requestFingerprint, revision, actions, effects, views });
-}
-
-function publicStock(value: Bottle<Local>) {
-  const { locationId, position, beverageId, bottleNumber, volumeMl, status, details } = value;
-  return {
-    locationId,
-    position,
-    beverageId,
-    bottleNumber,
-    volumeMl,
-    status,
-    details,
-    reserved: value.reservedFor !== null,
-  };
-}
-
-function reviewSources({ readingId, captureId, region }: StockChange) {
-  return {
-    ...(region ? { region } : {}),
-    readingId: readingId ?? null,
-    captureId: captureId ?? null,
-  };
-}
-
-export function reviewEffects(effects: Effect[]): object[] {
-  return effects.map((effect) => {
-    if (effect.type === "annotation") return reviewAnnotation(effect);
-    if (effect.type !== "bottle") return effect;
-    const { index, id, type, before, after, removal, selection } = effect;
-    return {
-      index,
-      id,
-      type,
-      selection: selection ?? null,
-      removal: removal ?? null,
-      corrects: effect.restore?.corrects ?? effect.void?.corrects ?? null,
-      ...reviewSources(effect),
-      protected: effect.protected,
-      before: before && publicStock(before),
-      after: publicStock(after),
-      reservationChanged: (before?.reservedFor ?? null) !== after.reservedFor,
-      purchaseChanged:
-        canonicalAdditionInput(before?.purchase ?? null) !== canonicalAdditionInput(after.purchase),
-    };
-  });
-}
-
-function reviewAnnotation(effect: AnnotationChange<Local> | DetachedNote) {
-  if ("detach" in effect) {
-    return {
-      index: effect.index,
-      type: effect.type,
-      id: effect.id,
-      kind: "note",
-      current: effect.before.current,
-      ...(effect.evidence && { evidence: effect.evidence }),
-      before: { subjects: effect.before.subjects },
-      after: effect.after && { subjects: effect.after.subjects },
-    };
-  }
-  const { kind, subjects, body, current } = effect.after;
-  return {
-    index: effect.index,
-    id: effect.id,
-    type: effect.type,
-    kind,
-    subjects,
-    current,
-    corrects: effect.corrects ?? null,
-    ...("evidence" in body ? { evidence: body.evidence } : {}),
-    instruction: "instruction" in body && body.instruction === true,
-    observation:
-      kind === "observation"
-        ? {
-            count: "count" in body ? body.count : null,
-            remainingMl: "remainingMl" in body ? body.remainingMl : null,
-            opened: "opened" in body,
-          }
-        : null,
-  };
 }
