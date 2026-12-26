@@ -377,7 +377,7 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
   assert.equal(count(), Number(before) + 1);
 });
 
-await test("default release allows browser to MCP intake while direct file transfer stays off", async (t) => {
+await test("browser to MCP intake works without a reader and the old transfer endpoint is retired", async (t) => {
   const { env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);
   const { tools } = await list();
@@ -392,7 +392,7 @@ await test("default release allows browser to MCP intake while direct file trans
     { method: "POST" },
     env,
   );
-  assert.equal(transfer.status, 404);
+  assert.equal(transfer.status, 410);
 
   const body = new FormData();
   for (const file of files) body.append("files", file);
@@ -459,7 +459,7 @@ await test("default release allows browser to MCP intake while direct file trans
   );
 });
 
-await test("MCP reads a browser selection once and keeps it only on request with transfers off", async (t) => {
+await test("MCP reads a browser selection once and keeps it only on request", async (t) => {
   const { env, ctx, storage, raw } = fixture(t);
   const { captureId, evidenceIds } = await stagePhotos(ctx, lookupId(), files, null, "find", {
     mode: "keep",
@@ -568,6 +568,7 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
   const { call, list } = mediaClient(env, { createBatch: launch });
   const { tools } = await list();
   assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
+    "cellar.import_photos",
     "cellar.read",
     "cellar.recognise",
     "cellar.view_photo",
@@ -672,3 +673,202 @@ for (const restored of [true, false]) {
     },
   );
 }
+
+const nativePhotos = files.map((_, i) => ({
+  file_id: "PRIVATE-file-" + i,
+  download_url: "https://sdmntprwestus3x01.oaiusercontent.com/" + i + "?sig=PRIVATE",
+}));
+
+await test("native MCP import pins ordered bytes, isolates the photo action and recovers without links", async (t) => {
+  const { env, storage, raw, ctx } = fixture(t);
+  const { call, list, guest } = mediaClient(env);
+  const tool = (await list()).tools.find((entry) => entry.name === "cellar.import_photos");
+  assert.partialDeepStrictEqual(tool, { _meta: { "openai/fileParams": ["photos"] } });
+  assert.equal(tool?.annotations?.readOnlyHint, false);
+  assert.equal(tool.annotations.openWorldHint, true);
+  assert.deepEqual(tool.inputSchema.required?.toSorted(), ["photos", "purpose", "requestId"]);
+  assert.partialDeepStrictEqual(tool.inputSchema.properties?.["photos"], {
+    type: "array",
+    minItems: 1,
+    maxItems: 4,
+    items: {
+      type: "object",
+      required: ["file_id", "download_url"],
+      properties: { file_name: { type: "string" }, mime_type: { type: "string" } },
+    },
+  });
+  const fetches = t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers, undefined);
+    assert.equal(init.body, undefined);
+    const file = files[Number(url.pathname.slice(1))];
+    assert.ok(file);
+    return new Response(file);
+  });
+  const requestId = crypto.randomUUID();
+  const request = { requestId, purpose: "retain", photos: nativePhotos };
+  const response = await call("cellar.import_photos", request);
+  assert.doesNotMatch(JSON.stringify(response), /PRIVATE|oaiusercontent/u);
+  const saved = uploadReceipt.parse(response.structuredContent);
+  assert.deepEqual(saved.selection, { ids: saved.evidenceIds, origin: "codex", readingId: null });
+  const recovery = await call("cellar.read", { review: { uploadId: requestId } });
+  assert.deepEqual(recovery.structuredContent?.["result"], { status: "published", ...saved });
+  assert.equal(fetches.mock.callCount(), 2);
+  const renewed = nativePhotos.map((p) => ({
+    ...p,
+    download_url: p.download_url + "2",
+    file_name: "PRIVATE.png",
+    mime_type: "application/octet-stream",
+  }));
+  assert.deepEqual(await call("cellar.import_photos", { ...request, photos: renewed }), response);
+  for (const changed of [
+    { photos: renewed.toReversed() },
+    { target: { captureId: saved.captureId, version: saved.evidenceIds[0], action: "replace" } },
+  ]) {
+    const conflict = await call("cellar.import_photos", { ...request, ...changed });
+    assert.match(JSON.stringify(conflict.content), /retryConflict/u);
+  }
+  for (const [i, id] of saved.evidenceIds.entries())
+    assert.deepEqual((await loadPhoto(ctx, id)).bytes, await files[i]?.arrayBuffer());
+  assert.equal(storage.counts.completed, 2);
+  assert.equal(guest.mock.callCount(), 0);
+  assert.equal(raw.prepare("select count(*) n from cellar_operations").get()?.["n"], 3);
+  assert.doesNotMatch(
+    JSON.stringify(raw.prepare("select * from cellar_evidence").all()),
+    /PRIVATE|oaiusercontent/u,
+  );
+});
+
+await test("temporary native views can be kept then extended with one angle without sending the front again", async (t) => {
+  const { env, storage } = fixture(t);
+  const launch = t.mock.fn(async () => assert.fail("Unexpected reader"));
+  const { call } = mediaClient(env, { createBatch: launch });
+  const fetched = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: URL) => new Response(files[Number(url.pathname.slice(1))]),
+  );
+  const saved = uploadReceipt.parse(
+    (
+      await call("cellar.import_photos", {
+        requestId: lookupId(),
+        purpose: "find",
+        photos: nativePhotos.slice(0, 1),
+      })
+    ).structuredContent,
+  );
+  const { captureId, evidenceIds } = saved;
+  const view = { evidenceId: evidenceIds[0], size: "original" };
+  assert.equal((await call("cellar.view_photo", view)).isError, true);
+  assert.equal(
+    (await call("cellar.write", { media: { retain: captureId } })).structuredContent?.["changed"],
+    0,
+  );
+  const target = { captureId, version: evidenceIds[0], action: "append" };
+  const request = {
+    requestId: crypto.randomUUID(),
+    purpose: "retain",
+    photos: nativePhotos.slice(1),
+    target,
+  };
+  const added = uploadReceipt.parse(
+    (await call("cellar.import_photos", request)).structuredContent,
+  );
+  assert.equal(added.captureId, captureId);
+  assert.deepEqual(added.selection?.ids, [...evidenceIds, ...added.evidenceIds]);
+  assert.equal(fetched.mock.callCount(), 2);
+  assert.equal(storage.counts.completed, 2);
+  const stale = await call("cellar.import_photos", { ...request, requestId: crypto.randomUUID() });
+  assert.match(JSON.stringify(stale.content), /stale/u);
+  assert.equal(storage.counts.created, 2);
+  assert.deepEqual((await call("cellar.import_photos", request)).structuredContent, added);
+  const review = await call("cellar.read", { review: { captureId } });
+  assert.partialDeepStrictEqual(review.structuredContent, {
+    result: { temporary: false, evidenceIds: added.selection?.ids, reading: null },
+  });
+  assert.equal(launch.mock.callCount(), 0);
+});
+
+await test("native import rejects unsafe batches before fetching and never echoes download credentials", async (t) => {
+  const { env, storage, raw } = fixture(t);
+  const { call } = mediaClient(env);
+  const fetches = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("PRIVATE");
+  });
+  const request = { requestId: crypto.randomUUID(), purpose: "retain", photos: nativePhotos };
+  const denied = async (change: object) => {
+    const result = await call("cellar.import_photos", { ...request, ...change });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|oaiusercontent/u);
+  };
+  for (const download_url of [
+    "file:///PRIVATE",
+    "http://sdmntprwestus.oaiusercontent.com/",
+    "https://localhost/",
+    "https://sdmntprwestus.oaiusercontent.com.evil.invalid/",
+    "https://PRIVATE@sdmntprwestus.oaiusercontent.com/",
+    "https://sdmntprwestus.oaiusercontent.com:8080/",
+    "https://elsewhere.oaiusercontent.com/",
+  ]) {
+    await denied({ photos: [nativePhotos[0], { file_id: "file-other", download_url }] });
+  }
+  for (const change of [
+    { photos: [] },
+    { photos: Array.from({ length: 5 }, (_, i) => ({ ...nativePhotos[0], file_id: "f" + i })) },
+    { photos: [nativePhotos[0], nativePhotos[0]] },
+    { purpose: "find", requestId: lookupId(Date.now() - 1000000) },
+    {
+      purpose: "find",
+      requestId: lookupId(),
+      target: { action: "replace", version: null, captureId: crypto.randomUUID() },
+    },
+    { recogniseLabels: true },
+    { code: "()=>[]" },
+  ])
+    await denied(change);
+  assert.equal(fetches.mock.callCount(), 0);
+  await denied({});
+  assert.equal(fetches.mock.callCount(), 2);
+  assert.equal(storage.objects.size, 0);
+  assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+});
+
+await test("a redirect, invalid body or excess bytes in one photo prevents the entire batch", async (t) => {
+  const { env, storage, raw } = fixture(t);
+  const { call } = mediaClient(env);
+  let response: Response;
+  let cancelled = false;
+  const overflow = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(8 * 1024 * 1024));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+    { headers: { "content-length": "1" } },
+  );
+  t.mock.method(globalThis, "fetch", async (url: URL) =>
+    url.pathname === "/0" ? new Response(files[0]) : response,
+  );
+  for (response of [
+    Response.redirect("https://elsewhere.invalid/PRIVATE"),
+    new Response("PRIVATE", { status: 403 }),
+    new Response("html", { headers: { "content-type": "image/png" } }),
+    new Response(files[1], { headers: { "content-length": "8388609" } }),
+    overflow,
+  ]) {
+    const result = await call("cellar.import_photos", {
+      requestId: crypto.randomUUID(),
+      purpose: "retain",
+      photos: nativePhotos,
+    });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|oaiusercontent/u);
+  }
+  assert.ok(cancelled);
+  assert.equal(storage.counts.created, 0);
+  assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+});

@@ -373,7 +373,10 @@ await test("verification admits owner reads and photos, blocks cached writes and
   const tools = await (await list()).text();
   assert.match(tools, /"name":"cellar.read"/u);
   assert.match(tools, /"name":"cellar.view_photo"/u);
-  assert.doesNotMatch(tools, /"name":"cellar.recognise"|"name":"cellar.write"|"preview":/u);
+  assert.doesNotMatch(
+    tools,
+    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.write"|"preview":/u,
+  );
   const read = await call("cellar.read", { dataset: "locations", id: "garage" });
   assert.match(await read.text(), /Garage/u);
   const workspace = await browser("?workspace=1");
@@ -391,6 +394,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
     assert.match(await reply.text(), /"type":"image"/u);
   }
   const write = { requestId: crypto.randomUUID(), expectedRevision: "r1" };
+  assert.match(await (await call("cellar.import_photos", {})).text(), /not found/iu);
   const blocked = await call("cellar.write", { ...write, datasets: [], code: "() => []" });
   assert.match(await blocked.text(), /not found/iu);
   const save = async () =>
@@ -433,4 +437,58 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.equal((await list()).status, 503);
   assert.equal((await browser("?workspace=1")).status, 503);
   assert.equal((await send(new Request(new URL("/healthz", url)))).status, 200);
+});
+
+await test("native file requests require current OAuth owner, rate allowance and open storage", async (t) => {
+  const { ctx, env, storage } = fixture(t);
+  const started: string[] = [];
+  const bindings = workerBindings(env, started);
+  const link = "https://sdmntpraustraliaeast.oaiusercontent.com/photo?sig=PRIVATE";
+  const args = {
+    requestId: crypto.randomUUID(),
+    purpose: "retain",
+    photos: [{ file_id: "file-private", download_url: link }],
+  };
+  const call = async () =>
+    worker.fetch(
+      mcpRequest("tools/call", { name: "cellar.import_photos", arguments: args }),
+      bindings,
+    );
+  let subject = "other";
+  let revoked = false;
+  let allow = false;
+  let closing = true;
+  const limit = t.mock.fn(async ({ key }: { key: string }) => {
+    assert.equal(key, "cellar-import");
+    return { success: allow };
+  });
+  bindings.PROGRAMS = { limit };
+  const downloads: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit) => {
+    if (input instanceof URL) {
+      downloads.push(input.href);
+      assert.equal(init.headers, undefined);
+      if (closing) storage.objects.set(maintenanceKey, new ArrayBuffer(0));
+      return new Response(files[0]);
+    }
+    assert.equal(input, "https://api.clerk.com/v1/oauth_applications/access_tokens/verify");
+    return Response.json({ client_id: "codex", expired: false, revoked, subject, aud: [url] });
+  });
+  assert.equal((await call()).status, 403);
+  subject = ctx.scope.subject;
+  revoked = true;
+  assert.equal((await call()).status, 401);
+  assert.equal(limit.mock.callCount(), 0);
+  revoked = false;
+  assert.match(await (await call()).text(), /limit/u);
+  assert.deepEqual(downloads, []);
+  allow = true;
+  assert.match(await (await call()).text(), /unavailable/u);
+  assert.deepEqual(downloads, [link]);
+  assert.equal(storage.counts.created, 0);
+  storage.objects.delete(maintenanceKey);
+  closing = false;
+  assert.match(await (await call()).text(), /evidenceIds/u);
+  assert.equal(storage.counts.created, 1);
+  assert.deepEqual(started, []);
 });

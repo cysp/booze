@@ -108,7 +108,7 @@ For a strong repeat in **Add bottles**, show the photograph, full distinguishing
 
 Start with one photograph. Accept extra views voluntarily. Request another view only to resolve a material uncertainty. If “Black Label” distinguishes two otherwise similar wines and the relevant area is obscured, show the alternatives and ask for that part of the label. If glare hides the year, request a different angle. Derive this guidance from differences between candidates and the reading, without an extra model call.
 
-The [local guided intake implementation](guided-intake.md) lets either client start, resume and complete a capture. [Phase 11](cellar-implementation-plan.md#11-guided-intake) separates recognition from stock changes and photo viewing. It replaces the separate browser launch on migrated captures. The browser-only upload and launch rules and wire examples here describe the first release.
+The [guided intake implementation](guided-intake.md) lets either client start, resume and complete a capture. [Phase 11](cellar-implementation-plan.md#11-guided-intake) separates native import, recognition, stock changes and photo viewing.
 
 Keep review compact. Show only distinguishing facts, unresolved conflicts and the proposed physical addition by default. Expand other fields for inspection or editing. The owner can always correct the reading or leave the identity unknown. Supplementary details can wait for Codex.
 
@@ -138,20 +138,21 @@ Keep model choice and prompts in engineering configuration. Record the versions 
 
 ## MCP tools
 
-| Tool                | Input                                                                                 | Result                                                                        |
-| ------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `cellar.read`       | Schema discovery, lookup by ID, a program over selected datasets or a write preview   | Types, a record, a bounded result or reviewable effects with a comparison key |
-| `cellar.write`      | An inventory program or guided change with revision and retry key, or a media command | A stock receipt, media receipt or rejection                                   |
-| `cellar.recognise`  | Current ordered photo IDs, selection version, prior reading ID or null and retry key  | Capture and reading IDs for the accepted request                              |
-| `cellar.view_photo` | An evidence ID and size                                                               | An authorised preview or original                                             |
+| Tool                   | Input                                                                                            | Result                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `cellar.read`          | Schema discovery, lookup by ID, a program over selected datasets or a write preview              | Types, a record, a bounded result or reviewable effects with a comparison key |
+| `cellar.write`         | An inventory program or guided change with revision and retry key, or a request to keep a lookup | A stock receipt, media receipt or rejection                                   |
+| `cellar.import_photos` | Ordered native file references, retention choice, retry key and optional selection target        | Capture, new evidence IDs and ordered selection                               |
+| `cellar.recognise`     | Current ordered photo IDs, selection version, prior reading ID or null and retry key             | Capture and reading IDs for the accepted request                              |
+| `cellar.view_photo`    | An evidence ID and size                                                                          | An authorised preview or original                                             |
 
 Keep binary content and temporary credentials out of programs. Either client can request [recognition of existing photos](guided-intake.md) and receive the capture and reading IDs. Only an explicit Keep request promotes a temporary lookup. Use `cellar.read` to inspect the capture, readings, match suggestions, saved corrections and linked stock. Observations may cite regions and video time references without requiring video recognition.
 
-Only `cellar.write` can change stock through MCP. Use stable file identity and verified content for upload retries, excluding expiring URLs. Repeating the same request under the same owner and request ID recovers the evidence and capture without starting another recognition run. Reject different inputs under that ID. Staged media have a separate lifetime because an upload can precede a decision to catalogue anything.
+Only `cellar.write` can change stock through MCP. Bind retries to the requested selection, purpose and ordered content digests. Exclude expiring URLs, file IDs and filenames. Repeating the same request under the same owner and request ID recovers the evidence and capture without starting another recognition run. Reject different inputs under that ID. Staged media have a separate lifetime because an upload can precede a decision to catalogue anything.
 
 ### Candidate wire contract
 
-The [phase 05 implementation](cellar-implementation-plan.md#05-link-media-without-giving-programs-file-access) uses browser multipart upload for new bytes. [Q280](cellar-implementation-plan.md#01-prove-the-client-boundary-first) makes this the first-release path on both devices. Discover photos and results via the `evidence` and `readings` datasets, then request authorised images with `cellar.view_photo`. A beverage assignment may cite `fields.readingId` only for the current reading of the linked stock or the submission being claimed.
+The browser sends multipart files directly. Codex uses [native photo import](guided-intake.md#direct-transfer-from-codex) when supported. Discover photos and results via the `evidence` and `readings` datasets, then request authorised images with `cellar.view_photo`. A beverage assignment may cite `fields.readingId` only for the current reading of the linked stock or the submission being claimed.
 
 Each tool takes a JSON object. The variants below are mutually exclusive. A program is a JavaScript function supplied as a string.
 
@@ -182,7 +183,7 @@ type Write = Change & { expectedEffects?: string };
 type ViewPhoto = { evidenceId: string; size: "preview" | "original" };
 ```
 
-Use a UUID for each new write and the original UUID for its retry. A data read returns `{ revision, asOf, coverage, result }`. The [read and write definitions](../apps/web/worker/mcp/cellar-read.ts) and [media definitions](../apps/web/worker/cellar-media-api.ts) generate the actual descriptors served by `tools/list`. All three advertise output schemas. `cellar.view_photo` returns `{ evidenceId, size, contentType, sizeBytes }` for the representation served. Keep image bytes in the first image block and mirror only the metadata in a [JSON text block](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content).
+Use a UUID for each new write and the original UUID for its retry. A data read returns `{ revision, asOf, coverage, result }`. The [read and write definitions](../apps/web/worker/mcp/cellar-read.ts), [photo viewing](../apps/web/worker/cellar-media-api.ts) and [native import](../apps/web/worker/mcp/cellar-import.ts) generate the descriptors and output schemas served by `tools/list`. `cellar.view_photo` returns `{ evidenceId, size, contentType, sizeBytes }` for the representation served. Keep image bytes in the first image block and mirror only the metadata in a [JSON text block](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content).
 
 Each `cellar.read` variant declares its own properties, required fields and rejection of extras. Keep the root properties for clients that inspect the outer object. [Codex discovery](cellar-implementation-plan.md#01-prove-the-client-boundary-first) can render a branch containing only required keys as an unknown map. Generate the branch fields from the same runtime contract. The query field is `code`, for example `{"datasets":["bottles"],"code":"({bottles}) => bottles.length"}`.
 
@@ -515,7 +516,7 @@ For work exceeding the transaction budget, present smaller independent changes a
 
 ## Cloudflare implementation
 
-Use [MCP structured results with a matching text representation](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content) and [server-side Code Mode](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/). Ordinary MCP clients can call the tools without a local JavaScript runtime. Keep reads and writes separately visible to the client. The sandbox receives selected records and returns a result or proposed actions. It has no callable writer. See [why the client sees three tools and the guest receives selected arrays](cellar-code-mode.md#where-the-code-runs).
+Use [MCP structured results with a matching text representation](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#structured-content) and [server-side Code Mode](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/). Ordinary MCP clients can call the tools without a local JavaScript runtime. Keep reads and writes separately visible to the client. The sandbox receives selected records and returns a result or proposed actions. It has no callable writer. See [why the client sees separate tools and the guest receives selected arrays](cellar-code-mode.md#where-the-code-runs).
 
 1. A trusted Worker serves MCP over authenticated Streamable HTTP. It checks the authenticated owner and resolves the requested datasets. Read the revision and authorised projections together in one D1 batch. Apply the [review preconditions](#what-makes-a-review-stale) to both clients.
 2. For a program, load a fresh [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/api-reference/) with `globalOutbound: null`, no bindings and explicit resource limits. Pass only the authorised data as request content. Keep code separate from data. Bound both the validated snapshot and its transport size. Use [lossless compression](cellar-implementation-plan.md#09-rehearse-a-release-candidate) for larger snapshots before crossing the Worker boundary. Preserve one revision and all selected fields. Set CPU and timeout safeguards, limit invocation rate and cap output. For this single-owner cellar, tolerate [short overruns](cellar-code-mode.md#hosted-guest-limits) provided sustained computation is demonstrably terminated. Reject oversized responses while streaming them. Suppress raw console output. Treat returned JSON as untrusted. A failed program has no cellar effects. See [Code Mode alternatives](cellar-code-mode.md).

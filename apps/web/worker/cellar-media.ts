@@ -11,6 +11,7 @@ import {
   overtaken,
   nextSequence,
   publishSelection,
+  previousViews,
   selected,
 } from "./cellar-selection.ts";
 import { cellarEvidence as evidence, type BoozeDatabase } from "@chikachow/booze-db";
@@ -30,7 +31,7 @@ export type MediaContext = {
   images?: ImagesBinding | undefined;
 };
 type Row = typeof evidence.$inferSelect;
-export const photo = z.strictObject({
+const photo = z.strictObject({
   contentType: z.string(),
   size: z.int().positive().max(MAX_PHOTO_BYTES),
   digest: z.string(),
@@ -53,6 +54,14 @@ const retained = and(
   isNotNull(evidence.readyAt),
   isNull(evidence.withdrawnAt),
 );
+const supportedImageTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+]);
+
 // Check the body independently of the declared MIME type. No URL or original
 // filename participates in identity. Only ordered, bounded files enter storage.
 function matchesImage(type: string, bytes: Uint8Array) {
@@ -87,19 +96,29 @@ function matchesImage(type: string, bytes: Uint8Array) {
   }
 }
 
+// Native files arrive as bounded bytes. Keep the same photo interface as
+// multipart files without copying a full batch into Files and back.
+type Photo = Pick<File, "type" | "size" | "arrayBuffer">;
+export function downloadedPhoto(bytes: Uint8Array<ArrayBuffer>): Photo {
+  for (const type of supportedImageTypes) {
+    if (matchesImage(type, bytes))
+      return { type, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
+  }
+  throw new ChangeError("invalid");
+}
+
 export async function stagePhotos(
   ctx: MediaContext,
   requestId: string,
-  files: File[],
+  files: Photo[],
   parent: string | null = null,
   purpose: "retain" | "find" = "retain",
   guide?: CapturePlan,
   {
-    authority,
+    origin = "browser",
     readerAvailable = true,
-  }: { authority?: ReturnType<typeof sql>; readerAvailable?: boolean } = {},
+  }: { origin?: "codex" | "browser"; readerAvailable?: boolean } = {},
 ): Promise<{ captureId: string; evidenceIds: string[]; selection?: z.infer<typeof selection> }> {
-  const origin = authority ? "codex" : "browser";
   const details = await manifest(files, parent, purpose, requestId, origin, guide);
   const { db, scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
@@ -115,55 +134,57 @@ export async function stagePhotos(
   if (typeof captureId !== "string") throw new ChangeError("unavailable");
   verifyManifest(rows, details);
   if (rows.some((row) => row.withdrawnAt !== null)) throw new ChangeError("unavailable");
-  for (const [i, row] of rows.entries()) {
-    const file = files[i];
-    if (file && row.readyAt === null) await savePhoto(ctx, row, file);
-  }
-  await publish(captureId);
+  // A published retry remains valid even after another selection.
+  const published = rows.every((r) => r.readyAt !== null) ? rows : await publish(captureId);
   async function publish(targetId: string) {
-    // The whole upload becomes visible together. Expiry wins by withdrawing
-    // the entire unfinished request before aborting any registered uploads.
-    if (rows.some((row) => row.readyAt === null)) {
-      try {
-        if (authority) await requireOpen(ctx.bucket);
-        if (guide) {
-          const valid =
-            purpose === "find"
-              ? sql`unixepoch('subsec')*1000<=${Number.parseInt(requestId.slice(0, 13).replace("-", ""), 16) + 900000}`
-              : sql`1`;
-          // The manifest records the requested plan. Only publication decides
-          // whether this browser upload can also start a reading.
-          await publishSelection(
-            ctx,
-            readerAvailable ? guide : { ...guide, mode: "keep" },
-            origin,
-            targetId,
-            rows.map((r) => r.id),
-            fingerprint,
-            sql`${valid} and ${authority ?? sql`1`}`,
-          );
-        } else
-          await db.batch([
-            cellarPermissionGuard(db, scope, sql`${head(scope.siteId, targetId)} is null`),
-            db
-              .update(evidence)
-              .set({ readyAt: sql`CURRENT_TIMESTAMP`, uploadId: null })
-              .where(and(lookup, pending)),
-            db
-              .update(evidence)
-              .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
-              .where(and(overtaken(scope.siteId, targetId), sql`not (${latestReading})`)),
-          ]);
-      } catch (error) {
-        if ((await find()).some((r) => r.readyAt === null)) {
-          if ((await selected(ctx, targetId))?.version !== (guide?.version ?? undefined))
-            throw new ChangeError("stale");
-          throw error;
-        }
+    try {
+      const previous =
+        guide && parent !== null ? await previousViews(ctx, parent, guide, files.length) : [];
+      for (const [i, row] of rows.entries()) {
+        const file = files[i];
+        if (file && row.readyAt === null) await savePhoto(ctx, row, file);
       }
+      if (origin === "codex") await requireOpen(ctx.bucket);
+      if (guide) {
+        const valid =
+          purpose === "find"
+            ? sql`unixepoch('subsec')*1000<=${Number.parseInt(requestId.slice(0, 13).replace("-", ""), 16) + 900000}`
+            : sql`1`;
+        // The manifest records the requested plan. Only publication decides
+        // whether this browser upload can also start a reading.
+        await publishSelection(
+          ctx,
+          readerAvailable ? guide : { ...guide, mode: "keep" },
+          origin,
+          targetId,
+          previous,
+          rows.map((r) => r.id),
+          fingerprint,
+          valid,
+        );
+      } else
+        await db.batch([
+          cellarPermissionGuard(db, scope, sql`${head(scope.siteId, targetId)} is null`),
+          db
+            .update(evidence)
+            .set({ readyAt: sql`CURRENT_TIMESTAMP`, uploadId: null })
+            .where(and(lookup, pending)),
+          db
+            .update(evidence)
+            .set({ withdrawnAt: sql`CURRENT_TIMESTAMP` })
+            .where(and(overtaken(scope.siteId, targetId), sql`not (${latestReading})`)),
+        ]);
+    } catch (error) {
+      const current = await find();
+      if (current.some((r) => r.readyAt === null)) {
+        if ((await selected(ctx, targetId))?.version !== (guide?.version ?? undefined))
+          throw new ChangeError("stale");
+        throw error;
+      }
+      return current;
     }
+    return find();
   }
-  const published = await find();
   if (
     published.length !== files.length ||
     published.some((r) => r.readyAt === null || r.withdrawnAt !== null)
@@ -177,20 +198,19 @@ export async function stagePhotos(
   };
 }
 
-export function verifyManifest(rows: Row[], details: string[]): void {
+function verifyManifest(rows: Row[], details: string[]): void {
   if (
     rows.length !== details.length ||
     rows.some((row, i) => {
       if (row.detailsJson === null) return true;
       const stored = z.record(z.string(), z.unknown()).parse(JSON.parse(row.detailsJson));
       delete stored["selection"];
-      delete stored["grant"];
       return JSON.stringify(stored) !== details[i];
     })
   )
     throw new ChangeError("retryConflict");
 }
-export async function reservePhotos(
+async function reservePhotos(
   { db, scope }: MediaContext,
   fingerprint: string,
   details: string[],
@@ -248,7 +268,7 @@ export async function reservePhotos(
   return { rows, lookup, find };
 }
 
-async function savePhoto(ctx: MediaContext, row: Row, file: File) {
+async function savePhoto(ctx: MediaContext, row: Row, file: Photo) {
   const { bucket, db, scope } = ctx;
   const key = objectKey(row);
   const target = and(inPersonalCellar(scope, evidence.siteId), eq(evidence.id, row.id), pending);
@@ -395,7 +415,6 @@ export async function expireUploads(
     .update(evidence)
     .set({
       withdrawnAt: sql`CURRENT_TIMESTAMP`,
-      detailsJson: sql`json_remove(details_json,'$.grant')`,
     })
     .where(
       and(
@@ -513,15 +532,7 @@ async function finishRemoval({ db, scope, bucket }: MediaContext, id?: string) {
   }
 }
 
-const supportedImageTypes = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/heic",
-  "image/heif",
-]);
-
-function validateCaptureFiles(files: readonly File[]): void {
+function validateCaptureFiles(files: readonly Photo[]): void {
   if (files.length === 0)
     throw new HTTPException(400, { message: "At least one image is required" });
   if (files.length > 4) throw new HTTPException(400, { message: "Choose up to 4 images" });
@@ -554,7 +565,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 async function manifest(
-  files: File[],
+  files: Photo[],
   parent: string | null,
   purpose: "retain" | "find",
   requestId: string,

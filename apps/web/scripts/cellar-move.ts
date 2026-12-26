@@ -472,8 +472,6 @@ try {
     vars: {
       CELLAR_SITE_ID: "home",
       CELLAR_OWNER_SUBJECT: "dev:" + owner,
-      // Only the cross-client transfer rehearsal needs upload grants.
-      ...(withBrowser && !browserOnly ? { CELLAR_DIRECT_UPLOAD: "enabled" } : {}),
     },
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
   });

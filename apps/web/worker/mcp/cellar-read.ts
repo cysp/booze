@@ -1,10 +1,4 @@
-import {
-  applyMediaCommand,
-  prepareWithoutReader,
-  retain,
-  mediaCommand,
-  type MediaAccess,
-} from "../cellar-upload.ts";
+import { retain, retainLookup, type Media } from "../cellar-media-api.ts";
 import { readingRequest, requestReading } from "../cellar-reading.ts";
 import { captureReview, reviewQuery } from "../cellar-review.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -114,7 +108,8 @@ function writeForm(form: z.ZodObject) {
 }
 const stockWrite = z.union([programWrite, guidedWrite]);
 const stockForms = stockWrite.options.map((form) => writeForm(form));
-function writeSchema(media?: z.ZodType<z.infer<typeof mediaCommand>>) {
+type MediaAccess = Media & { origin: string };
+function writeSchema(media?: typeof retain) {
   const photos = media && z.strictObject({ media });
   const input = z
     .strictObject({
@@ -135,13 +130,6 @@ function writeSchema(media?: z.ZodType<z.infer<typeof mediaCommand>>) {
 }
 const stockOnly = writeSchema();
 const withRetention = writeSchema(retain);
-const uploadWithoutReader = writeSchema(z.union([retain, prepareWithoutReader]));
-const withUpload = writeSchema(mediaCommand);
-function writeInput(media?: MediaAccess) {
-  if (!media) return stockOnly;
-  if (!media.directUpload) return withRetention;
-  return media.workflow ? withUpload : uploadWithoutReader;
-}
 const recognise = readingRequest.omit({ recogniseLabels: true }).required();
 const readOnlyInput = readSchema(false);
 const readerWriterInput = readSchema(true);
@@ -280,9 +268,6 @@ export function registerCellarTools(
           (media
             ? "For photos already in Booze, check review first. Keep a temporary lookup only on explicit request with media:{retain:captureId}. Media commands never add stock. "
             : "") +
-          (media?.directUpload === true
-            ? "For explicit photo approval use media.prepare with only the helper manifest. Confirm views, destination, retention and reading first. Never send paths, proof or bytes here. Check review.uploadId on uncertainty. Media is separate from adding stock. "
-            : "") +
           "For a guided addition or identification use intake with requestId and expectedRevision. Group once per beverage. Nest bottles with quantity and optional volumeMl for add, or exact unassigned bottleIds for identify. Cite source per subset. When interpreting retained photos yourself, only use an intact selection (requiresSelection false). Pin review.version ?? review.reading?.id ?? review.evidenceIds[0] as selectionVersion on each group relying on them. Supply beverage for every group. Use null only to add deliberately unidentified stock. A photo alone never authorises stock. For other changes use code. " +
           `Return an ordered array from a JS function over selected arrays. Use a fresh requestId UUID and observed expectedRevision. Up to 32 mutations including one extra for each linked annotation. Example with datasets: [] — () => [{kind:"create",type:"beverage",fields:{name:"DASSAI 23"}},{kind:"create",type:"bottle",fields:{beverageId:{created:0},netContent:{value:720,unitCode:"MLT"}}}]. Creates have no IDs. {created:i} references earlier creations by zero-based index.
 
@@ -297,11 +282,11 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           readOnlyHint: false,
           destructiveHint: true,
           idempotentHint: true,
-          openWorldHint: media?.directUpload === true,
+          openWorldHint: false,
         },
-        inputSchema: writeInput(media),
+        inputSchema: media ? withRetention : stockOnly,
         outputSchema: z.strictObject({
-          ...(media ? { media: z.json().optional() } : {}),
+          ...(media ? { media: z.strictObject({ captureId: z.uuid() }).optional() } : {}),
           operationId: z.string().nullable(),
           revision: z.string(),
           changed: z.int().nonnegative(),
@@ -319,7 +304,7 @@ Create note, assessment or observation with body fields and subject:{type,id}. N
           const structuredContent =
             input.media !== undefined && media
               ? {
-                  media: await applyMediaCommand(media, mediaCommand.parse(input.media)),
+                  media: await retainLookup(media, retain.parse(input.media).retain),
                   operationId: null,
                   revision: (await read([])).revision,
                   changed: 0,

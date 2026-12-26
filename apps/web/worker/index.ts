@@ -14,7 +14,6 @@ export type CellarBindings = ProgramBindings &
     IMAGE_BUCKET: R2Bucket;
     CELLAR_READING_WORKFLOW?: ReadingWorkflow;
     IMAGES?: ImagesBinding;
-    CELLAR_DIRECT_UPLOAD?: string;
     CELLAR_OWNER_SUBJECT: string;
     CELLAR_SITE_ID: string;
   };

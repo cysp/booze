@@ -34,22 +34,3 @@ export function freshLookup(id: string, now = Date.now()): boolean {
   const age = now - Number.parseInt(id.slice(0, 13).replace("-", ""), 16);
   return z.uuidv7().safeParse(id).success && age >= -60000 && age <= 900000;
 }
-
-export const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-export const approval = z.strictObject({
-  requestId: z.uuid(),
-  challenge: digest,
-  captureId: z.uuid().nullable(),
-  purpose: z.enum(["retain", "find"]),
-  plan: capturePlan,
-  files: z
-    .array(
-      z.strictObject({
-        digest,
-        contentType: z.enum(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]),
-        size: z.int().positive().max(MAX_PHOTO_BYTES),
-      }),
-    )
-    .min(1)
-    .max(4),
-});

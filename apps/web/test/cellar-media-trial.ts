@@ -1,4 +1,4 @@
-import { prepareUpload } from "../scripts/cellar-upload.ts";
+import { pngs } from "./photos.ts";
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
@@ -262,47 +262,35 @@ export async function exerciseMedia(
     "Verified ordered photos, one reading, rejected review mismatch and fresh recovery of all six bottle IDs before retry.\n",
   );
 
-  const front = labels[0];
-  assert.ok(front);
-  const { prepare, send } = await prepareUpload(
-    { captureId: null, purpose: "retain", plan: { mode: "keep", version: null, append: false } },
-    [new File([new Uint8Array(front.buffer)], "front.png", { type: front.mimeType })],
-  );
-  const media = { prepare };
-  const approval = await call("cellar.write", { media });
-  assert.ok(approval.isError !== true, JSON.stringify(approval.content));
-  const { media: grant } = z
-    .object({ media: z.object({ requestId: z.uuid(), expires: z.int() }), changed: z.literal(0) })
-    .parse(approval.structuredContent);
-  assert.equal((await call("cellar.write", { media, ...write })).isError, true);
-  let uploads = 0;
-  // Discard the success response. Only a fresh authenticated client recovers the IDs.
-  await send(grant, async (_, init) => {
-    assert.equal(url.hostname, "127.0.0.1");
-    uploads += 1;
-    const response = await fetch(new URL("/api/cellar/transfer", url), init);
-    assert.ok(response.ok, response.status + " " + (await response.clone().text()));
-    return response;
+  // Discard the reply. A fresh client recovers both native views by upload ID.
+  const requestId = crypto.randomUUID();
+  const imported = await call("cellar.import_photos", {
+    requestId,
+    purpose: "retain",
+    photos: [1, 0].map((i) => ({
+      file_id: "file-" + i,
+      download_url: "https://sdmntprfixture.oaiusercontent.com/" + i,
+    })),
   });
-  const lookup = await call("cellar.read", { review: { uploadId: prepare.requestId } });
+  assert.ok(imported.isError !== true, JSON.stringify(imported.content));
+  const lookup = await call("cellar.read", { review: { uploadId: requestId } });
   const { result: batch } = z
     .object({
       result: z.object({
         status: z.literal("published"),
         captureId: z.uuid(),
-        evidenceIds: z.array(z.uuid()).length(1),
+        evidenceIds: z.array(z.uuid()).length(2),
         selection: z.object({ origin: z.literal("codex"), readingId: z.null() }),
       }),
     })
     .parse(lookup.structuredContent);
-  const image = await call("cellar.view_photo", {
-    evidenceId: batch.evidenceIds[0],
-    size: "original",
-  });
-  const originalBytes = z
-    .object({ type: z.literal("image"), data: z.string() })
-    .parse(image.content[0]);
-  assert.deepEqual(originalBytes.data, front.buffer.toString("base64"));
+  for (const [i, evidenceId] of batch.evidenceIds.entries()) {
+    const image = await call("cellar.view_photo", { evidenceId, size: "original" });
+    const nativeImage = z
+      .object({ type: z.literal("image"), data: z.string() })
+      .parse(image.content[0]);
+    assert.equal(nativeImage.data, pngs[1 - i]);
+  }
   assert.deepEqual(rows("select count(*) n from cellar_operations where revision>12"), [{ n: 0 }]);
   const [{ id: garage }] = z
     .tuple([z.object({ id: z.uuid() })])
@@ -345,7 +333,6 @@ export async function exerciseMedia(
       .toSorted()
       .map((id) => ({ id })),
   );
-  assert.equal(uploads, 1);
   assert.deepEqual(rows("select count(*) n from cellar_operations where capture_id is not null"), [
     { n: 2 },
   ]);
@@ -353,6 +340,6 @@ export async function exerciseMedia(
     { id: readingId },
   ]);
   process.stdout.write(
-    "Verified one approved transfer, exact original, no inference, browser addition of six in Garage and MCP recovery.\n",
+    "Verified native import, two exact ordered originals, no inference, browser addition of six in Garage and MCP recovery.\n",
   );
 }

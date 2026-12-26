@@ -3,6 +3,17 @@ import worker, { serveCellar, type CellarBindings } from "../index.ts";
 import type { LabelReader } from "../cellar-reading.ts";
 import { CellarReadingWorkflow } from "../cellar-reading-workflow.ts";
 import { labelExtractionFixture } from "../../test/label-extraction.ts";
+import { pngs } from "../../test/photos.ts";
+// Only this isolated entry point replaces outbound networking.
+globalThis.fetch = async (input) => {
+  const i = pngs.findIndex(
+    (_, index) =>
+      input instanceof URL && input.href === "https://sdmntprfixture.oaiusercontent.com/" + index,
+  );
+  const png = pngs[i];
+  if (png === undefined) throw new Error("Unexpected outbound request");
+  return new Response(Uint8Array.from(atob(png), (c) => c.codePointAt(0) ?? 0));
+};
 // No provider token or external inference is used in this trial.
 export class TrialReading extends CellarReadingWorkflow {
   protected override readonly read: LabelReader = async (images) => {

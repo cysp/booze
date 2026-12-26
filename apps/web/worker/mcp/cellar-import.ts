@@ -1,0 +1,121 @@
+import { HTTPException } from "hono/http-exception";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { freshLookup, MAX_PHOTO_BYTES, uploadReceipt } from "../../shared/cellar-capture.ts";
+import { readBodyBytes } from "../api/request-body.ts";
+import { ChangeError } from "../cellar-effects.ts";
+import { downloadedPhoto, stagePhotos, type MediaContext } from "../cellar-media.ts";
+import { requireOpen } from "../maintenance.ts";
+
+const input = z.strictObject({
+  requestId: z.uuid(),
+  purpose: z.enum(["find", "retain"]),
+  photos: z
+    .array(
+      z.strictObject({
+        file_id: z.string().min(1),
+        download_url: z.string().min(1),
+        file_name: z.string().optional(),
+        mime_type: z.string().optional(),
+      }),
+    )
+    .min(1)
+    .max(4),
+  target: z
+    .strictObject({
+      captureId: z.uuid(),
+      version: z.uuid().nullable(),
+      action: z.enum(["append", "replace"]),
+    })
+    .optional(),
+});
+
+// MCP callers can supply their own arguments. File metadata is not proof
+// of origin. Fetch only from the observed OpenAI download host family.
+function downloadUrl(value: string) {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.hash ||
+    !/^sdmntpr[a-z0-9]+\.oaiusercontent\.com$/u.test(url.hostname)
+  )
+    throw new ChangeError("invalid");
+  return url;
+}
+
+async function download(url: URL, signal: AbortSignal) {
+  const response = await fetch(url, { redirect: "manual", signal });
+  if (response.status !== 200) throw new ChangeError("unavailable");
+  if (Number(response.headers.get("content-length")) > MAX_PHOTO_BYTES)
+    throw new ChangeError("limit");
+  return downloadedPhoto(await readBodyBytes(response, MAX_PHOTO_BYTES));
+}
+
+export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?: RateLimit): void {
+  server.registerTool(
+    "cellar.import_photos",
+    {
+      title: "Import selected photos into Booze",
+      description:
+        "Import only owner-selected conversation photos into Booze, in order (1–4, 8 MiB each). When visible facts suffice, skip unless the owner asks to keep photos. Use native file references only. Never construct or repeat links. Use find for an authorised temporary 24h lookup with a fresh UUIDv7 requestId (15 min), retain only on explicit request with a fresh UUID. Omit target for new photos. For a retained capture, use the reviewed version (null for unversioned). Append only new angles or explicitly replace the selection, up to four total. A change supersedes any current reading. No recognition or stock change. On uncertainty check cellar.read review:{uploadId:requestId} before retrying. If native files are unavailable, use the browser picker.",
+      _meta: { "openai/fileParams": ["photos"] },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: true,
+        idempotentHint: true,
+      },
+      inputSchema: input,
+      outputSchema: uploadReceipt,
+    },
+    async ({ requestId, purpose, photos, target }, { signal }) => {
+      const batch = new AbortController();
+      try {
+        if (
+          (purpose === "find" && (target || !freshLookup(requestId))) ||
+          (target?.action === "append" && (target.version === null || photos.length === 4)) ||
+          new Set(photos.map((p) => p.file_id)).size !== photos.length
+        )
+          throw new ChangeError("invalid");
+        const urls = photos.map((p) => downloadUrl(p.download_url));
+        if (limit && !(await limit.limit({ key: "cellar-import" })).success)
+          throw new ChangeError("limit");
+        const deadline = AbortSignal.any([signal, batch.signal, AbortSignal.timeout(15000)]);
+        const files = await Promise.all(urls.map(async (url) => download(url, deadline)));
+        await requireOpen(ctx.bucket);
+        deadline.throwIfAborted();
+        const structuredContent = await stagePhotos(
+          ctx,
+          requestId,
+          files,
+          target?.captureId ?? null,
+          purpose,
+          {
+            mode: "keep",
+            append: target?.action === "append",
+            version: target?.version ?? null,
+          },
+          { origin: "codex" },
+        );
+        return {
+          structuredContent,
+          content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+        };
+      } catch (cause) {
+        // Never include upstream errors, signed links or file metadata in replies.
+        batch.abort();
+        const error =
+          cause instanceof ChangeError
+            ? cause.message
+            : cause instanceof HTTPException && cause.status === 413
+              ? "limit"
+              : "unavailable";
+        return { isError: true, content: [{ type: "text", text: JSON.stringify({ error }) }] };
+      }
+    },
+  );
+}

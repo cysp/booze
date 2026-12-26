@@ -7,6 +7,13 @@ const maximumJsonBytes = 512 * 1024;
 // Enforce the limit while reading, including requests without Content-Length.
 // The same bound covers HTTP catalogue writes and MCP JSON-RPC messages.
 export async function readRequestBytes(request: Request): Promise<Uint8Array<ArrayBuffer>> {
+  return readBodyBytes(request, maximumJsonBytes);
+}
+
+export async function readBodyBytes(
+  request: Request | Response,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = request.body?.getReader();
@@ -21,9 +28,14 @@ export async function readRequestBytes(request: Request): Promise<Uint8Array<Arr
         throw new HTTPException(400, { message: "Request body must contain bytes" });
       }
       size += chunk.byteLength;
-      if (size > maximumJsonBytes) {
+      if (size > limit) {
         void cancelReader(reader);
-        throw new HTTPException(413, { message: "JSON request must not exceed 512 KiB" });
+        throw new HTTPException(413, {
+          message:
+            request instanceof Request
+              ? "JSON request must not exceed 512 KiB"
+              : "Photo exceeds byte limit",
+        });
       }
       chunks.push(chunk);
     }
