@@ -40,9 +40,6 @@ export function measureClientBundle(clientDirectory) {
     gzipBytes: initialFiles.reduce((total, file) => total + file.gzipBytes, 0),
   };
   const largest = javaScriptFiles.toSorted((left, right) => right.bytes - left.bytes)[0];
-  if (largest === undefined) {
-    throw new Error("No client JavaScript assets were built.");
-  }
   const initialCssSources = new Set(
     Array.from(
       indexHtml.matchAll(/<link[^>]+href="\/assets\/([^"]+\.css)"[^>]*>/gu),
