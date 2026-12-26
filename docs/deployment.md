@@ -34,7 +34,7 @@ pnpm exec cf deploy --prebuilt --no-provision --dry-run
 
 Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/scripts/cellar-move.ts) uses a private temporary database, bucket, fixture reader, SDK client and browser build without a Clerk key. It exercises the Worker with and without recognition, whole-cellar reads and guest isolation. No legacy server or Codex process is required. The release itself requires Clerk credentials. Test hosted changes only with separate authorisation and isolated bindings.
 
-Refresh MCP discovery in each client without executing a live write. Check that `cellar.import_photos` exposes `photos` via `openai/fileParams`, that `cellar.write` offers only `retain` for media and that `cellar.recognise` appears only with a configured reader in writable mode. Check the [native import procedure](guided-intake.md#direct-transfer-from-codex) against the connected instructions. Use the picker when native references are unavailable. Disclose the recognition provider before requesting a reading.
+Refresh MCP discovery in each client without executing a live write. Expect [six tools](cellar-mcp-design.md#mcp-tools) in writable mode with a reader. Check that `cellar.import_photos` declares `photos` via `openai/fileParams` and defaults to temporary Find. Retention uses `cellar.keep_photos`. Only `cellar.read` accepts code. Verify `cellar.write` takes explicit actions and `cellar.recognise` is absent without a reader. Check the [native import procedure](guided-intake.md#direct-transfer-from-codex) against the connected instructions. Use the picker when native references are unavailable. Disclose the recognition provider before requesting a reading.
 
 ### Physical phone trial
 
@@ -77,6 +77,8 @@ When a change affects loading, compare the base and proposed production builds i
 
 ## Release sequence
 
+For the [one-writer cutover](cellar-implementation-plan.md#12-one-cellar-write-path), finish pending saves and refresh browser tabs and MCP discovery. Check the operation log and stock before repeating any uncertain old request. Keep the existing tables, fingerprints, claims and files. Older clients and workers can misinterpret the new write and retention rules. After the first new save or Keep, use [maintenance](#maintenance-window) to reconcile and fix forward if needed.
+
 Routine releases use the existing D1 and R2 data in place. The [completed switch](cellar-implementation-plan.md#10-switch-once-and-retire-old-paths) is recorded separately. Never rerun the conversion or deploy a historical writer over the current cellar.
 
 Before merging, review the diff and CI at the proposed commit. For data changes, verify [migration lineage](#d1-migration-lineage) and prepare a [recovery point](#recovery-preparation). Migrations run while the previous Worker can still serve traffic. Arrange [maintenance](#maintenance-window) when a change requires writers to stop or the old Worker cannot safely use the migrated schema.
@@ -91,7 +93,7 @@ Verify the job actually deployed the intended commit and check the serving versi
 
 Compare the [source](../apps/web/cloudflare.config.ts), generated manifest and the live Worker’s Cron Triggers in Cloudflare. Expect one trigger, `9 * * * *` UTC, at minute nine of each hour. After a schedule change, check the next scheduled invocation for success and inspect outstanding work if it fails. A manual invocation can delete expired files.
 
-Browser recognition starts immediately. The [scheduled handler](../apps/web/worker/index.ts) retries pending reading launches, finishes requested removals and cleans up abandoned uploads and temporary lookups older than 24 hours. Cleanup is batched. Published retained originals are excluded from expiry.
+An authorised browser reading can start at publication. The [scheduled handler](../apps/web/worker/index.ts) retries pending reading launches, finishes requested removals and cleans up abandoned uploads and temporary lookups older than 24 hours. Cleanup is batched. Temporary selections expire about a day after the latest added photo. A new reading of already-kept photos gets a day from the first request, including retries. Kept originals and retained readings survive cleanup.
 
 ## Maintenance window
 
@@ -107,7 +109,7 @@ Use the [maintenance gate](../apps/web/worker/maintenance.ts) only for an approv
 
 Only after full closure, drain, backup and deployment checks, replace the zero-byte `maintenance/closed` object with a zero-byte object at the **same key** carrying R2 custom metadata `mode=verify`. Never delete between modes. Confirm the write completed and [read back the metadata](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) via the private binding. Require the exact value. Missing metadata, other values, nonempty objects and failed reads keep service closed. An absent object means open. Stop and reconcile any uncertain write before another transition.
 
-This mode admits discovery and ordinary authenticated owner reads, including private data and photo bytes. Browser saves, uploads, recognition requests and source changes receive 503. The MCP server omits its write, import and recognition tools and preview input, so even cached write calls fail. Scheduled recovery returns without running. The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) throws on blocked steps, including failure recording. [Retries can run out](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/). Reconcile the actual Workflow state against D1 after drain and before reopening. Already admitted work must have drained first. To abort, overwrite the key with the plain closure marker and repeat the denial checks. To reopen, finish step 5 above.
+This mode admits discovery and ordinary authenticated owner reads, including private data and photo bytes. Browser saves, uploads, recognition requests and source changes receive 503. The MCP server exposes only ordinary `cellar.read` and `cellar.view_photo`. Even cached write calls fail. Scheduled recovery returns without running. The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) throws on blocked steps, including failure recording. [Retries can run out](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/). Reconcile the actual Workflow state against D1 after drain and before reopening. Already admitted work must have drained first. To abort, overwrite the key with the plain closure marker and repeat the denial checks. To reopen, finish step 5 above.
 
 ## D1 migration lineage
 
@@ -151,6 +153,8 @@ The `booze-owner-v1` directory contains `cellar.json`, `originals/` and a final 
 Use the paired D1 and R2 backup below for recovery. The portable archive omits sign-in subjects, retry state, multipart handles and provider diagnostics.
 
 ## Recovery preparation
+
+Before freezing a permanent recovery copy, apply the [rehearsal’s unsettled-media check](../apps/web/scripts/rehearse-recovery.ts) to the source. A completed reading can still be temporary after every job has finished. Let temporary photos and unkept readings expire, or Keep the specific selection at the owner’s request. Resolve unfinished uploads, removals and reading launches. Recheck after the [maintenance drain](#maintenance-window). A direct database backup includes every row, even those excluded from the portable archive.
 
 Before a data-changing release, keep a D1 export, its recovery bookmark and the matching R2 objects and metadata in a new private backup directory outside Git. From the repository root, capture the remote Time Travel bookmark while writes are frozen.
 

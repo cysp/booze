@@ -20,7 +20,7 @@ Use the authority for the particular fact being compared. [VIVC](https://www.jul
 
 **One record per drink or distinct release.** Share a beverage record when the owner wants the same description, identity corrections and release-specific assessments to apply to the linked bottles. Keep a separately marketed edition distinct when sharing would mislead. Leave unresolved bottles linked to their evidence while the identity is uncertain. A category, similar title or missing qualifier cannot establish equivalence.
 
-Mainline's [wine identity check](https://github.com/cysp/booze/blob/fc65af6f50ea9a8d445c17248584c6ce487c1926/apps/web/shared/wine-identity.ts#L29) asks for a winery or brand and a designation, appellation or grape. The [bottle schema](../packages/db/src/schema.ts#L312) requires a wine reference and defaults the volume to 750 mL. Neither constraint works as a universal intake rule. A shared entry needs a meaningful description. A product name alone can suffice. No fixed combination of brand, producer, variety, region, classification or vintage is required. If the owner cannot describe the drink yet, record the physical stock without a beverage link. Keep a partial reading with the evidence. Suggesting an existing match requires [positive distinguishing evidence](cellar-mcp-design.md#recognise-a-repeat-or-find-a-bottle).
+The [catalogue and stock fields](../apps/web/shared/cellar-change.ts) allow an unknown identity or size. A shared entry needs a meaningful description. A product name alone can suffice. No fixed combination of brand, producer, variety, region, classification or vintage is required. If the owner cannot describe the drink yet, record the physical stock without a beverage link. Keep a partial reading only when the owner chooses to [retain it with its views](guided-intake.md#temporary-find). Suggesting an existing match requires [positive distinguishing evidence](cellar-mcp-design.md#recognise-a-repeat-or-find-a-bottle).
 
 ### What to store
 
@@ -80,7 +80,7 @@ Liv-ex offers a [database download](https://www.liv-ex.com/lwin/) and [publishes
 
 For example, a correction from “2018” to “2019” can cite the back-label photograph of one bottle. That trail explains the correction. Whether it applies to the rest of a mixed case, and whether the catalogue should accept it, remain separate questions.
 
-The [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) separates the body of an annotation from its target and allows a selector to identify a region of an image. A common structure for observations, assessments and notes can borrow this distinction. The photograph is the target of a transcription. A beverage is the target of a critic's assessment. The [proposed shared structure](cellar-mcp-design.md#which-records-need-their-own-lifetime) still needs local validation for units, stock consequences, attribution and instruction authority.
+The [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) separates the body of an annotation from its target and allows a selector to identify a region of an image. A common structure for observations, assessments and notes can borrow this distinction. The photograph is the target of a transcription. A beverage is the target of a critic's assessment. The [shared annotation structure](cellar-mcp-design.md#which-records-need-their-own-lifetime) preserves attribution and subjects. An observation can record a count of zero without changing stock. Stored text never authorises an action.
 
 ## Field and event semantics
 
