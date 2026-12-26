@@ -1,4 +1,4 @@
-import { lookupId, MAX_PHOTO_BYTES } from "../shared/cellar-capture.ts";
+import { lookupId, MAX_CAPTURE_FILES, MAX_PHOTO_BYTES } from "../shared/cellar-capture.ts";
 import { searchFor } from "./cellar-search.ts";
 import { guidance } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
@@ -6,7 +6,6 @@ import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
 import { fresh, group, manualSelection, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
-import { MAX_CAPTURE_FILES } from "./capture-files.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
 const readingSchema = z.object({

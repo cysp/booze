@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { beverageDetails } from "../shared/cellar-facts.ts";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { selection, type uploadReceipt } from "../shared/cellar-capture.ts";
+import { MAX_CAPTURE_FILES, selection, type uploadReceipt } from "../shared/cellar-capture.ts";
 import { guidance } from "../shared/cellar-match.ts";
 import { inPersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
@@ -230,7 +230,7 @@ function availableViews(
   if (!ids) {
     const intact =
       photos.length > 0 &&
-      photos.length <= 4 &&
+      photos.length <= MAX_CAPTURE_FILES &&
       photos.every((p) => !p.withdrawn && p.batch === photos[0]?.batch);
     return { evidenceIds: intact ? photos.map((p) => p.id) : [], requiresSelection: !intact };
   }

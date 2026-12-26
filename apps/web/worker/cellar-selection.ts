@@ -1,6 +1,11 @@
 import { sql, type SQL } from "drizzle-orm";
 import { cellarEvidence as evidence, type BoozeDatabase } from "@chikachow/booze-db";
-import { selection, type CapturePlan, type lookupWindow } from "../shared/cellar-capture.ts";
+import {
+  MAX_CAPTURE_FILES,
+  selection,
+  type CapturePlan,
+  type lookupWindow,
+} from "../shared/cellar-capture.ts";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { cellarPermissionGuard, inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
@@ -82,7 +87,7 @@ export async function previousViews(
   if ((prior?.version ?? null) !== plan.version || (plan.append && !prior))
     throw new ChangeError("stale");
   const previous = plan.append && prior ? prior.ids : [];
-  if (previous.length + count > 4) throw new ChangeError("invalid");
+  if (previous.length + count > MAX_CAPTURE_FILES) throw new ChangeError("invalid");
   return previous;
 }
 
@@ -113,7 +118,7 @@ export async function publishSelection(
   const { siteId, userId: ownerId } = scope;
   const active = [...previous, ...ids];
   const version = ids[0];
-  if (version === undefined || active.length > 4) throw new ChangeError("invalid");
+  if (version === undefined || active.length > MAX_CAPTURE_FILES) throw new ChangeError("invalid");
   const readingId = plan.mode === "keep" ? null : crypto.randomUUID();
   const value = selection.parse({ ids: active, readingId, origin });
   const expected = sql`${head(siteId, capture)} is ${plan.version} and ${valid}
