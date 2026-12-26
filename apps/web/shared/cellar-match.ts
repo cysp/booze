@@ -1,20 +1,5 @@
 import type { CellarData } from "./cellar.ts";
 type Beverage = Pick<CellarData["beverages"][number], "id" | "name" | "details">;
-// Keep the transcript available without re-matching a settled catalogue choice.
-export function needsComparison(
-  subjects: readonly unknown[] | undefined,
-  groups?: readonly { beverage?: unknown }[],
-): boolean {
-  if (!subjects || subjects.length === 0) return false;
-  const choice = groups?.[0]?.beverage;
-  return !(
-    subjects.length === 1 &&
-    groups?.length === 1 &&
-    typeof choice === "string" &&
-    choice !== "" &&
-    choice !== "new"
-  );
-}
 export function catalogueTitle(v: Pick<Beverage, "name" | "details">): string {
   return [v.name, v.details?.vintage, v.details?.edition, v.details?.designation]
     .filter((x) => x !== undefined)

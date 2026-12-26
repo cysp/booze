@@ -58,7 +58,6 @@ function validateGroups(proposal: Proposal, linked: Linked[]) {
   const eligible = identifiable(linked);
   let cost = 0;
   for (const { beverage, bottles } of proposal.groups) {
-    if (proposal.intent === "identify" && beverage === null) throw new ChangeError("invalid");
     if (beverage !== null && typeof beverage === "object") cost += 1;
     for (const part of bottles) {
       if (beverage === null && part.source) throw new ChangeError("invalid");

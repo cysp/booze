@@ -333,7 +333,7 @@ await test("Identify accepts only outstanding targets and never repeats the orig
   });
   const ack = await writeChange(writer, add);
   const ids = ack.created.map((c) => c.id);
-  const identify = (selection: string[], revision: string) =>
+  const identify = (selection: string[], revision: string, beverage: string | null = "wine") =>
     guidedWrite.parse({
       requestId: crypto.randomUUID(),
       expectedRevision: revision,
@@ -341,10 +341,11 @@ await test("Identify accepts only outstanding targets and never repeats the orig
         captureId,
         proposal: {
           intent: "identify",
-          groups: [{ beverage: "wine", bottles: [{ bottleIds: selection }] }],
+          groups: [{ beverage, bottles: [{ bottleIds: selection }] }],
         },
       },
     });
+  assert.throws(() => identify(ids, ack.revision, null), /beverage/u);
   await assert.rejects(writeChange(writer, identify([...ids, ...ids], ack.revision)), /invalid/u);
   const five = await writeChange(writer, identify(ids.slice(0, 5), ack.revision));
   assert.equal(five.changed, 5);
@@ -651,6 +652,18 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
     assert.doesNotMatch(text, /PRIVATE|effectsKey|bottleIds/u);
   }
   await handoff({ preview: largePreview });
+  await writeChange(
+    writer,
+    guidedWrite.parse({
+      ...preview,
+      intake: {
+        captureId,
+        proposal: { ...proposal, groups: groups.slice(0, 1) },
+        note: "PRIVATE " + "é".repeat(3500),
+      },
+    }),
+  );
+  await handoff({ review: { captureId } });
 });
 
 await test("manual identity binds the reviewed selection through preview and commit", async (t) => {

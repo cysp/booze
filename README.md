@@ -8,7 +8,7 @@ A personal beverage cellar with one inventory shared by Codex and the browser. E
 - **Browser** supports manual intake, camera and file upload, label recognition, review and stock changes independently. Upload new originals here. Codex can pick up retained submissions. A reading alone never adds a bottle.
 - **Access** requires one configured subject and existing site with sole ownership. Neither sign-in nor a tool call provisions a cellar.
 
-For a six-pack, start with one front label. Set the quantity and location while Booze reads it. Answer a question about the release, add another angle or save the review for later. Codex can continue a [guided review](docs/guided-intake.md) from a retained capture. A chat attachment stays in chat unless you also upload it through Booze.
+For a six-pack, start with one front label. Set the quantity and location while Booze reads it. Answer a question about the release or add another angle. If you pause, return to the same tab to continue editing. Codex can reopen the [retained photos and reading](docs/guided-intake.md), but unfinished choices stay in the tab. A chat attachment stays in chat unless you also upload it through Booze.
 
 See the [design](docs/cellar-mcp-design.md), [implementation checklist](docs/cellar-implementation-plan.md) and [release and recovery instructions](docs/deployment.md).
 

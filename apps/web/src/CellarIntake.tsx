@@ -193,7 +193,7 @@ function Group({
       <label>
         Identity
         <select
-          value={g.beverage ?? "unidentified"}
+          value={g.beverage ?? (identify ? "" : "unidentified")}
           onChange={(e) => {
             choose({ beverage: e.target.value === "unidentified" ? null : e.target.value });
           }}
@@ -361,12 +361,7 @@ function Group({
 
 function repeatChoice(draft: Cellar["draft"], review: ReturnType<typeof useLabelReview>) {
   // Free text may correct the reading. Leave the choice to the owner in that case.
-  if (
-    draft.note.trim() ||
-    (draft.instruction ?? "").trim() ||
-    review.notes.some((a) => a.kind === "note")
-  )
-    return null;
+  if (draft.note.trim() || (draft.instruction ?? "").trim() || review.notes.length > 0) return null;
   const candidate = review.choices.length === 1 ? review.choices[0]?.repeat : undefined;
   const region = review.result?.subjects?.[0]?.regions.find(
     (r) => r.image_index === review.choices[0]?.supportingView,
@@ -391,7 +386,10 @@ function addition(
     row.bottles.length !== 1 ||
     !bottle
   ) {
-    return { proposal: draft, undecided: draft.groups.some((g) => g.beverage === "") };
+    return {
+      proposal: draft,
+      undecided: draft.groups.some((g) => g.beverage === "" || (identify && g.beverage === null)),
+    };
   }
   const offer = repeatChoice(draft, review);
   if (!offer || draft.upload || row.search || bottle.source) {

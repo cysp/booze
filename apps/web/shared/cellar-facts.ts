@@ -72,7 +72,6 @@ export const labelSubject = z.strictObject({
 });
 const identity = z.union([
   wording,
-  z.null(),
   z.strictObject({
     name: wording,
     details: beverageDetails
@@ -81,11 +80,11 @@ const identity = z.union([
   }),
 ]);
 const source = z.strictObject({ readingId: z.uuid(), region: labelRegion }).optional();
-function groups<T extends z.ZodType>(part: T) {
+function groups<I extends z.ZodType, T extends z.ZodType>(beverage: I, part: T) {
   return z
     .array(
       z.strictObject({
-        beverage: identity,
+        beverage,
         selectionVersion: z.uuid().optional(),
         bottles: z.array(part).min(1).max(32),
       }),
@@ -98,6 +97,7 @@ export const proposal = z.discriminatedUnion("intent", [
     intent: z.literal("add"),
     locationId: wording.nullable(),
     groups: groups(
+      identity.nullable(),
       z.strictObject({
         quantity: z.int().min(1).max(32),
         volumeMl: z.number().positive().optional(),
@@ -107,7 +107,10 @@ export const proposal = z.discriminatedUnion("intent", [
   }),
   z.strictObject({
     intent: z.literal("identify"),
-    groups: groups(z.strictObject({ bottleIds: z.array(wording).min(1).max(32), source })),
+    groups: groups(
+      identity,
+      z.strictObject({ bottleIds: z.array(wording).min(1).max(32), source }),
+    ),
   }),
 ]);
 export type Proposal = z.infer<typeof proposal>;
