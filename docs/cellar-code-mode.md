@@ -1,16 +1,16 @@
 # Cloudflare Code Mode for a private cellar
 
-Updated 23 December 2026. The [Codex cellar design](cellar-mcp-design.md#cloudflare-implementation) uses a Dynamic Worker for computation over selected datasets. A separate trusted host commits validated changes.
+Updated 26 December 2026. The [Codex cellar design](cellar-mcp-design.md#cloudflare-implementation) uses a Dynamic Worker for computation over selected datasets. A separate trusted host commits validated changes.
 
 ## Where the code runs
 
 **Q279. Keep whole-cellar computation in Booze.** Codex can use native Code Mode to discover fields, prepare a self-contained function and combine compact replies. The function runs inside Booze. A count should cross the client boundary as a count. The [local comparison](cellar-implementation-plan.md#local-phase-01-evidence) shows why the distinction matters even when the model sees only the summary. No client flag, raw snapshot endpoint or second execution path is required.
 
-### Why three tools
+### Why separate tools
 
-[Cloudflare](https://developers.cloudflare.com/agents/tools/codemode/#choose-between-code-mode-and-direct-tool-calls) recommends direct calls for simple fixed operations and code for composition. We use both. We depart from the [single-tool wrapper](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/) by exposing three distinct capabilities. A read can compute or preview. A write can commit. Viewing returns an image outside the guest. A single outer tool would give the client one set of annotations for all three. The wrapper also leaves approval to the host. Keeping effects visible follows [OpenAI’s guidance on permissions and confirmation](https://developers.openai.com/plugins/plan/tools). Booze still has to check access and validate effects. A review key binds the proposed outcome and cannot prove human approval.
+[Cloudflare](https://developers.cloudflare.com/agents/tools/codemode/#choose-between-code-mode-and-direct-tool-calls) recommends direct calls for simple fixed operations and code for composition. We use both. We depart from the [single-tool wrapper](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/) by exposing [separate tools](cellar-mcp-design.md#mcp-tools) for actions with different effects. A read can compute or preview. A write can commit. Photo viewing, importing files and sending photos for recognition each cross a different boundary. A single outer tool would give the client one set of annotations for all of them. The wrapper also leaves approval to the host. Keeping effects visible follows [OpenAI’s guidance on permissions and confirmation](https://developers.openai.com/plugins/plan/tools). Booze still has to check access and validate effects. A review key binds the proposed outcome and cannot prove human approval.
 
-The browser already requests recognition after upload and supports retry. Starting another reading through MCP could duplicate inference and supersede a result being reviewed. Codex can inspect an existing reading and the retained photographs independently.
+The browser can request recognition during upload. Codex imports only the selected files and can use visible facts directly. For an authorised reading, it checks the capture first and reuses pending or ready results. Only a new reading sends the selected photos to a provider.
 
 The other departure is that the function receives arrays instead of callable API methods. It cannot make a second read, start recognition or commit part of a change. The price is a bounded snapshot and an explicit selection. There is no large API catalogue to search.
 

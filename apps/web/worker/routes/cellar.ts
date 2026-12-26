@@ -1,6 +1,5 @@
-// oxlint-disable import/max-dependencies -- Compose authenticated browser, MCP and delegated transfer routes.
-import { transferApproved } from "../cellar-upload.ts";
-import { isLoopback } from "../api/auth.ts";
+// oxlint-disable import/max-dependencies -- Compose authenticated browser and MCP routes.
+import { registerPhotoImport } from "../mcp/cellar-import.ts";
 import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-media-api.ts";
 import { browserRequest } from "../../shared/cellar-change.ts";
 
@@ -16,7 +15,6 @@ import { createMcpRoutes } from "../mcp/http.ts";
 type Env = MediaBindings &
   ClerkConfig & {
     DB: D1Database;
-    CELLAR_DIRECT_UPLOAD?: string;
     PROGRAMS?: RateLimit;
     CELLAR_OWNER_SUBJECT?: string;
     CELLAR_SITE_ID?: string;
@@ -38,75 +36,29 @@ async function open(env: Env, subject: string) {
   return { db, scope: await requirePersonalCellar(db, subject, env) };
 }
 
-function clients(env: Env, url: URL) {
-  if (env.CELLAR_DIRECT_UPLOAD !== "enabled") return [];
-  if (isLoopback(url))
-    return (env.CLERK_SECRET_KEY ?? "") === "" ? ["dev"] : (env.CLERK_OAUTH_CLIENT_IDS ?? []);
-  return url.origin === "https://booze.chikachow.org" && env.PROGRAMS
-    ? (env.CLERK_OAUTH_CLIENT_IDS ?? [])
-    : [];
-}
-
 export function cellarRoutes(
   run: RunProgram,
   mode: "open" | "verify" = "open",
 ): ReturnType<typeof createMcpRoutes<Env>> {
-  const routes = createMcpRoutes<Env>(async (context, subject, url, client) => {
+  const routes = createMcpRoutes<Env>(async (context, subject, url) => {
     const env = context.env;
     const writer = { ...(await open(env, subject)), run };
-    const server = cellarServer(
-      writer,
-      mode,
-      env.IMAGE_BUCKET
-        ? {
-            ...writer,
-            bucket: env.IMAGE_BUCKET,
-            images: env.IMAGES,
-            workflow: env.CELLAR_READING_WORKFLOW,
-            defer: defer(context),
-            client,
-            origin: url.origin,
-            directUpload: clients(env, url).includes(client),
-          }
-        : undefined,
-    );
-    if (env.IMAGE_BUCKET)
-      registerPhotoView(server, {
-        ...writer,
-        bucket: env.IMAGE_BUCKET,
-        images: env.IMAGES,
-      });
+    const media = env.IMAGE_BUCKET && {
+      ...writer,
+      bucket: env.IMAGE_BUCKET,
+      images: env.IMAGES,
+      workflow: env.CELLAR_READING_WORKFLOW,
+      defer: defer(context),
+      origin: url.origin,
+    };
+    const server = cellarServer(writer, mode, media);
+    if (media) {
+      registerPhotoView(server, media);
+      if (mode === "open") registerPhotoImport(server, media, env.PROGRAMS);
+    }
     return server;
   });
   routes
-    .post("/api/cellar/transfer", async (context) => {
-      const env = context.env;
-      const request = context.req.raw;
-      const allowed = clients(env, new URL(request.url));
-      if (
-        mode !== "open" ||
-        !env.IMAGE_BUCKET ||
-        env.CELLAR_OWNER_SUBJECT === undefined ||
-        allowed.length === 0
-      )
-        return context.notFound();
-      if (env.PROGRAMS && !(await env.PROGRAMS.limit({ key: "cellar-transfer" })).success)
-        return context.body(null, 429);
-      const ctx = await open(env, env.CELLAR_OWNER_SUBJECT);
-      context.header("cache-control", "private, no-store");
-      return context.json(
-        await transferApproved(
-          {
-            ...ctx,
-            bucket: env.IMAGE_BUCKET,
-            workflow: env.CELLAR_READING_WORKFLOW,
-            defer: defer(context),
-          },
-          request,
-          allowed,
-        ),
-      );
-    })
     .on(["GET", "POST"], ["/api/cellar", "/api/cellar/media"], async (context) => {
       const request = context.req.raw;
       const subject = await verifiedClerkUserId(request, context.env);

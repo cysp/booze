@@ -56,27 +56,40 @@ export async function selected(
 export function nextSequence(site: string, capture: string): SQL {
   return sql`(select coalesce(max(sequence),0)+1 from cellar_evidence where site_id=${site} and capture_id=${capture})`;
 }
+// Reject stale and overfull follow-ups before writing R2 objects. The
+// publication guard still checks the version and each prior view atomically.
+export async function previousViews(
+  ctx: Context,
+  parent: string,
+  plan: CapturePlan,
+  count: number,
+): Promise<string[]> {
+  const prior = await selected(ctx, parent);
+  if ((prior?.version ?? null) !== plan.version || (plan.append && !prior))
+    throw new ChangeError("stale");
+  const previous = plan.append && prior ? prior.ids : [];
+  if (previous.length + count > 4) throw new ChangeError("invalid");
+  return previous;
+}
+
 export async function publishSelection(
   ctx: Context,
   plan: CapturePlan,
   origin: "browser" | "codex",
   capture: string,
+  previous: string[],
   ids: string[],
   fingerprint: string,
-  authority: SQL,
+  valid: SQL,
 ): Promise<void> {
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
-  const prior = await selected(ctx, capture);
-  if ((prior?.version ?? null) !== plan.version || (plan.append && !prior))
-    throw new ChangeError("stale");
-  const previous = plan.append && prior ? prior.ids : [];
   const active = [...previous, ...ids];
   const version = ids[0];
   if (version === undefined || active.length > 4) throw new ChangeError("invalid");
   const readingId = plan.mode === "keep" ? null : crypto.randomUUID();
   const value = selection.parse({ ids: active, readingId, origin });
-  const expected = sql`${head(siteId, capture)} is ${plan.version} and ${authority}
+  const expected = sql`${head(siteId, capture)} is ${plan.version} and ${valid}
  and (select count(*) from cellar_evidence p where p.site_id=${siteId} and p.capture_id=${capture}
  and p.withdrawn_at is null and ((p.request_fingerprint=${fingerprint} and p.ready_at is null)
  or (p.ready_at is not null and p.id in (select value from json_each(${JSON.stringify(previous)})))))=${active.length}`;
@@ -87,7 +100,7 @@ export async function publishSelection(
     .set({
       readyAt: sql`CURRENT_TIMESTAMP`,
       uploadId: null,
-      detailsJson: sql`case when ordinal=0 then json_set(json_remove(details_json,'$.grant'),'$.selection',json(${JSON.stringify(value)})) else details_json end`,
+      detailsJson: sql`case when ordinal=0 then json_set(details_json,'$.selection',json(${JSON.stringify(value)})) else details_json end`,
     })
     .where(
       sql`site_id=${siteId} and request_fingerprint=${fingerprint} and ready_at is null and withdrawn_at is null`,

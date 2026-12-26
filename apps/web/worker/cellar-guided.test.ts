@@ -245,79 +245,6 @@ await test("a guided addition with a Codex instruction requires preview and reco
   );
 });
 
-import { applyMediaCommand, transferApproved } from "./cellar-upload.ts";
-import { prepareUpload } from "../scripts/cellar-upload.ts";
-import { receipt } from "./cellar-review.ts";
-await test("approval is opt-in, exact, scoped, expiring and single use with independent receipt recovery", async (t) => {
-  const { ctx, raw } = fixture(t);
-  const access = {
-    ...ctx,
-    directUpload: true,
-    origin: "https://booze.chikachow.org",
-    client: "test",
-    workflow: undefined,
-  };
-  const options = { purpose: "retain", plan: { ...first, mode: "keep" }, captureId: null } as const;
-  const { prepare, send } = await prepareUpload(options, files);
-  const { requestId } = prepare;
-  await assert.rejects(
-    applyMediaCommand({ ...access, directUpload: false }, { prepare }),
-    /unavailable/u,
-  );
-  const grant = await applyMediaCommand(access, { prepare });
-  assert.deepEqual(await applyMediaCommand(access, { prepare }), grant);
-  await assert.rejects(
-    applyMediaCommand({ ...access, client: "another" }, { prepare }),
-    /retryConflict/u,
-  );
-  await assert.rejects(
-    applyMediaCommand(access, { prepare: { ...prepare, files: prepare.files.toReversed() } }),
-    /retryConflict/u,
-  );
-  assert.deepEqual(await receipt(ctx, requestId), { status: "pending" });
-  const transfer = async (request: Request, clients = ["test"]) =>
-    transferApproved(access, request, clients);
-  const response = await send(grant, async (url, init) => {
-    assert.equal(init?.redirect, "error");
-    await assert.rejects(transfer(new Request("https://other.invalid", init)), /unavailable/u);
-    await assert.rejects(transfer(new Request(url, init), ["other"]), /unavailable/u);
-    const wrong = new Request(url, init);
-    wrong.headers.set("x-cellar-proof", "0".repeat(64));
-    await assert.rejects(transfer(wrong), /unavailable/u);
-    const body = new FormData();
-    for (const f of files.toReversed()) body.append("files", f);
-    await assert.rejects(transfer(new Request(url, { ...init, body })), /retryConflict/u);
-    assert.deepEqual(await receipt(ctx, requestId), { status: "pending" });
-    const result = await transfer(new Request(url, init));
-    await assert.rejects(transfer(new Request(url, init)), /unavailable/u);
-    return Response.json(result);
-  });
-  assert.equal(response.selection?.origin, "codex");
-  assert.deepEqual(await receipt(ctx, requestId), { status: "published", ...response });
-  assert.equal(
-    raw
-      .prepare(
-        "select count(*) n from cellar_evidence where source='reading' or json_type(details_json,'$.grant') is not null",
-      )
-      .get()?.["n"],
-    0,
-  );
-  const expired = await prepareUpload(options, files);
-  const old = await applyMediaCommand(access, { prepare: expired.prepare });
-  raw.exec(
-    "update cellar_evidence set details_json=json_set(details_json,'$.grant.expires',0) where ready_at is null and ordinal=0",
-  );
-  await assert.rejects(
-    expired.send(old, async (url, init) =>
-      Response.json(await transferApproved(access, new Request(url, init), ["test"])),
-    ),
-    /unavailable/u,
-  );
-  await assert.rejects(applyMediaCommand(access, { prepare: expired.prepare }), /retryConflict/u);
-  const renewed = await prepareUpload({ ...options, requestId: expired.prepare.requestId }, files);
-  await applyMediaCommand(access, { prepare: renewed.prepare });
-});
-
 await test("Identify accepts only outstanding targets and never repeats the original addition", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = { ...ctx, client: "mcp", run: async () => assert.fail() } as const;
@@ -602,9 +529,7 @@ await test("MCP resumes and previews 32 different identities with exact UUIDs", 
   const proposal = { intent: "identify" as const, groups };
   const server = cellarServer(writer, "open", {
     ...ctx,
-    client: "test",
     origin: "http://localhost",
-    directUpload: false,
     workflow: undefined,
   });
   const client = new Client({ name: "test", version: "1" });

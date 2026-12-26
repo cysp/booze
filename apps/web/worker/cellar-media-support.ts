@@ -1,13 +1,11 @@
+import { pngs } from "../test/photos.ts";
+export { pngs };
 import type { TestContext } from "node:test";
 import { createD1Client } from "@chikachow/booze-db";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { multipartBucket } from "./multipart-support.ts";
 import { cellarReader } from "./cellar-reader.ts";
 const scope = { siteId: "personal", userId: "person", subject: "dev:Alice" };
-export const pngs = [
-  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAD0lEQVR4nGNQQAMMI1sAAAIPIAF5+58+AAAAAElFTkSuQmCC",
-  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAD0lEQVR4nGN4gAYYRrYAAAgJ4AGL3OThAAAAAElFTkSuQmCC",
-];
 export const files = pngs.map(
   (s) =>
     new File([Uint8Array.from(atob(s), (c) => c.codePointAt(0) ?? 0)], "PRIVATE.png", {

@@ -2,7 +2,7 @@
 
 **Agreed direction.** Prepare a staged move to a production Clerk instance with [invite-only registration](https://clerk.com/docs/guides/secure/restricting-access), [email codes only and account self-deletion and self-service email changes disabled](https://clerk.com/docs/guides/configure/auth-strategies/sign-up-sign-in-options). Keep hosted sign-in and improve recovery. Converge on `booze.chikachow.org` for both browser and MCP. Plan a short supervised maintenance window. The owner will decide separately when to change live services.
 
-ChatGPT, Codex CLI and Codex desktop are required release checks. Pre-register clients, enforce exact client IDs and give each approved MCP client all three tools. Retain JWT access tokens and accept that an issued token may work until expiry after renewal is revoked.
+ChatGPT, Codex CLI and Codex desktop are required release checks. Pre-register clients, enforce exact client IDs and give each approved MCP client the same [cellar tools](cellar-mcp-design.md#mcp-tools). Retain JWT access tokens and accept that an issued token may work until expiry after renewal is revoked.
 
 Changing only [the discovery issuer](../apps/web/worker/mcp/http.ts) would direct new grants to a different instance while verification still uses the old secret. Switching keys without updating the owner mapping would lock out the owner. See the [switch and rollback checklist](clerk-migration.md).
 
