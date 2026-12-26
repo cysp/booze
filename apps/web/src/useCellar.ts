@@ -139,7 +139,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   }
   async function refreshRejected(write: Write, error: string) {
     const latest = await reload();
-    // When stock changed the explicit review action will fetch and merge
+    // When stock changed the explicit review action will fetch the latest photos
     // once. A photo-only change leaves the revision untouched.
     if (
       latest.revision === session.revision &&
@@ -148,13 +148,12 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       draft.captureId === write.intake.captureId
     ) {
       const body = await loadReview(request, write.intake.captureId);
-      const next = reopen(draft, body.result);
-      if (body.revision !== latest.revision || next.conflict) {
-        setMessage("Open the latest review in Photos to reconcile your choices.");
-      } else persist({ ...current.current, draft: next.draft }, current.current.outcome);
+      if (body.revision === latest.revision)
+        persist({ ...current.current, draft: reopen(draft, body.result) }, current.current.outcome);
+      else setMessage("Open the latest review in Photos to check the changed stock.");
     }
   }
-  async function submit(write: Write, reset: boolean, after?: Draft) {
+  async function submit(write: Write, reset: boolean) {
     if (pending && pending.write !== write) return;
     await run(async () => {
       persist({ ...session, pending: { write, reset } });
@@ -186,13 +185,11 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           ? "Added " + bottles.length + (bottles.length === 1 ? " bottle." : " bottles.")
           : ack.changed === 0
             ? "No changes."
-            : "intake" in write && write.intake.saveForLater === true
-              ? "Photos and review saved. Stock unchanged."
-              : "Saved.";
+            : "Saved.";
       recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
-          draft: reset ? (after ?? fresh(draft.location)) : draft,
+          draft: reset ? fresh(draft.location) : draft,
         },
         result,
         bottles,
@@ -433,7 +430,7 @@ export type Cellar = {
   edit: (draft: Draft) => void;
   review: () => void;
   photos: (next: Draft, files?: File[]) => Promise<void>;
-  submit: (write: Write, reset: boolean, after?: Draft) => Promise<void>;
+  submit: (write: Write, reset: boolean) => Promise<void>;
   decide: (body: object, next: Draft) => Promise<void>;
   request: typeof fetch;
   setMessage: (text: string) => void;

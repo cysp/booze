@@ -322,6 +322,60 @@ function mediaClient(env: ReturnType<typeof fixture>["env"]) {
   return { app, call, list: async () => ListToolsResultSchema.parse(await rpc("tools/list", {})) };
 }
 
+await test("retired draft requests cannot mutate stock or notes through HTTP or MCP", async (t) => {
+  const { ctx, env, raw } = fixture(t);
+  const { app, call, list } = mediaClient(env);
+  const { captureId } = await stagePhotos(ctx, crypto.randomUUID(), files);
+  const proposal = {
+    intent: "add",
+    locationId: null,
+    groups: [{ beverage: "wine", bottles: [{ quantity: 6 }] }],
+  };
+  const send = async (body: object) =>
+    app.request(
+      "http://localhost/api/cellar",
+      {
+        method: "POST",
+        headers: { "x-dev-user": "Alice", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      env,
+    );
+  const original = {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r1",
+    intake: { captureId, proposal },
+  };
+  const count = () => raw.prepare("select count(*) n from cellar_operations").get()?.["n"];
+  const before = count();
+  for (const fields of [
+    { saveForLater: true },
+    { baseProgress: 1 },
+    { baseReviewId: null },
+    { baseReviewId: crypto.randomUUID() },
+    { proposal: { ...proposal, groups: [{ bottles: [{ quantity: 6 }] }] } },
+  ]) {
+    const request = { ...original, intake: { ...original.intake, ...fields } };
+    assert.equal((await send(request)).status, 400);
+    assert.equal((await call("cellar.write", request)).isError, true);
+    assert.equal(count(), before);
+  }
+  assert.doesNotMatch(
+    JSON.stringify((await list()).tools),
+    /saveForLater|baseReviewId|baseProgress/u,
+  );
+  const response = await send(original);
+  assert.equal(response.status, 200);
+  const ack = await response.json();
+  assert.partialDeepStrictEqual(ack, { changed: 6 });
+  assert.deepEqual(await (await send(original)).json(), ack);
+  assert.equal(
+    (await send({ ...original, intake: { captureId, proposal, note: "changed" } })).status,
+    409,
+  );
+  assert.equal(count(), Number(before) + 1);
+});
+
 await test("default release allows browser to MCP intake while direct file transfer stays off", async (t) => {
   const { env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);

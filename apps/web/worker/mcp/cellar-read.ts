@@ -204,7 +204,7 @@ export function registerCellarTools(
           reviewUrl: media.origin + "/?captureId=" + captureId,
           message:
             query === undefined
-              ? "Preview too large. Open the capture in Booze. Only saved choices carry over. Keep unsaved edits in chat. Do not approve or split the change."
+              ? "Preview too large. Open the capture in Booze. Draft choices stay in chat. Do not approve or split the change."
               : "Open the complete review in Booze. No stock changed.",
         });
       }
@@ -220,7 +220,7 @@ export function registerCellarTools(
           (media?.enabled === true
             ? "For explicit photo approval use media.prepare with only the helper manifest. Confirm views, destination, retention and reading first. Never send paths, proof or bytes here. Check review.uploadId on uncertainty. Media is separate from adding stock. "
             : "") +
-          "For a guided addition or identification use intake with requestId and expectedRevision. Use saveForLater only on request. Resume with saved.id as baseReviewId and saved.progress as baseProgress when present. Group once per beverage. Nest bottles with quantity and optional volumeMl for add, or exact unassigned bottleIds for identify. Cite source per subset. When interpreting retained photos yourself, only use an intact selection (requiresSelection false). Pin review.version ?? review.reading?.id ?? review.evidenceIds[0] as selectionVersion on each group relying on them. Omit beverage only for an undecided saved choice. Null deliberately adds unidentified stock. A photo alone never authorises stock. For other changes use code. " +
+          "For a guided addition or identification use intake with requestId and expectedRevision. Group once per beverage. Nest bottles with quantity and optional volumeMl for add, or exact unassigned bottleIds for identify. Cite source per subset. When interpreting retained photos yourself, only use an intact selection (requiresSelection false). Pin review.version ?? review.reading?.id ?? review.evidenceIds[0] as selectionVersion on each group relying on them. Supply beverage for every group. Use null only to add deliberately unidentified stock. A photo alone never authorises stock. For other changes use code. " +
           `Return an ordered array from a JS function over selected arrays. Use a fresh requestId UUID and observed expectedRevision. Up to 32 mutations including one extra for each linked annotation. Example with datasets: [] — () => [{kind:"create",type:"beverage",fields:{name:"DASSAI 23"}},{kind:"create",type:"bottle",fields:{beverageId:{created:0},netContent:{value:720,unitCode:"MLT"}}}]. Creates have no IDs. {created:i} references earlier creations by zero-based index.
 
 For a photo addition supply captureId at the top level. All bottle creations in a single write belong to that submission. When using recognition, include fields.readingId with the new beverageId on each bottle. Use a current ready reading from that same submission. On captureClaimed no action from your request committed. Inspect winner.bottleIds and update those IDs instead.

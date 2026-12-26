@@ -14,8 +14,6 @@ The owner records physical stock and the evidence used to identify it.
 
 **Reading** is a machine observation of a particular ordered set of **views**. A later correction leaves the original observation intact.
 
-**Saved review** is the owner's unfinished proposal for a **capture**. It can include a count, a location and choices about identity without recording any stock.
-
 **Addition** records new **bottles** in the cellar. A **capture** can support one addition.
 
 **Identification** assigns a **beverage** to an existing **bottle**. It preserves the bottle's identity and adds no stock.

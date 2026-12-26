@@ -42,7 +42,7 @@ Use an isolated owner, disposable D1 and R2, the candidate browser and a fixture
 
 1. In Safari on the phone, increase text size. Open **Add bottles**, tap **Read label** and cancel. Verify the draft stays unchanged. Try the camera and the file picker, including the phone’s usual image format.
 2. During upload enter a quantity and location. Background Safari and return. Confirm the selection, quantity and location remain intact, then check the label result. Record elapsed time from selection to feedback and from receipt to the displayed decision.
-3. With the page already open, go offline and select a photo. Reconnect, reload and retry. Confirm the original survived. Save for later, reopen the same review and confirm stock is unchanged.
+3. With the page already open, go offline and select a photo. Reconnect, reload and retry. Confirm the original survived. Edit the quantity and reload the same tab. Confirm the edits survive and stock is unchanged. Open the photo in another tab and check that the quantity stays private to the first tab.
 4. Complete the synthetic six-pack once. Compare the six recorded IDs with the isolated database and confirm the retry produced no duplicate. Remove the disposable data after verification.
 
 For automated coverage on a Mac with the matching Playwright WebKit installed, run `node scripts/cellar-move.ts --browser --webkit` from `apps/web`. Repeat with `--without-reader`. These runs exercise mobile layout and offline storage. Native camera and picker checks require the phone.

@@ -307,22 +307,6 @@ export async function exerciseMedia(
   const [{ id: garage }] = z
     .tuple([z.object({ id: z.uuid() })])
     .parse(rows("select id from cellar_locations where name='Garage'"));
-  const save = {
-    expectedRevision: "r12",
-    requestId: crypto.randomUUID(),
-    intake: {
-      captureId: batch.captureId,
-      saveForLater: true,
-      proposal: {
-        intent: "add",
-        locationId: garage,
-        groups: [{ bottles: [{ quantity: 6 }], beverage: beverageId }],
-      },
-    },
-  };
-  const checkpoint = await call("cellar.write", save);
-  assert.ok(checkpoint.isError !== true, JSON.stringify(checkpoint.content));
-  assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 47 }]);
   const tab = await browser.newPage({
     extraHTTPHeaders: { "x-dev-user": owner },
     viewport: { width: 360, height: 780 },
@@ -330,8 +314,10 @@ export async function exerciseMedia(
   await tab.goto(new URL("/?captureId=" + batch.captureId, url).href);
   await expect(tab.getByText("Linked photo review")).toBeVisible();
   await tab.getByRole("button", { name: "Review addition" }).click();
-  await expect(tab.getByLabel("Quantity")).toHaveValue("6");
-  await expect(tab.getByRole("combobox", { name: "Location", exact: true })).toHaveValue(garage);
+  await expect(tab.getByLabel("Quantity")).toHaveValue("1");
+  await tab.getByLabel("Quantity").fill("6");
+  await tab.getByRole("combobox", { name: "Location", exact: true }).selectOption(garage);
+  await tab.getByRole("combobox", { name: "Identity", exact: true }).selectOption(beverageId);
   await tab.getByRole("button", { name: "Add 6 bottles", exact: true }).click();
   await expect(tab.locator(".status")).toHaveText("Added 6 bottles.");
   await tab.close();
@@ -341,7 +327,6 @@ export async function exerciseMedia(
   } = z
     .object({
       result: z.object({
-        saved: z.null(),
         reading: z.null(),
         bottles: z.array(z.object({ id: z.uuid(), beverageId: z.literal(beverageId) })).length(6),
       }),
@@ -368,6 +353,6 @@ export async function exerciseMedia(
     { id: readingId },
   ]);
   process.stdout.write(
-    "Verified one approved transfer, exact original, no inference, saved six in Garage from MCP, browser confirmation and fresh recovery.\n",
+    "Verified one approved transfer, exact original, no inference, browser addition of six in Garage and MCP recovery.\n",
   );
 }

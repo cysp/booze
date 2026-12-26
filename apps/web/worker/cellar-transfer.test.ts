@@ -599,7 +599,7 @@ await test("a missing, altered or mistyped unassigned original prevents a comple
   }
 });
 
-await test("export carries ordered selections and deferred structured releases, excluding transport authority", async (t) => {
+await test("export carries ordered selections and committed structured releases, excluding transport authority", async (t) => {
   const scopeFixture = fixture(t);
   const { ctx } = scopeFixture;
   const a = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), null, "retain", {
@@ -626,7 +626,7 @@ await test("export carries ordered selections and deferred structured releases, 
   await writeChange(ctx, {
     requestId: crypto.randomUUID(),
     expectedRevision: "r0",
-    intake: { captureId: a.captureId, saveForLater: true, proposal },
+    intake: { captureId: a.captureId, proposal },
   });
   const directory = await frozenExport(t, scopeFixture);
   const bundle = readExport(directory);
@@ -635,10 +635,10 @@ await test("export carries ordered selections and deferred structured releases, 
     ids: [...a.evidenceIds, ...b.evidenceIds],
     readingId: b.selection?.readingId,
   });
-  assert.partialDeepStrictEqual(bundle.data.annotations[0], {
-    kind: "note",
-    body: { review: { version: 1, proposal } },
-  });
+  assert.partialDeepStrictEqual(
+    bundle.data.beverages.find((v) => v.name === "Estate"),
+    { details: { vintage: "NV", edition: "Reserve" } },
+  );
   assert.doesNotMatch(JSON.stringify(bundle.data), /challenge|proof|uploadId/u);
   const reading = bundle.data.readings[0];
   assert.ok(reading);
@@ -653,34 +653,9 @@ await test("export carries ordered selections and deferred structured releases, 
     writeFileSync(file, JSON.stringify({ ...info, dataSha256: sha(json) }));
     assert.throws(() => readExport(directory), /Invalid selected reading/u);
   }
-
-  const annotation = bundle.data.annotations[0];
-  assert.ok(annotation?.kind === "note");
-  for (const invalid of [
-    { ...proposal, locationId: "absent" },
-    { ...proposal, groups: [{ ...proposal.groups[0], beverage: "absent" }] },
-    { ...proposal, groups: [{ ...proposal.groups[0], selectionVersion: crypto.randomUUID() }] },
-    { intent: "identify", groups: [{ beverage: "wine", bottles: [{ bottleIds: ["other"] }] }] },
-  ]) {
-    const json = JSON.stringify({
-      ...bundle,
-      data: {
-        ...bundle.data,
-        annotations: [
-          {
-            ...annotation,
-            body: { ...annotation.body, review: { version: 1, proposal: invalid } },
-          },
-        ],
-      },
-    });
-    writeFileSync(path.join(directory, "cellar.json"), json);
-    writeFileSync(file, JSON.stringify({ ...info, dataSha256: sha(json) }));
-    assert.throws(() => readExport(directory), /Invalid review/u);
-  }
 });
 
-await test("a deferred identification survives withdrawal and a later assignment", async (t) => {
+await test("committed identification survives photo withdrawal", async (t) => {
   const a = fixture(t);
   const { captureId, evidenceIds } = await stagePhotos(
     a.ctx,
@@ -711,18 +686,16 @@ await test("a deferred identification survives withdrawal and a later assignment
       { beverage: { name: "White" }, selectionVersion: photoId, bottles: [{ bottleIds: ids }] },
     ],
   };
-  const save = await writeChange(a.ctx, {
-    requestId: crypto.randomUUID(),
-    expectedRevision: stock.revision,
-    intake: { captureId, proposal, saveForLater: true },
-  });
   await writeChange(a.ctx, {
     requestId: crypto.randomUUID(),
-    expectedRevision: save.revision,
-    intake: { captureId, proposal, baseReviewId: save.created[0]?.id },
+    expectedRevision: stock.revision,
+    intake: { captureId, proposal },
   });
   await decidePhoto(a.ctx, { action: "withdraw", photoId, readingIds: [] });
   const { data } = readExport(await frozenExport(t, a));
-  assert.partialDeepStrictEqual(data.annotations[0], { body: { review: { proposal } } });
+  assert.deepEqual(
+    data.beverages.find((v) => v.name === "White")?.bottleIds.toSorted(),
+    ids.toSorted(),
+  );
   assert.equal(data.evidence[0]?.withdrawn, true);
 });

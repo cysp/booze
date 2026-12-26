@@ -1,4 +1,3 @@
-import { reviewSources } from "../shared/cellar-facts.ts";
 import { currentViews, head, latestReading } from "./cellar-selection.ts";
 import { sql, and, type SQL } from "drizzle-orm";
 import type { BoozeDatabase } from "@chikachow/booze-db";
@@ -187,14 +186,6 @@ export function mediaGuard(
       const link = e.after.body.evidence;
       if (link.region && link.readingId === undefined) throw new ChangeError("invalid");
       notes.push(link.captureId);
-      if ("review" in e.after.body)
-        sources.push(
-          ...reviewSources(e.after.body.review?.proposal).map((source) => ({
-            reading: source.readingId,
-            note: link.captureId,
-            region: source.region,
-          })),
-        );
       if (link.readingId !== undefined)
         sources.push({ reading: link.readingId, note: link.captureId, region: link.region });
     }
@@ -235,9 +226,8 @@ export function mediaGuard(
   );
 }
 
-// Old HTTP tabs submitted capture edits as ordinary actions. They know
-// neither the current selection nor the saved review. Explicit Stock
-// corrections and guided edits have their own target semantics.
+// Old HTTP tabs submitted capture edits as ordinary actions. They lack
+// the current selection. Stock corrections and guided edits specify targets.
 function legacyGuard(
   site: string,
   actions: CellarAction[] | undefined,
@@ -255,7 +245,7 @@ function legacyGuard(
     captures.length === 0
       ? undefined
       : sql`not exists(select 1 from json_each(${JSON.stringify(captures)}) c where
- ${head(site, sql`c.value`)} is not null or exists(select 1 from cellar_annotations a where a.site_id=${site} and a.kind='note' and a.withdrawn_at is null and json_extract(a.body_json,'$.evidence.captureId')=c.value and json_type(a.body_json,'$.review')='object'))`,
+ ${head(site, sql`c.value`)} is not null)`,
     ids.length === 0
       ? undefined
       : sql`not exists(select 1 from cellar_operations o, json_each(o.effects_json) e

@@ -4,10 +4,10 @@ import { beverageDetails } from "../shared/cellar-facts.ts";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { selection, type uploadReceipt } from "../shared/cellar-capture.ts";
-import { guidance, needsComparison } from "../shared/cellar-match.ts";
+import { guidance } from "../shared/cellar-match.ts";
 import { inPersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
-import { claim, checkpoint } from "./cellar-intake.ts";
+import { claim } from "./cellar-intake.ts";
 import type { MediaContext } from "./cellar-media.ts";
 import { cellarReader, maximumProgramRows } from "./cellar-reader.ts";
 import { latestReading, selected } from "./cellar-selection.ts";
@@ -124,7 +124,7 @@ async function reviewNotes(ctx: MediaContext, id: string) {
     instruction: number | null;
   }>(sql`select id,json_extract(body_json,'$.text') text,json_extract(body_json,'$.instruction') instruction from cellar_annotations where
   ${inPersonalCellar(ctx.scope, sql`site_id`)} and withdrawn_at is null and kind='note'
-  and json_extract(body_json,'$.evidence.captureId')=${id} and json_type(body_json,'$.review') is null order by id`);
+  and json_extract(body_json,'$.evidence.captureId')=${id} order by id`);
   const instructions: { id: string; text: string }[] = [];
   const corrections: typeof instructions = [];
   for (const n of notes)
@@ -150,8 +150,7 @@ async function reviewState(
   ]);
   if (photos.every((p) => p.withdrawn) && bottles.length === 0)
     throw new ChangeError("unavailable");
-  const [saved, detail, notes] = await Promise.all([
-    checkpoint(ctx, id, bottles.length > 0),
+  const [detail, notes] = await Promise.all([
     current && (!browser || !choice) ? reviewReading(ctx, current.id) : undefined,
     browser ? { instructions: [], corrections: [] } : reviewNotes(ctx, id),
   ]);
@@ -163,7 +162,6 @@ async function reviewState(
       reading = await readingSummary(
         ctx,
         detail,
-        saved?.proposal.groups,
         notes.instructions.length + notes.corrections.length > 0,
       );
   }
@@ -177,7 +175,6 @@ async function reviewState(
     operationId: bottles[0]?.operation,
     bottles: bottles.map((b) => ({ id: b.id, status: b.status, beverageId: b.beverageId })),
     ...notes,
-    saved,
     reading: reading ?? null,
   };
 }
@@ -193,15 +190,10 @@ async function checkCurrent(
   if (end?.id !== current?.id || latest?.version !== choice?.version || detail?.current === false)
     throw new ChangeError("stale");
 }
-async function readingSummary(
-  ctx: MediaContext,
-  detail: ReadingDetail,
-  groups: Parameters<typeof needsComparison>[1],
-  corrected: boolean,
-) {
+async function readingSummary(ctx: MediaContext, detail: ReadingDetail, corrected: boolean) {
   const result = detail.result;
   const subjects = result && "subjects" in result ? result.subjects : undefined;
-  const catalogue = needsComparison(subjects, groups) ? await releases(ctx) : undefined;
+  const catalogue = (subjects?.length ?? 0) > 0 ? await releases(ctx) : undefined;
   const choices =
     result &&
     subjects?.map((s) => {
