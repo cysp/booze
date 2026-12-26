@@ -617,3 +617,58 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
   assert.equal(launch.mock.callCount(), 0);
   assert.deepEqual((await read(["readings"])).data.readings, []);
 });
+
+for (const restored of [true, false]) {
+  await test(
+    "interrupted upload preserves the request when the reader is " +
+      (restored ? "restored" : "lost"),
+    async (t) => {
+      let interrupted = true;
+      const { env, storage } = fixture(t, {
+        beforePart() {
+          if (interrupted) {
+            interrupted = false;
+            throw new Error("interrupted");
+          }
+        },
+      });
+      const { app } = mediaClient(env);
+      const requestId = crypto.randomUUID();
+      const launched: string[] = [];
+      const workflow: ReadingWorkflow = {
+        async createBatch({ instances }) {
+          launched.push(...instances.map((i) => i.id));
+          return { created: instances, errors: [] };
+        },
+      };
+      const send = async (online: boolean, mode = "read") => {
+        const body = new FormData();
+        for (const file of files) body.append("files", file);
+        return app.request(
+          "http://localhost/api/cellar/media",
+          {
+            method: "POST",
+            body,
+            headers: {
+              "x-dev-user": "Alice",
+              "x-cellar-purpose": "retain",
+              "x-cellar-request-id": requestId,
+              "x-cellar-plan": JSON.stringify({ mode, append: false, version: null }),
+            },
+          },
+          online ? { ...env, CELLAR_READING_WORKFLOW: workflow } : env,
+        );
+      };
+      assert.equal((await send(!restored)).ok, false);
+      const retry = await send(restored);
+      assert.equal(retry.status, 200);
+      const receipt = uploadReceipt.parse(await retry.json());
+      assert.ok(receipt.selection);
+      assert.equal(receipt.selection.readingId !== null, restored);
+      assert.deepEqual(await (await send(!restored)).json(), receipt);
+      assert.equal((await send(false, "keep")).status, 409);
+      assert.deepEqual(launched, restored ? [receipt.selection.readingId] : []);
+      assert.equal(storage.objects.size, files.length);
+    },
+  );
+}
