@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { exportOwner } from "../scripts/cellar-transfer/export.ts";
 import { readExport } from "../scripts/cellar-transfer/format.ts";
 import { multipartBucket } from "../worker/multipart-support.ts";
-import { mcpCalls } from "./mcp.ts";
+import { mcpCall } from "./mcp.ts";
 
 // Independent oracle below comes from the source sequence, never the projection.
 export async function seedScale(
@@ -33,6 +33,15 @@ export async function seedScale(
   const scope = { siteId: "home", subject, userId: "person" };
   const read = cellarReader(createD1Client(asD1(db)), scope);
   const { data } = await read(["bottles", "beverages", "history"]);
+  const lots = db
+    .prepare(
+      "select id, json_extract(details_json,'$.lot') lot from cellar_bottles where site_id='home' order by id",
+    )
+    .all();
+  assert.deepEqual(
+    data.bottles?.map((b) => [b.id, b.details?.lot]),
+    lots.map((row) => [row["id"], row["lot"]]),
+  );
   const { body } = await programInput(data);
   assert.equal(gunzipSync(body).toString(), JSON.stringify(data));
   assert.equal(
@@ -69,13 +78,11 @@ const auditScale = `({bottles,beverages,history})=>{
 }`;
 export async function exerciseScale(port: number, owner: string): Promise<void> {
   const url = new URL("http://127.0.0.1:" + port + "/mcp");
-  const [reply] = await mcpCalls(url, owner, [
-    {
-      tool: "cellar.read",
-      arguments: { datasets: ["bottles", "beverages", "history"], code: auditScale },
-    },
-  ]);
-  assert.ok(reply?.structuredContent !== undefined, JSON.stringify(reply?.content));
+  const reply = await mcpCall(url, owner, "cellar.read", {
+    datasets: ["bottles", "beverages", "history"],
+    code: auditScale,
+  });
+  assert.ok(reply.structuredContent !== undefined, JSON.stringify(reply.content));
   assert.partialDeepStrictEqual(reply.structuredContent, {
     revision: "r75",
     coverage: { bottles: 2400, beverages: 400, history: 75 },

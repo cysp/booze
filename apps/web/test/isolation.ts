@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { z } from "zod";
-import { mcpCalls } from "./mcp.ts";
+import { mcpCall } from "./mcp.ts";
 const limit = (reason: string) => ({
   isError: true,
   content: [
@@ -11,14 +11,8 @@ const limit = (reason: string) => ({
 });
 export async function checkIsolation(port: number, owner: string): Promise<void> {
   const url = new URL("http://127.0.0.1:" + port + "/mcp");
-  async function call(code: string) {
-    const [result] = await mcpCalls(url, owner, [
-      { tool: "cellar.read", arguments: { code, datasets: [] } },
-    ]);
-    assert.ok(result);
-    return result;
-  }
-  const mark = "() => { console.log('TRIAL_LOG_SENTINEL'); globalThis.sentinel = 1; return true; }";
+  const call = async (code: string) => mcpCall(url, owner, "cellar.read", { code, datasets: [] });
+  const mark = "() => { globalThis.sentinel = 1; return true; }";
   const fresh = "() => globalThis.sentinel ?? null";
   const socket = `async () => {
   const { connect } = await import("cloudflare:sockets");
