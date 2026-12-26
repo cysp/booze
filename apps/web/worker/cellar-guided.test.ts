@@ -434,7 +434,7 @@ await test("different sizes share one explicit release and both proposals fit al
 });
 
 await test("withdrawal of a front retires a pending joint reading before dispatch", async (t) => {
-  const { ctx } = fixture(t);
+  const { ctx, raw, storage } = fixture(t);
   const a = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), null, "retain", {
     ...first,
     mode: "keep",
@@ -449,6 +449,23 @@ await test("withdrawal of a front retires a pending joint reading before dispatc
   const id = b.selection?.readingId;
   assert.ok(id !== undefined && id !== null);
   await decidePhoto(ctx, { photoId, readingIds: [id], action: "withdraw" });
+  await assert.rejects(
+    stagePhotos(ctx, crypto.randomUUID(), files.slice(1), a.captureId, "retain", {
+      ...first,
+      append: true,
+      version: b.evidenceIds[0] ?? null,
+    }),
+    /stale/u,
+  );
+  assert.equal(storage.counts.created, 2);
+  assert.equal(
+    raw
+      .prepare(
+        "select count(*) n from cellar_evidence where source='photo' and ready_at is null and withdrawn_at is null",
+      )
+      .get()?.["n"],
+    0,
+  );
   await launchPending(ctx, { createBatch: async () => assert.fail("withdrawn input relaunched") });
   assert.equal(
     await publishReading(ctx, id, async () => assert.fail("withdrawn input inferred")),

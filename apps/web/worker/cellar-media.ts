@@ -1,6 +1,7 @@
 import {
   capturePlan,
   freshLookup,
+  lookupWindow,
   selection,
   MAX_PHOTO_BYTES,
   type CapturePlan,
@@ -64,47 +65,41 @@ const supportedImageTypes = new Set([
 
 // Check the body independently of the declared MIME type. No URL or original
 // filename participates in identity. Only ordered, bounded files enter storage.
-function matchesImage(type: string, bytes: Uint8Array) {
+function imageType(bytes: Uint8Array) {
   const ascii = (start: number, end: number) => String.fromCodePoint(...bytes.subarray(start, end));
-  if (bytes.length < 16) return false;
-  switch (type) {
-    case "image/png":
-      return (
-        ascii(0, 8) === "\u0089PNG\r\n\u001A\n" &&
-        ascii(12, 16) === "IHDR" &&
-        ascii(bytes.length - 8, bytes.length - 4) === "IEND"
-      );
-    case "image/jpeg":
-      return (
-        ascii(0, 3) === "\u00FF\u00D8\u00FF" &&
-        ascii(bytes.length - 2, bytes.length) === "\u00FF\u00D9"
-      );
-    case "image/webp":
-      return (
-        ascii(0, 4) === "RIFF" &&
-        ascii(8, 15) === "WEBPVP8" &&
-        new DataView(bytes.buffer).getUint32(4, true) + 8 === bytes.length
-      );
-    case "image/heif":
-    case "image/heic":
-      return (
-        ascii(4, 8) === "ftyp" &&
-        ["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(ascii(8, 12))
-      );
-    default:
-      return false;
+  if (bytes.length < 16) return null;
+  if (
+    ascii(0, 8) === "\u0089PNG\r\n\u001A\n" &&
+    ascii(12, 16) === "IHDR" &&
+    ascii(bytes.length - 8, bytes.length - 4) === "IEND"
+  )
+    return "image/png";
+  if (
+    ascii(0, 3) === "\u00FF\u00D8\u00FF" &&
+    ascii(bytes.length - 2, bytes.length) === "\u00FF\u00D9"
+  )
+    return "image/jpeg";
+  if (
+    ascii(0, 4) === "RIFF" &&
+    ascii(8, 15) === "WEBPVP8" &&
+    new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true) + 8 === bytes.length
+  )
+    return "image/webp";
+  if (ascii(4, 8) === "ftyp") {
+    const brand = ascii(8, 12);
+    if (["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic";
+    if (["mif1", "msf1"].includes(brand)) return "image/heif";
   }
+  return null;
 }
 
 // Native files arrive as bounded bytes. Keep the same photo interface as
 // multipart files without copying a full batch into Files and back.
 type Photo = Pick<File, "type" | "size" | "arrayBuffer">;
 export function downloadedPhoto(bytes: Uint8Array<ArrayBuffer>): Photo {
-  for (const type of supportedImageTypes) {
-    if (matchesImage(type, bytes))
-      return { type, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
-  }
-  throw new ChangeError("invalid");
+  const type = imageType(bytes);
+  if (type === null) throw new ChangeError("invalid");
+  return { type, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
 }
 
 export async function stagePhotos(
@@ -122,7 +117,7 @@ export async function stagePhotos(
   const details = await manifest(files, parent, purpose, requestId, origin, guide);
   const { db, scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
-  const { rows, lookup, find } = await reservePhotos(
+  const { rows, lookup, find, previous } = await reservePhotos(
     ctx,
     fingerprint,
     details,
@@ -138,30 +133,24 @@ export async function stagePhotos(
   const published = rows.every((r) => r.readyAt !== null) ? rows : await publish(captureId);
   async function publish(targetId: string) {
     try {
-      const previous =
-        guide && parent !== null ? await previousViews(ctx, parent, guide, files.length) : [];
       for (const [i, row] of rows.entries()) {
         const file = files[i];
         if (file && row.readyAt === null) await savePhoto(ctx, row, file);
       }
       if (origin === "codex") await requireOpen(ctx.bucket);
       if (guide) {
-        const valid =
-          purpose === "find"
-            ? sql`unixepoch('subsec')*1000<=${Number.parseInt(requestId.slice(0, 13).replace("-", ""), 16) + 900000}`
-            : sql`1`;
+        const window = purpose === "find" ? lookupWindow(requestId) : undefined;
         // The manifest records the requested plan. Only publication decides
         // whether this browser upload can also start a reading.
-        await publishSelection(
-          ctx,
-          readerAvailable ? guide : { ...guide, mode: "keep" },
+        await publishSelection(ctx, {
+          plan: readerAvailable ? guide : { ...guide, mode: "keep" },
           origin,
-          targetId,
+          capture: targetId,
           previous,
-          rows.map((r) => r.id),
+          ids: rows.map((r) => r.id),
           fingerprint,
-          valid,
-        );
+          window,
+        });
       } else
         await db.batch([
           cellarPermissionGuard(db, scope, sql`${head(scope.siteId, targetId)} is null`),
@@ -217,13 +206,31 @@ async function reservePhotos(
   parent: string | null,
   purpose: "retain" | "find",
   guide?: CapturePlan,
-): Promise<{ lookup: ReturnType<typeof and>; find: () => Promise<Row[]>; rows: Row[] }> {
+): Promise<{
+  lookup: ReturnType<typeof and>;
+  find: () => Promise<Row[]>;
+  rows: Row[];
+  previous: string[];
+}> {
   const lookup = and(
     inPersonalCellar(scope, evidence.siteId),
     eq(evidence.requestFingerprint, fingerprint),
   );
   const find = async () => db.select().from(evidence).where(lookup).orderBy(evidence.ordinal);
   let rows = await find();
+  let previous: string[] = [];
+  // Check the target before reserving anything. A rejected reservation
+  // would otherwise look like an interrupted upload and block export.
+  if (parent !== null && guide && (rows.length === 0 || rows.some((r) => r.readyAt === null))) {
+    if (rows.length > 0) verifyManifest(rows, details);
+    try {
+      previous = await previousViews({ db, scope }, parent, guide, details.length);
+    } catch (error) {
+      // A concurrent identical upload may have published since the first lookup.
+      rows = await find();
+      if (rows.length === 0 || rows.some((r) => r.readyAt === null)) throw error;
+    }
+  }
   if (rows.length === 0) {
     if (parent !== null) {
       const capture = await db
@@ -265,7 +272,7 @@ async function reservePhotos(
     }
     rows = await find();
   }
-  return { rows, lookup, find };
+  return { rows, lookup, find, previous };
 }
 
 async function savePhoto(ctx: MediaContext, row: Row, file: Photo) {
@@ -580,7 +587,17 @@ async function manifest(
   const details: string[] = [];
   for (const file of files) {
     const bytes = await file.arrayBuffer();
-    if (!matchesImage(file.type, new Uint8Array(bytes))) throw new HTTPException(415);
+    // Browsers use either MIME type for these containers. Keep the original
+    // declared type for browser retries while native imports use the brand.
+    const detected = imageType(new Uint8Array(bytes));
+    if (
+      file.type !== detected &&
+      !(
+        (detected === "image/heif" || detected === "image/heic") &&
+        (file.type === "image/heic" || file.type === "image/heif")
+      )
+    )
+      throw new HTTPException(415);
     details.push(
       JSON.stringify(
         photo.parse({
