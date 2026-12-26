@@ -182,3 +182,34 @@ it("rechecks only the named choice made against a replaced photo", () => {
     },
   });
 });
+
+it("keeps an uncertain reading request only while the selection and predecessor still match", () => {
+  const captureId = crypto.randomUUID();
+  const version = crypto.randomUUID();
+  const predecessor = crypto.randomUUID();
+  const draft = {
+    ...fresh(),
+    captureId,
+    version,
+    evidenceIds: [version],
+    launch: crypto.randomUUID(),
+    predecessor,
+  };
+  const review = {
+    captureId,
+    version,
+    evidenceIds: [version],
+    requiresSelection: false,
+    reading: { id: predecessor },
+  };
+  expect(reopen(draft, review)).toMatchObject(draft);
+  const id = crypto.randomUUID();
+  expect(reopen(draft, { ...review, reading: { id } })).toMatchObject({
+    readingId: id,
+    launch: undefined,
+    predecessor: undefined,
+  });
+  expect(
+    reopen(draft, { ...review, requiresSelection: true, evidenceIds: [], reading: null }).launch,
+  ).toBeUndefined();
+});
