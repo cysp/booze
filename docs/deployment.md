@@ -34,6 +34,19 @@ pnpm exec wrangler deploy --dry-run --config dist/booze/wrangler.json
 
 Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/scripts/cellar-move.ts) uses a private temporary database, bucket, fixture reader, SDK client and browser build without a Clerk key. It exercises the Worker with and without recognition, whole-cellar reads and guest isolation. No legacy server or Codex process is required. The release itself requires Clerk credentials. Test hosted changes only with separate authorisation and isolated bindings.
 
+Leave `CELLAR_DIRECT_UPLOAD` unset for the guided intake release. Verify the deployed configuration has no enabled grant override. The owner can upload through Booze and resume a review in MCP. Direct transfer needs [separate checks](cellar-implementation-plan.md#11-guided-intake).
+
+### Physical phone trial
+
+Use an isolated owner, disposable D1 and R2, the candidate browser and a fixture reader. Use a harmless test label. The local automated harness accepts loopback requests only. Keep its simulated sign-in off the network.
+
+1. In Safari on the phone, increase text size. Open **Add bottles**, tap **Read label** and cancel. Verify the draft stays unchanged. Try the camera and the file picker, including the phone’s usual image format.
+2. During upload enter a quantity and location. Background Safari and return. Confirm the selection, quantity and location remain intact, then check the label result. Record elapsed time from selection to feedback and from receipt to the displayed decision.
+3. With the page already open, go offline and select a photo. Reconnect, reload and retry. Confirm the original survived. Save for later, reopen the same review and confirm stock is unchanged.
+4. Complete the synthetic six-pack once. Compare the six recorded IDs with the isolated database and confirm the retry produced no duplicate. Remove the disposable data after verification.
+
+For automated coverage on a Mac with the matching Playwright WebKit installed, run `node scripts/cellar-move.ts --browser --webkit` from `apps/web`. Repeat with `--without-reader`. These runs exercise mobile layout and offline storage. Native camera and picker checks require the phone.
+
 ### Codex sign-in
 
 Use `https://booze.chikachow.org/mcp` for both the endpoint and OAuth resource. Browser and MCP sessions are independent. Use a fresh owner grant after changing the issuer, registration or audience. Only direct owner sessions and grants are accepted. In normal service every approved client can read private records, write and view original photos. During [read-only verification](#read-only-verification) only read and photo tools are registered. Revoking renewal can leave a JWT usable until expiry. For a compromised client, also remove its ID from the Worker list and redeploy. The build requires at least one approved ID. If none are safe, close under [maintenance](#maintenance-window) until a replacement registration is verified.
