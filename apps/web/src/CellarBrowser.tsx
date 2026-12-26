@@ -249,7 +249,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </section>
       ) : cellar.deferred && screen !== "Add bottles" ? null : (
         <fieldset className="body" disabled={busy}>
-          {cellar.stale && (
+          {screen === "Add bottles" && cellar.stale && (
             <p role="alert">
               The cellar changed. Review the latest details before saving this addition.
             </p>

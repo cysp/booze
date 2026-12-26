@@ -11,6 +11,7 @@ import {
 } from "./capture-photo-store.ts";
 import {
   fresh,
+  hasDraft,
   catalogueDisplay,
   type CatalogueDisplay,
   restore,
@@ -120,6 +121,12 @@ export async function loadReview(
   if (body.result.captureId !== captureId) throw new Error("Different capture");
   return body;
 }
+// Only unfinished choices depend on the revision the owner saw.
+function atRevision(session: Session, revision: string) {
+  return session.revision === revision || session.pending || hasDraft(session.draft)
+    ? session
+    : { ...session, revision };
+}
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:2:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
@@ -129,7 +136,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     () => catalogueDisplay(workspace.data.beverages),
     [workspace.data.beverages],
   );
-  const [session, setSession] = useState(() => restore(initial, key));
+  const [session, setSession] = useState(() => atRevision(restore(initial, key), initial.revision));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
   const refreshRequired = session.draft.refreshRequired === true;
   const [busy, setBusy] = useState(false);
@@ -197,6 +204,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     requireActive();
     const next = await inventory(request);
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
+    const updated = atRevision(current.current, next.revision);
+    if (updated !== current.current) persist(updated, updated.outcome);
     setWorkspace(next);
     setRefreshState("current");
     return next;
