@@ -1,5 +1,5 @@
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { latestReading } from "./cellar-selection.ts";
+import { retainedReading } from "./cellar-selection.ts";
 import {
   cellarAnnotations as annotations,
   cellarEvidence as evidence,
@@ -78,7 +78,7 @@ function projection(
         .select({
           id: evidence.id,
           captureId: evidence.captureId,
-          current: latestReading.mapWith(Boolean).as("current"),
+          current: retainedReading.mapWith(Boolean).as("current"),
           failed: sql`coalesce(json_extract(details_json,'$.failed'),0)`
             .mapWith(Boolean)
             .as("failed"),

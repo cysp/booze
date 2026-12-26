@@ -14,19 +14,31 @@ export function head(site: string | SQL, capture: string | SQL): SQL {
  and h.source in ('photo','lookup') and h.ordinal=0 and h.ready_at is not null
  and json_type(h.details_json,'$.selection')='object' order by h.sequence desc limit 1)`;
 }
-function availableInputs(path: string) {
-  return sql`not exists(select 1 from json_each(cellar_evidence.details_json,${path}) f
- where not exists(select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id
- and p.capture_id=cellar_evidence.capture_id and p.id=f.value and p.source in ('photo','lookup')
- and p.ready_at is not null and p.withdrawn_at is null))`;
+function availableInputs(path: string, retained: boolean) {
+  const source = retained ? sql`p.source='photo'` : sql`p.source in ('photo','lookup')`;
+  return sql`(select count(*) > 0 and count(*)=json_array_length(cellar_evidence.details_json,${path})
+ from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+ and ${source} and p.ready_at is not null and p.withdrawn_at is null
+ and p.id in (select value from json_each(cellar_evidence.details_json,${path})))`;
 }
 
-export const latestReading: SQL = sql`not exists(select 1 from cellar_evidence newer
+// Sequence retires old attempts even when the newest is withdrawn. A region's
+// image index is meaningful only for the exact order in the published selection.
+function currentReading(retained: boolean): SQL {
+  const version = sql`json_extract(cellar_evidence.details_json,'$.version')`;
+  return sql`cellar_evidence.withdrawn_at is null and not exists(select 1 from cellar_evidence newer
  where newer.site_id=cellar_evidence.site_id and newer.capture_id=cellar_evidence.capture_id
  and newer.sequence>cellar_evidence.sequence and (newer.source='reading'
  or (newer.source in ('photo','lookup') and newer.ready_at is not null)))
- and json_extract(cellar_evidence.details_json,'$.version') is ${head(sql`cellar_evidence.site_id`, sql`cellar_evidence.capture_id`)}
- and ${availableInputs("$.evidenceIds")}`;
+ and ${version} is ${head(sql`cellar_evidence.site_id`, sql`cellar_evidence.capture_id`)}
+ and (${version} is null or exists(select 1 from cellar_evidence h
+ where h.site_id=cellar_evidence.site_id and h.id=${version}
+ and json_extract(h.details_json,'$.selection.ids')=json_extract(cellar_evidence.details_json,'$.evidenceIds')))
+ and ${availableInputs("$.evidenceIds", retained)}`;
+}
+
+export const latestReading = currentReading(false);
+export const retainedReading = currentReading(true);
 
 // A historical choice can cite an explicit reading or the first photo of
 // one intact upload. Neither can serve as the parent of a managed upload.
@@ -34,8 +46,8 @@ export function currentViews(site: string, capture: string, version: string): SQ
   const managed = head(site, capture);
   return sql`exists(select 1 from cellar_evidence where site_id=${site} and capture_id=${capture} and id=${version}
  and case when ${managed} is not null then id=${managed}
- and ${availableInputs("$.selection.ids")}
- when source='reading' then withdrawn_at is null and ${latestReading}
+ and ${availableInputs("$.selection.ids", true)}
+ when source='reading' then ${retainedReading}
  else source='photo' and ordinal=0 and ready_at is not null and not exists(
  select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
  and p.source='photo' and p.ready_at is not null and (p.withdrawn_at is not null or p.request_fingerprint is not cellar_evidence.request_fingerprint)) end)`;
@@ -52,7 +64,7 @@ export async function selected(
     selection: string;
   }>(sql`select id,json_extract(details_json,'$.selection') selection from cellar_evidence where
  ${inPersonalCellar(scope, sql`site_id`)} and id=${head(scope.siteId, captureId)}
- ${requireIntact ? sql`and ${availableInputs("$.selection.ids")}` : sql``}`);
+ ${requireIntact ? sql`and ${availableInputs("$.selection.ids", false)}` : sql``}`);
   return row ? { version: row.id, ...selection.parse(JSON.parse(row.selection)) } : undefined;
 }
 export function nextSequence(site: string, capture: string): SQL {

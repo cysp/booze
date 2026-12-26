@@ -114,6 +114,34 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
   assert.equal(result.reading?.choices?.[0]?.repeat, undefined);
 });
 
+await test("a managed reading must match the ordered selection before dispatch or review", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  const { captureId, selection, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    first,
+  );
+  const id = selection?.readingId;
+  assert.ok(id !== null && id !== undefined);
+  const setInputs = raw.prepare(
+    "update cellar_evidence set details_json=json_set(details_json,'$.evidenceIds',json(?)) where id=?",
+  );
+  setInputs.run(JSON.stringify(evidenceIds.toReversed()), id);
+  assert.partialDeepStrictEqual(await reviewReading(ctx, id), { current: false });
+  assert.equal((await read(["readings"])).data.readings?.[0]?.current, false);
+  assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
+    result: { reading: null },
+  });
+  await launchPending(ctx, {
+    createBatch: async () => assert.fail("mismatched selection launched"),
+  });
+  setInputs.run(JSON.stringify(evidenceIds), id);
+  assert.partialDeepStrictEqual(await reviewReading(ctx, id), { current: true });
+});
+
 await test("publish once, read selected views together and never dispatch after a keep-only retake", async (t) => {
   const { ctx, read } = fixture(t);
   const key = crypto.randomUUID();
