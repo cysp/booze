@@ -3,7 +3,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { exportOwner } from "../scripts/cellar-transfer/export.ts";
 import { replayExport } from "../scripts/recognition-replay.ts";
 import { readExport, manifest, sha } from "../scripts/cellar-transfer/format.ts";
-import { requestReading, publishReading, reviewReading } from "./cellar-reading.ts";
+import { publishReading, reviewReading } from "./cellar-reading.ts";
 
 import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,11 +14,12 @@ import { createD1Client } from "@chikachow/booze-db";
 import { asD1, migratedDatabase } from "./d1-support.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
 import { multipartBucket } from "./multipart-support.ts";
-import { files } from "./cellar-media-support.ts";
+import { cleanup, files, skipReading } from "./cellar-media-support.ts";
 import { decidePhoto, loadPhoto, stagePhotos } from "./cellar-media.ts";
 import { contentDigest, additionFingerprint } from "../shared/addition-operation.ts";
-import { browserWrite } from "../shared/cellar-change.ts";
-import { previewChange, writeChange } from "./cellar-writer.ts";
+import { lookupId } from "../shared/cellar-capture.ts";
+import { cellarWrite } from "../shared/cellar-change.ts";
+import { writeChange } from "./cellar-writer.ts";
 import { cellarReader } from "./cellar-reader.ts";
 const scope = { siteId: "s", userId: "u", subject: "dev:Owner" };
 function fixture(t: TestContext) {
@@ -28,7 +29,7 @@ function fixture(t: TestContext) {
   });
   const storage = multipartBucket();
   const db = createD1Client(asD1(raw));
-  const ctx = { db, scope, bucket: storage.bucket, run: async () => assert.fail() };
+  const ctx = { db, scope, bucket: storage.bucket };
 
   raw.exec(`
     insert into users(id,clerk_user_id) values('u','dev:Owner'),('other','dev:owner');
@@ -70,7 +71,18 @@ async function imported(t: TestContext) {
   assert.ok(file);
   const bytes = await file.arrayBuffer();
 
-  const { captureId, evidenceIds } = await stagePhotos(ctx, crypto.randomUUID(), [file]);
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    [file],
+    null,
+    "retain",
+    skipReading,
+  );
+  // Historical imports predate explicit view order and retention metadata.
+  raw.exec(
+    "update cellar_evidence set details_json=json_remove(details_json,'$.selection','$.keptReading','$.guide','$.origin') where source='photo'",
+  );
   const readingId = crypto.randomUUID();
   const imageText = {
     generatedAt: "2026-02-10T00:00:00Z",
@@ -186,14 +198,17 @@ await test("old request IDs and claimed photos cannot create stock again", async
     actions: [{ kind: "create", type: "bottle", fields: {} }],
   };
   await assert.rejects(
-    writeChange(a.ctx, browserWrite.parse({ ...change, requestId: retry })),
+    writeChange(a.ctx, cellarWrite.parse({ ...change, requestId: retry })),
     /retryConflict/u,
   );
-  await assert.rejects(stagePhotos(a.ctx, retry, files), /unavailable/u);
+  await assert.rejects(
+    stagePhotos(a.ctx, retry, files, null, "retain", skipReading),
+    /unavailable/u,
+  );
   await assert.rejects(
     writeChange(
       a.ctx,
-      browserWrite.parse({ ...change, requestId: crypto.randomUUID(), captureId: image.captureId }),
+      cellarWrite.parse({ ...change, requestId: crypto.randomUUID(), captureId: image.captureId }),
     ),
     /captureClaimed/u,
   );
@@ -300,12 +315,16 @@ async function frozenExport(t: TestContext, a: ReturnType<typeof fixture>) {
 }
 await test("reading completion at the same revision, saved regions, pending work and deliberate erasure survive export", async (t) => {
   const a = fixture(t);
-  const { captureId, evidenceIds } = await stagePhotos(a.ctx, crypto.randomUUID(), files);
-  const { readingId } = await requestReading(
+  const { captureId, evidenceIds, selection } = await stagePhotos(
     a.ctx,
-    { createBatch: async ({ instances }) => ({ created: instances, errors: [] }) },
-    { evidenceIds, requestId: crypto.randomUUID(), recogniseLabels: true },
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    { mode: "read", append: false, version: null },
   );
+  const { readingId } = selection;
+  assert.ok(readingId !== null);
   const pending = await frozenExport(t, a);
   const first = readExport(pending);
   assert.equal(first.data.readings.find((r) => r.id === readingId)?.ready, false);
@@ -347,7 +366,7 @@ await test("reading completion at the same revision, saved regions, pending work
   assert.equal(results[0]?.absent, "withheld");
   await writeChange(
     a.ctx,
-    browserWrite.parse({
+    cellarWrite.parse({
       requestId: crypto.randomUUID(),
       expectedRevision: second.revision,
       actions: [
@@ -375,7 +394,12 @@ await test("reading completion at the same revision, saved regions, pending work
   assert.equal(existsSync(path.join(out, "originals", photoId)), false);
 });
 
-const update = (id: string, fields: object) => ({ kind: "update", type: "bottle", id, fields });
+const update = (id: string, fields: object) => ({
+  kind: "update",
+  type: "bottle",
+  ids: [id],
+  fields,
+});
 await test("an owner export resolves deleted catalogue IDs through history and keeps the original photo and reviews", async (t) => {
   const a = await imported(t);
   const reading = (await a.read(["readings"])).data.readings?.[0];
@@ -384,12 +408,12 @@ await test("an owner export resolves deleted catalogue IDs through history and k
   const subject = { type: "beverage", id: { created: 0 } };
   const setup = await writeChange(
     a.ctx,
-    browserWrite.parse({
+    cellarWrite.parse({
       requestId: crypto.randomUUID(),
       expectedRevision: "r1",
       actions: [
         { kind: "create", type: "beverage", fields: { name: "Canonical red" } },
-        update("2", { beverageId: subject.id }),
+        update("2", { expectedBeverageId: "v", beverageId: subject.id }),
         {
           kind: "create",
           type: "assessment",
@@ -408,7 +432,7 @@ await test("an owner export resolves deleted catalogue IDs through history and k
   const original = await a.read(["assessments", "evidence", "readings", "annotations"]);
   const source = original.data.annotations?.find((row) => row.id === note.id);
   assert.ok(source);
-  const cleanup = browserWrite.parse({
+  const deletion = cellarWrite.parse({
     requestId: crypto.randomUUID(),
     expectedRevision: original.revision,
     actions: [
@@ -420,13 +444,8 @@ await test("an owner export resolves deleted catalogue IDs through history and k
       },
     ],
   });
-  const { result } = await previewChange(a.ctx, cleanup);
-  assert.partialDeepStrictEqual(
-    result.effects.find((e) => "id" in e && e.id === note.id),
-    { current: true, evidence, after: null },
-  );
-  assert.doesNotMatch(JSON.stringify(result), /PRIVATE extraction/u);
-  await writeChange(a.ctx, { ...cleanup, expectedEffects: result.effectsKey });
+  const receipt = await writeChange(a.ctx, deletion);
+  assert.doesNotMatch(JSON.stringify(receipt), /PRIVATE extraction/u);
   const out = destination(t);
   await exportOwner(a.raw, scope, a.ctx.bucket, out);
   const bundle = readExport(out);
@@ -472,7 +491,7 @@ await test("reconstruct Christmas from exported revisions and dated evidence alo
   const write = async (expectedRevision: string, actions: object[]) =>
     writeChange(
       ctx,
-      browserWrite.parse({ requestId: crypto.randomUUID(), expectedRevision, actions }),
+      cellarWrite.parse({ requestId: crypto.randomUUID(), expectedRevision, actions }),
     );
   const stock = { kind: "create", type: "bottle", fields: {} };
   const receipt = await write(
@@ -602,38 +621,44 @@ await test("a missing, altered or mistyped unassigned original prevents a comple
 await test("export carries ordered selections and committed structured releases, excluding transport authority", async (t) => {
   const scopeFixture = fixture(t);
   const { ctx } = scopeFixture;
-  const a = await stagePhotos(ctx, crypto.randomUUID(), files.slice(0, 1), null, "retain", {
-    mode: "keep",
-    append: false,
-    version: null,
-  });
+  const a = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    null,
+    "retain",
+    skipReading,
+  );
   const b = await stagePhotos(ctx, crypto.randomUUID(), files.slice(1), a.captureId, "retain", {
     mode: "read",
     append: true,
     version: a.evidenceIds[0] ?? null,
   });
-  const proposal = {
-    intent: "add" as const,
-    locationId: null,
-    groups: [
-      {
-        bottles: [{ quantity: 6 }],
-        selectionVersion: b.evidenceIds[0],
-        beverage: { name: "Estate", details: { vintage: "NV" as const, edition: "Reserve" } },
-      },
-    ],
-  };
   await writeChange(ctx, {
     requestId: crypto.randomUUID(),
     expectedRevision: "r0",
-    intake: { captureId: a.captureId, proposal },
+    captureId: a.captureId,
+    actions: [
+      {
+        type: "beverage",
+        kind: "create",
+        fields: { name: "Estate", details: { vintage: "NV", edition: "Reserve" } },
+      },
+      {
+        type: "bottle",
+        kind: "create",
+        quantity: 6,
+        selectionVersion: b.evidenceIds[0],
+        fields: { beverageId: { created: 0 } },
+      },
+    ],
   });
   const directory = await frozenExport(t, scopeFixture);
   const bundle = readExport(directory);
   assert.deepEqual(bundle.data.evidence[1]?.selection, {
     origin: "browser",
     ids: [...a.evidenceIds, ...b.evidenceIds],
-    readingId: b.selection?.readingId,
+    readingId: b.selection.readingId,
   });
   assert.partialDeepStrictEqual(
     bundle.data.beverages.find((v) => v.name === "Estate"),
@@ -663,39 +688,67 @@ await test("committed identification survives photo withdrawal", async (t) => {
     files,
     null,
     "retain",
-    { mode: "keep", append: false, version: null },
+    skipReading,
   );
   const [photoId] = evidenceIds;
   assert.ok(photoId !== undefined);
   const stock = await writeChange(a.ctx, {
     requestId: crypto.randomUUID(),
     expectedRevision: "r0",
-    intake: {
-      captureId,
-      proposal: {
-        intent: "add",
-        locationId: null,
-        groups: [{ beverage: null, bottles: [{ quantity: 2 }] }],
-      },
-    },
+    captureId,
+    actions: [{ kind: "create", type: "bottle", quantity: 2, fields: {} }],
   });
   const ids = stock.created.map((b) => b.id);
-  const proposal = {
-    intent: "identify" as const,
-    groups: [
-      { beverage: { name: "White" }, selectionVersion: photoId, bottles: [{ bottleIds: ids }] },
-    ],
-  };
   await writeChange(a.ctx, {
     requestId: crypto.randomUUID(),
     expectedRevision: stock.revision,
-    intake: { captureId, proposal },
+    captureId,
+    actions: [
+      { kind: "create", type: "beverage", fields: { name: "White" } },
+      {
+        kind: "update",
+        type: "bottle",
+        ids,
+        selectionVersion: photoId,
+        fields: { expectedBeverageId: null, beverageId: { created: 0 } },
+      },
+    ],
   });
-  await decidePhoto(a.ctx, { action: "withdraw", photoId, readingIds: [] });
+  await decidePhoto(a.ctx, { action: "removeWithReadings", photoId, readingIds: [] });
   const { data } = readExport(await frozenExport(t, a));
   assert.deepEqual(
     data.beverages.find((v) => v.name === "White")?.bottleIds.toSorted(),
     ids.toSorted(),
   );
   assert.equal(data.evidence[0]?.withdrawn, true);
+});
+
+await test("export keeps the committed scan claim without retaining any temporary evidence", async (t) => {
+  const a = fixture(t);
+  const { captureId } = await stagePhotos(a.ctx, lookupId(), files, null, "find", skipReading);
+  const request = cellarWrite.parse({
+    captureId,
+    expectedRevision: "r0",
+    requestId: crypto.randomUUID(),
+    actions: [{ kind: "create", type: "bottle", quantity: 6, fields: {} }],
+  });
+  const saved = await writeChange(a.ctx, request);
+  async function check() {
+    const { data } = readExport(await frozenExport(t, a));
+    assert.deepEqual(data.evidence, []);
+    assert.deepEqual(data.readings, []);
+    assert.deepEqual(
+      data.bottles.map((b) => b.id).toSorted(),
+      saved.created.map((b) => b.id).toSorted(),
+    );
+    assert.deepEqual(
+      data.history[0]?.changes.map((c) => c.type === "bottle" && c.captureId),
+      Array.from({ length: 6 }, () => captureId),
+    );
+  }
+  await check();
+  await cleanup(a.ctx, "2999-01-01");
+  assert.equal(a.storage.objects.size, 0);
+  await check();
+  assert.deepEqual(await writeChange(a.ctx, request), saved);
 });

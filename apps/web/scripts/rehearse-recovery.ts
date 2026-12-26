@@ -2,7 +2,7 @@
 import { checkMarker, inventoryBucket, restoreBucketCopy } from "./recovery-bucket.ts";
 import { insertRow, quoteIdentifier, saveDatabaseCopy } from "./recovery-database.ts";
 import { stagePhotos, loadPhoto } from "../worker/cellar-media.ts";
-import { guidedWrite } from "../shared/cellar-change.ts";
+import { cellarWrite } from "../shared/cellar-change.ts";
 import { writeChange } from "../worker/cellar-writer.ts";
 import { requirePersonalCellar } from "../worker/api/auth.ts";
 import { maintenanceKey, maintenanceMode } from "../worker/maintenance.ts";
@@ -166,10 +166,9 @@ function writer({ DB, IMAGE_BUCKET: bucket }: DrillBindings, identity = scope) {
     db: createD1Client(DB),
     scope: identity,
     bucket,
-    run: async () => assert.fail("unexpected program"),
   };
 }
-const keep = { mode: "keep", append: false, version: null } as const;
+const keep = { mode: "skip", append: false, version: null } as const;
 async function addBottle(env: DrillBindings, identity = scope) {
   const ctx = writer(env, identity);
   const uploadId = crypto.randomUUID();
@@ -182,17 +181,11 @@ async function addBottle(env: DrillBindings, identity = scope) {
     keep,
   );
   const { revision } = await cellarReader(ctx.db, identity)(["bottles"]);
-  const request = guidedWrite.parse({
+  const request = cellarWrite.parse({
     requestId: crypto.randomUUID(),
     expectedRevision: revision,
-    intake: {
-      captureId,
-      proposal: {
-        intent: "add",
-        locationId: null,
-        groups: [{ beverage: null, bottles: [{ quantity: 1 }] }],
-      },
-    },
+    captureId,
+    actions: [{ kind: "create", type: "bottle", fields: {} }],
   });
   const receipt = await writeChange(ctx, request);
   const bottle = receipt.created[0]?.id;
@@ -212,6 +205,7 @@ async function frozenState({ DB, IMAGE_BUCKET }: DrillBindings) {
     source='lookup' OR upload_id IS NOT NULL OR
     (source='photo' AND ((ready_at IS NULL AND withdrawn_at IS NULL)
       OR json_extract(details_json,'$.removal')='pending'))
+    OR (source='reading' AND json_extract(details_json,'$.temporary')=1)
     OR (source='reading' AND ready_at IS NULL AND withdrawn_at IS NULL
       AND json_extract(details_json,'$.failed') IS NULL) LIMIT 1`,
   );
@@ -379,6 +373,14 @@ async function save() {
       "insert into storage_locations(id,site_id,name) values('rack',?,'Rack'),('room',?,'Room')",
     ).bind(site, site),
     DB.prepare("update storage_locations set parent_id='room' where id='rack'"),
+    // Historical instruction flags and private text survive the cutover exactly.
+    DB.prepare(
+      "insert into cellar_annotations(site_id,id,kind,author,body_json) values(?,'historical','note',?,?)",
+    ).bind(
+      site,
+      owner,
+      JSON.stringify({ text: "Private historical preference", instruction: true }),
+    ),
   ]);
   const addition = await addBottle(source);
   await bucket.put(archiveKey, archived, archiveOptions);
@@ -392,6 +394,7 @@ async function save() {
     ["photo", '{"removal":"pending"}', "2026-01-01"],
     ["photo", "{}", null],
     ["reading", "{}", null],
+    ["reading", '{"temporary":true}', "2026-01-01"],
   ]) {
     await DB.prepare(
       "INSERT INTO cellar_evidence(site_id,id,source,details_json,ready_at) VALUES(?,'unsettled',?,?,?)",
@@ -494,7 +497,14 @@ try {
   await bucket.put(archiveKey, archived, archiveOptions);
   assert.deepEqual(await frozenState(restored), baseline);
   const ctx = writer(restored);
-  const { data } = await cellarReader(ctx.db, scope)(["bottles", "evidence"]);
+  const { data } = await cellarReader(ctx.db, scope)(["bottles", "evidence", "annotations"]);
+  assert.deepEqual(data.annotations?.[0]?.body, { text: "Private historical preference" });
+  assert.equal(
+    await DB.prepare(
+      "select json_extract(body_json,'$.instruction') as flag from cellar_annotations where id='historical'",
+    ).first("flag"),
+    1,
+  );
   assert.deepEqual(
     data.bottles?.map((b) => b.id),
     [addition.bottle],
