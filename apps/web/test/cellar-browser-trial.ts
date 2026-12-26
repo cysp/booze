@@ -927,6 +927,21 @@ async function draftSizes(
   await button(page, "Append my photos").click();
   await expect(page.getByAltText("Label view 2")).toBeVisible();
   await expect(page.locator(".status")).toHaveText("Photos saved.");
+  // Another client withdraws the first view without advancing the selection.
+  assert.ok(winning !== null);
+  const photoId = new URL(winning, page.url()).searchParams.get("evidenceId");
+  const withdrawal = await page.request.post("/api/cellar/media", {
+    data: { photoId, action: "withdraw", readingIds: [] },
+  });
+  assert.equal(withdrawal.status(), 200);
+  await page.getByLabel("Keep without reading").setInputFiles(label);
+  await expect(button(page, "Replace with my photos")).toBeVisible();
+  await expect(button(page, "Append my photos")).toHaveCount(0);
+  await page.reload();
+  await button(page, "Replace with my photos").click();
+  await expect(page.locator(".status")).toHaveText("Photos saved.");
+  await expect(page.getByAltText("Label view 2")).toHaveCount(0);
+  await expect(page.getByLabel("Quantity")).toHaveValue("4");
   await page.getByRole("combobox", { name: "Identity" }).selectOption("new");
   await page.getByLabel("Description").fill("Two sizes");
   await page.getByLabel("Quantity").fill("4");
