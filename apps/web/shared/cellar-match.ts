@@ -9,6 +9,7 @@ export function catalogueTitle(v: Pick<Beverage, "name" | "details">): string {
 type Subject = { name: string; regions: { image_index: number }[]; uncertainties: string[] };
 export type Label = {
   warnings: string[];
+  bottle_same_across_images?: boolean | undefined;
   fields?:
     | {
         vintage: { value: string | null; notes: string[] };
@@ -36,7 +37,7 @@ function contains(text: string, name: string) {
 }
 
 function readStrength(text: string, field = false) {
-  const match = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*(%(?:\s*abv)?)?$/iu);
+  const match = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*(%(?:\s*(?:abv|alc\/vol))?)?$/iu);
   if (match?.[1] === undefined || (!field && match[2] === undefined)) return null;
   return Number(match[1].replace(",", "."));
 }
@@ -54,10 +55,13 @@ function labelStrengths(label: Label) {
   return strengths;
 }
 
-// Whole-label fields cannot be attributed to one of several subjects.
-function observed(label: Label) {
+function observed(subject: Subject, label: Label) {
+  // View notes describe the photograph. Unresolved identity risks belong
+  // to the subject or, when they affect all subjects, the whole reading.
+  const uncertain = label.warnings.length > 0 || subject.uncertainties.length > 0;
+  // Whole-label fields cannot be attributed to one of several subjects.
   if ((label.subjects?.length ?? 1) > 1)
-    return { brand: "", vintage: "", uncertain: false, strengths: new Set<number>() };
+    return { brand: "", vintage: "", uncertain, strengths: new Set<number>() };
   const { brandName, vintage, alcoholPercent } = label.fields ?? {};
   const strengths = labelStrengths(label);
   return {
@@ -65,10 +69,12 @@ function observed(label: Label) {
     brand: brandName?.notes.length === 0 ? (brandName.value ?? "") : "",
     vintage: vintage?.notes.length === 0 ? (vintage.value ?? "") : "",
     uncertain:
+      uncertain ||
+      (label.raw_text_by_image.length > 1 && label.bottle_same_across_images === false) ||
       strengths.size > 1 ||
-      (alcoholPercent?.notes.length ?? 0) > 0 ||
-      (vintage?.notes.length ?? 0) > 0 ||
-      (brandName?.notes.length ?? 0) > 0,
+      [alcoholPercent, vintage, brandName].some(
+        (field) => field !== undefined && field.value !== null && field.notes.length > 0,
+      ),
   };
 }
 
@@ -105,16 +111,13 @@ export function labelSuggestion(
   if (
     !subject ||
     label.subjects?.length !== 1 ||
-    subject.uncertainties.length > 0 ||
-    label.warnings.length > 0 ||
     !label.fields ||
-    observed(label).uncertain
+    observed(subject, label).uncertain
   )
     return undefined;
   const views = label.raw_text_by_image;
   const name = subject.name.trim();
   if (
-    views.some((v) => v.notes.length > 0) ||
     !views.some(
       (v) =>
         subject.regions.some((r) => r.image_index === v.image_index) &&
@@ -179,7 +182,7 @@ function candidates(
 
 function consistent(facts: ReturnType<typeof observed>, match: Beverage, name: string) {
   const details = match.details;
-  if (facts.uncertain || (facts.vintage && details?.vintage === undefined)) return false;
+  if (facts.vintage && details?.vintage === undefined) return false;
   if (details?.brand !== undefined && !facts.brand && !contains(name, wording(details.brand)))
     return false;
   return (
@@ -239,12 +242,8 @@ function supportingView(
   const relevant = mixed ? cited : result.raw_text_by_image;
   if (!support) return null;
   if (relevant.some((r) => unexplained(r.text, terms, mixed))) return "compare" as const;
-  return relevant.every(
-    (r) =>
-      r.notes.length === 0 &&
-      (r.text.match(/\b(?:19|20)\d{2}\b/gu) ?? []).every(
-        (year) => year === String(details?.vintage),
-      ),
+  return relevant.every((r) =>
+    (r.text.match(/\b(?:19|20)\d{2}\b/gu) ?? []).every((year) => year === String(details?.vintage)),
   )
     ? support.image_index
     : null;
@@ -268,15 +267,10 @@ export function guidance(subject: Subject, label: Label, catalogue: readonly Bev
         (i) => i.image_index === r.image_index && contains(wording(i.text), name),
       ),
     );
-  const facts = observed(label);
+  const facts = observed(subject, label);
   const possible = cited ? candidates(name, facts, catalogue) : [];
   const [only] = possible;
-  if (
-    only &&
-    possible.length === 1 &&
-    label.warnings.length === 0 &&
-    subject.uncertainties.length === 0
-  ) {
+  if (only && possible.length === 1 && !facts.uncertain) {
     const view = supportingView(subject, label, only, facts);
     if (view === "compare")
       return { compare: only, repeat: undefined, field: undefined, options: [] };

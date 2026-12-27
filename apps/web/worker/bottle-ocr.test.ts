@@ -248,7 +248,7 @@ await it("requests grouped subjects and validates their image regions", async (t
   assert.equal(result.model, "google/gemini-3.8-flash");
   assert.equal(result.extractorId, "google-gemini-3.8-flash/cellar-v1");
   assert.deepEqual(result.result.subjects, payload.subjects);
-  assert.equal(result.configuration.promptVersion, "cellar-labels-v1");
+  assert.equal(result.configuration.promptVersion, "cellar-labels-v2");
   const [subject] = payload.subjects;
   const box = subject?.regions[0];
   assert.ok(box);

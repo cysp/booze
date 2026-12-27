@@ -17,6 +17,7 @@ const readingSchema = z.object({
   result: z
     .object({
       subjects: z.array(labelSubject).optional(),
+      bottle_same_across_images: z.boolean().optional(),
       fields: z
         .object({
           vintage: z.object({ value: z.string().nullable(), notes: z.array(z.string()) }),
