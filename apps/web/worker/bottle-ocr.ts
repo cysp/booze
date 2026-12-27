@@ -37,8 +37,7 @@ export type BottleExtractorStepResult = {
   readonly result: BottleExtractorResult;
 };
 
-// Notes record OCR uncertainty. Retain every note allowed by the provider schema;
-// a local count limit would fail an otherwise valid extraction.
+// Preserve all notes, including those on previously saved readings.
 const textEvidenceFieldSchema = z.object({
   value: z.string().nullable(),
   confidence: z.number().min(0).max(1),
@@ -82,12 +81,18 @@ export const extractorResultSchema = z.object({
   overall_confidence: z.number().min(0).max(1),
   warnings: z.array(z.string()).max(12),
 });
-// One schema owns provider output constraints and local response validation.
 export const cellarExtraction = extractorResultSchema.extend({
   subjects: z.array(labelSubject).max(32),
 });
 function responseFormat() {
-  const providerSchema = z.toJSONSchema(cellarExtraction, { target: "draft-07" });
+  const providerSchema = z.toJSONSchema(cellarExtraction, {
+    target: "draft-07",
+    // Gemini rejects the combined array bounds before inference. Keep them
+    // in the local parser, including those on nested evidence and regions.
+    override({ jsonSchema }) {
+      delete jsonSchema.maxItems;
+    },
+  });
   delete providerSchema.$schema;
   return {
     type: "json_schema",
