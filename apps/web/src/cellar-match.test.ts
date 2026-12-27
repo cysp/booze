@@ -250,6 +250,24 @@ test("split product wording can offer comparison only, with all words on one cit
     guidance({ ...subject, name: "Hill Top Redder 2020" }, label, [release]).compare,
   ).toBeUndefined();
 });
+test("a comparison cannot rearrange or reuse product words to create a rival", () => {
+  const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
+  const label = {
+    warnings: [],
+    raw_text_by_image: [{ image_index: 1, text: subject.name, notes: [] }],
+  };
+  for (const name of ["Red Farm", "Farm Farm Red"]) {
+    const other = { ...wine, name, id: "other" };
+    expect(guidance(subject, label, [other]).compare).toBeUndefined();
+    expect(guidance(subject, label, [wine, other]).repeat).toBe(wine);
+  }
+});
+test("a shorter interrupted name cannot displace an exact supported release", () => {
+  const reserve = { ...wine, id: "reserve", name: "Farm Reserve Red" };
+  const name = "Farm Reserve Red 2020";
+  expect(choose(name, [name], [wine, reserve])).toBe("reserve");
+  expect(choose(name, [name], [reserve, wine])).toBe("reserve");
+});
 test("an interrupted name cannot qualify for a named Add even if the same words are on the label", () => {
   const subject = { name: "Farm Ridge Red 2020", regions: [region], uncertainties: [] };
   const row = { ...wine, details: { ...wine.details, brand: "Ridge" } };
