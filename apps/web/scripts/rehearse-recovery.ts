@@ -338,6 +338,7 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
       keep,
     );
     assert.deepEqual(upload.selection, {
+      version: addition.original,
       ids: [addition.original],
       origin: "browser",
       readingId: null,
