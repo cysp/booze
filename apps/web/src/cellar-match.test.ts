@@ -212,6 +212,55 @@ test("a catalogue name in the cited label is a lead, even if the subject is not 
   expect(guidance(subject, label, [white, { ...white, id: "copy" }]).compare).toBeUndefined();
 });
 
+test("split product wording can offer comparison only, with all words on one cited label", () => {
+  const release = { ...wine, name: "Hill Top Red" };
+  const subject = { name: "Hill Top Valley Red 2020", regions: [region], uncertainties: [] };
+  const view = { image_index: 1, text: "Hill Top\nValley\nRed\n2020", notes: [] };
+  const label = {
+    warnings: [],
+    raw_text_by_image: [view],
+    fields: { vintage: { value: "2020", notes: [] } },
+  };
+  const compare = guidance(subject, label, [release]);
+  expect(compare.compare).toBe(release);
+  expect(compare.repeat).toBeUndefined();
+  const printed = { ...subject, name: "Hill Top Red 2020" };
+  expect(guidance(printed, label, [release]).compare).toBe(release);
+  const split = {
+    ...label,
+    raw_text_by_image: [
+      { ...view, text: "Hill Top" },
+      { ...view, image_index: 2, text: "Red 2020" },
+    ],
+  };
+  expect(
+    guidance({ ...subject, regions: [region, { ...region, image_index: 2 }] }, split, [release])
+      .compare,
+  ).toBeUndefined();
+  expect(
+    guidance(subject, { ...label, subjects: [subject, printed] }, [release]).compare,
+  ).toBeUndefined();
+  expect(
+    guidance(subject, label, [{ ...release, details: { vintage: 2021 } }]).compare,
+  ).toBeUndefined();
+  expect(
+    guidance(subject, label, [release, { ...release, id: "unspecified", details: null }]).compare,
+  ).toBeUndefined();
+  expect(
+    guidance({ ...subject, name: "Hill Top Redder 2020" }, label, [release]).compare,
+  ).toBeUndefined();
+});
+test("an interrupted name cannot qualify for a named Add even if the same words are on the label", () => {
+  const subject = { name: "Farm Ridge Red 2020", regions: [region], uncertainties: [] };
+  const row = { ...wine, details: { ...wine.details, brand: "Ridge" } };
+  const label = {
+    warnings: [],
+    raw_text_by_image: [{ image_index: 1, text: "Ridge Farm Red 2020", notes: [] }],
+  };
+  const choice = guidance(subject, label, [row]);
+  expect(choice.compare).toBe(row);
+  expect(choice.repeat).toBeUndefined();
+});
 test("a redundant designation cannot veto independent evidence for the release", () => {
   const row = { ...wine, details: { vintage: 2020, designation: "Red" } };
   const full = { ...row, details: { vintage: 2020, designation: "Farm Red" } };

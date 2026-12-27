@@ -817,7 +817,7 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
     groups: [{ ...group(), bottles: [{ ...part(), quantity: "6" }] }],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const text = "Farm Red Black Label 2020";
+  const text = "Hill Farm Red Black Label 2020";
   const reading = {
     captureId,
     readingId,
@@ -828,7 +828,7 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       warnings: [],
       canonical_label_text_lines: [text],
       raw_text_by_image: [{ image_index: 1, text, notes: [] }],
-      fields: { vintage: { value: "2020", notes: [] } },
+      fields: { brandName: { value: "Hill", notes: [] }, vintage: { value: "2020", notes: [] } },
       subjects: [
         {
           name: text,
@@ -846,7 +846,13 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       evidence: [],
       beverages: [
         { name: "Farm Red", details: { vintage: 2019 }, id: "other", bottleIds: [] },
-        { name: "Farm Red", details: { vintage: 2020 }, id: "red", bottleIds: [] },
+        {
+          name: "North Farm Red",
+          details: { brand: "North", vintage: 2020 },
+          id: "north",
+          bottleIds: [],
+        },
+        { name: "Farm Red", details: { brand: "Hill", vintage: 2020 }, id: "red", bottleIds: [] },
       ],
     },
   };
@@ -865,6 +871,7 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
   fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
   expect(screen.queryByRole("option", { name: /2019/u })).toBeNull();
+  expect(screen.queryByRole("option", { name: /North/u })).toBeNull();
   expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "red");
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", true);
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "red" } });
