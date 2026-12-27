@@ -1,4 +1,4 @@
-import { labelSubject } from "../shared/cellar-facts.ts";
+import { labelSubject, modelLabelSubject } from "../shared/cellar-facts.ts";
 import { MAX_CAPTURE_FILES } from "../shared/cellar-capture.ts";
 import { z } from "zod";
 
@@ -81,9 +81,11 @@ export const extractorResultSchema = z.object({
   overall_confidence: z.number().min(0).max(1),
   warnings: z.array(z.string()).max(12),
 });
-export const cellarExtraction = extractorResultSchema.extend({
-  subjects: z.array(labelSubject).max(32),
-});
+function extractionWith(subject: typeof labelSubject) {
+  return extractorResultSchema.extend({ subjects: z.array(subject).max(32) });
+}
+export const cellarExtraction = extractionWith(labelSubject);
+const modelExtraction = extractionWith(modelLabelSubject);
 function responseFormat() {
   const providerSchema = z.toJSONSchema(cellarExtraction, {
     target: "draft-07",
@@ -161,7 +163,7 @@ export async function extractBottleLabelEvidence({
     throw new BottleOcrError(502, "OCR response envelope was not JSON");
   }
   const content = parseAiJsonResponse(parseAiCompletionContent(payload));
-  const parsed = cellarExtraction.safeParse(content);
+  const parsed = modelExtraction.safeParse(content);
   if (!parsed.success)
     throw new BottleOcrError(
       502,

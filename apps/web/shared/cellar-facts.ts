@@ -57,20 +57,31 @@ export const purchase = z
 export const subjectType = z.enum(["beverage", "bottle", "location"]);
 // W3C media fragments use percentage coordinates from the upper left.
 // image_index is one-based within a specific, immutable ordered reading.
-export const labelRegion = z
-  .strictObject({
-    image_index: z.int().min(1).max(MAX_CAPTURE_FILES),
-    x: z.int().min(0).max(99),
-    y: z.int().min(0).max(99),
-    width: z.int().min(1).max(100),
-    height: z.int().min(1).max(100),
-  })
-  .refine((r) => r.x + r.width <= 100 && r.y + r.height <= 100);
-export const labelSubject = z.strictObject({
-  name: wording,
-  regions: z.array(labelRegion).min(1).max(16),
-  uncertainties: z.array(z.string()),
+const coordinates = z.strictObject({
+  image_index: z.int().min(1).max(MAX_CAPTURE_FILES),
+  x: z.int().min(0).max(99),
+  y: z.int().min(0).max(99),
+  width: z.int().min(1).max(100),
+  height: z.int().min(1).max(100),
 });
+export const labelRegion = coordinates.refine((r) => r.x + r.width <= 100 && r.y + r.height <= 100);
+function labelSubjectWith(region: typeof labelRegion) {
+  return z.strictObject({
+    name: wording,
+    regions: z.array(region).min(1).max(16),
+    uncertainties: z.array(z.string()),
+  });
+}
+export const labelSubject = labelSubjectWith(labelRegion);
+// Only model estimates may cross an edge. Intersect them with the image once
+// before publication. Stored readings and citations still require exact bounds.
+export const modelLabelSubject = labelSubjectWith(
+  coordinates.overwrite((r) => ({
+    ...r,
+    width: Math.min(r.width, 100 - r.x),
+    height: Math.min(r.height, 100 - r.y),
+  })),
+);
 export const note = z.strictObject({
   text: wording,
   evidence: z

@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   BottleOcrError,
+  cellarExtraction,
   defaultBottleExtractorConfig,
   extractBottleLabelEvidence,
 } from "./bottle-ocr.ts";
@@ -252,6 +253,36 @@ await it("requests grouped subjects and validates their image regions", async (t
   const [subject] = payload.subjects;
   const box = subject?.regions[0];
   assert.ok(box);
+  // Each individual coordinate can be valid even though the box crosses an edge.
   box.width = 95;
-  await assert.rejects(extractBottleLabelEvidence(input), /schema-invalid/u);
+  box.height = 99;
+  subject.regions.push({ image_index: 2, x: 99, y: 99, width: 100, height: 100 });
+  assert.equal(cellarExtraction.safeParse(payload).success, false);
+  const clipped = (await extractBottleLabelEvidence(input)).result;
+  assert.deepEqual(clipped.subjects, [
+    {
+      ...subject,
+      regions: [
+        { ...box, width: 90, height: 85 },
+        { image_index: 2, x: 99, y: 99, width: 1, height: 1 },
+      ],
+    },
+  ]);
+  assert.deepEqual(clipped.raw_text_by_image, payload.raw_text_by_image);
+  assert.equal(cellarExtraction.safeParse(clipped).success, true);
+  t.mock.restoreAll();
+  for (const invalid of [
+    { image_index: 0 },
+    { x: 100 },
+    { y: -1 },
+    { width: 101 },
+    { height: 0 },
+  ]) {
+    const bad = { ...subject, regions: [{ ...box, ...invalid }] };
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ choices: [{ message: { content: { ...payload, subjects: [bad] } } }] }),
+    );
+    await assert.rejects(extractBottleLabelEvidence(input), /schema-invalid.*regions/u);
+    t.mock.restoreAll();
+  }
 });
