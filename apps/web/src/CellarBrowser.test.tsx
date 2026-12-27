@@ -789,7 +789,10 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       ...workspace.data,
       bottles: [],
       evidence: [],
-      beverages: [{ name: "Farm Red", details: { vintage: 2020 }, id: "red", bottleIds: [] }],
+      beverages: [
+        { name: "Farm Red", details: { vintage: 2019 }, id: "other", bottleIds: [] },
+        { name: "Farm Red", details: { vintage: 2020 }, id: "red", bottleIds: [] },
+      ],
     },
   };
   render(
@@ -799,10 +802,12 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       }
     />,
   );
-  await screen.findByText(/Check the extra label wording/u);
+  await screen.findByText(/Compare the label with/u);
   expect(screen.queryByRole("button", { name: /Add 6 ×/u })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
+  expect(screen.queryByRole("option", { name: /2019/u })).toBeNull();
+  expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "red");
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", true);
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "red" } });
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);

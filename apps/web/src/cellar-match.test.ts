@@ -52,6 +52,26 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
     labelSuggestion({ ...label, raw_text_by_image: [{ ...view, text: subject.name }] }),
   ).toEqual({ name: "Farm Red", vintage: "2020" });
 });
+test("size can stand alone when the title was rearranged, but must agree with every printed size", () => {
+  const subject = { name: "Farm Red 2020", regions: [{ image_index: 1 }], uncertainties: [] };
+  const suggestion = (text: string) =>
+    labelSuggestion({
+      subjects: [subject],
+      warnings: [],
+      bottle_same_across_images: true,
+      raw_text_by_image: [
+        { image_index: 1, text: "Farm 2020 Red", notes: [] },
+        { image_index: 2, text, notes: [] },
+      ],
+      fields: {
+        vintage: { value: "2020", notes: [] },
+        bottleVolumeMl: { value: "750", notes: [] },
+      },
+    });
+  expect(suggestion("75 cL\n0,75 L\n750 mL")).toEqual({ volumeMl: 750 });
+  expect(suggestion("750 mL\n1.5L")).toBeUndefined();
+  expect(suggestion("750")).toBeUndefined();
+});
 const region = { image_index: 1, x: 10, y: 10, width: 65, height: 70 };
 const wine = { id: "wine", name: "Farm Red", bottleIds: [], details: { vintage: 2020 } };
 test("descriptions and missing optional facts do not hide a supported release", () => {
@@ -170,6 +190,61 @@ test("a partial name shared with another edition is not enough", () => {
       [ordinary, { ...ordinary, id: "navy", details: { edition: "Navy" } }],
     ),
   ).toBeUndefined();
+});
+
+test("a catalogue name in the cited label is a lead, even if the subject is not verbatim", () => {
+  const white = { id: "one", name: "Valley White", details: { vintage: 2021 } };
+  const subject = { name: "Hill Valley White 2021", regions: [region], uncertainties: [] };
+  const label = {
+    warnings: [],
+    fields: { vintage: { value: "2021", notes: [] }, brandName: { value: "Hill", notes: [] } },
+    raw_text_by_image: [{ image_index: 1, text: "Hill\nValley White\n’21", notes: [] }],
+  };
+  const other = { ...white, id: "other", details: { vintage: 2020 } };
+  const result = guidance(subject, label, [other, white]);
+  expect(result.repeat).toBeUndefined();
+  expect(result.compare).toBe(white);
+  expect(guidance(subject, label, [other]).compare).toBeUndefined();
+  expect(
+    guidance(subject, label, [{ ...white, details: { brand: "Ridge" } }]).compare,
+  ).toBeUndefined();
+  expect(guidance(subject, { ...label, raw_text_by_image: [] }, [white]).compare).toBeUndefined();
+  expect(guidance(subject, label, [white, { ...white, id: "copy" }]).compare).toBeUndefined();
+});
+
+test("a redundant designation cannot veto independent evidence for the release", () => {
+  const row = { ...wine, details: { vintage: 2020, designation: "Red" } };
+  const full = { ...row, details: { vintage: 2020, designation: "Farm Red" } };
+  for (const release of [row, full]) {
+    expect(choose("Farm Red 2020", ["2020\nFarm Red"], [release])).toBe("wine");
+    expect(choose("Farm Red 2020", ["Farm Red"], [release])).toBeUndefined();
+    expect(choose("Farm Red 2020", ["Farm Red 2020", "Black Label"], [release])).toBeUndefined();
+    expect(
+      choose(
+        "Farm Red 2020",
+        ["Farm Red 2020"],
+        [release, { ...wine, id: "unknown", details: null }],
+      ),
+    ).toBeUndefined();
+    expect(
+      choose(
+        "Farm Red 2020",
+        ["Farm Red 2020"],
+        [{ ...release, details: { ...release.details, edition: "Reserve" } }],
+      ),
+    ).toBeUndefined();
+  }
+});
+
+test("a rearranged year cannot be borrowed from another subject on the same view", () => {
+  const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
+  const other = { ...subject, name: "2020" };
+  const label = {
+    warnings: [],
+    subjects: [subject, other],
+    raw_text_by_image: [{ image_index: 1, text: "2020\nFarm Red", notes: [] }],
+  };
+  expect(guidance(subject, label, [wine]).repeat).toBeUndefined();
 });
 
 test("a duplicate designation alone does not qualify a plain name for a repeat offer", () => {

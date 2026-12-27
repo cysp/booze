@@ -4,7 +4,13 @@ import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
+import {
+  group,
+  releaseName,
+  manualSelection,
+  withoutPhotos,
+  type Allocation,
+} from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
@@ -279,11 +285,10 @@ export function useLabelReview(cellar: Cellar): LabelReview {
         ? []
         : (result?.subjects?.map((s) => {
             const choice = guidance(s, result, beverages);
+            if (choice.compare) return { ...choice, search: releaseName(choice.compare) };
+            if (choice.repeat) return { ...choice, search: "" };
             const matches = searchFor(s.name);
-            const search =
-              choice.compare?.name ??
-              (!choice.repeat && beverages.some((v) => matches(v)) ? s.name : "");
-            return { ...choice, search };
+            return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
     [settled, result, beverages],
   );
@@ -474,10 +479,10 @@ export function CellarLabels({
                     {s.uncertainties.length > 0 && <p>{s.uncertainties.join(" ")}</p>}
                     {choices[i]?.compare && (
                       <p>
-                        Check the extra label wording against{" "}
+                        Compare the label with{" "}
                         {cellar.catalogue.get(choices[i].compare.id)?.title ??
-                          choices[i].compare.name}{" "}
-                        before choosing.
+                          choices[i].compare.name}
+                        .
                       </p>
                     )}
                     {candidate && (
@@ -489,7 +494,7 @@ export function CellarLabels({
                     {draft.find ? (
                       <button
                         onClick={() => {
-                          findMatches(candidate ? "" : s.name, candidate?.id);
+                          findMatches(candidate ? "" : compare || s.name, candidate?.id);
                         }}
                       >
                         Search stock
