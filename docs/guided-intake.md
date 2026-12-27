@@ -8,7 +8,7 @@ Start with one label. Use what the owner has already supplied. Ask for the one f
 
 The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in the catalogue. Glare covers the year. Ask “Is it 2020, 2021 or another year?” If useful, suggest tilting the label to show the name and year together. Preserve the count and destination. Once the release is clear, skip further questions.
 
-- In the browser, set quantity and location while the label is being read. Choose the release or use a supported named Add action. Review the total once. **Next bottle** carries forward only the location.
+- In the browser, set quantity and location while the label is being read. Answer the question above the photo controls or use a supported named Add action. After saving, the receipt and the next camera action appear together. The next addition carries forward only the location.
 - In chat, visible facts can settle the choice without sending a file to Booze. If the owner has already authorised the exact addition, use one [write](cellar-mcp-design.md#one-write-and-its-recovery). Here `farm-red-2020`, `garage` and `r7` stand for the IDs and revision inspected.
 
 ```json
@@ -26,7 +26,7 @@ The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in t
 }
 ```
 
-Report the six created bottle IDs as one addition. For a known beverage, size and location, the [browser receipt](../apps/web/src/cellar-receipt.ts) computes before and after counts from the complete workspace at the submitted revision. Omit totals if the matching facts are unavailable. Refresh for the next view as needed. A refresh failure never warrants a second addition.
+Report the six created bottle IDs as one addition. For a known beverage, size and location, the [browser receipt](../apps/web/src/cellar-receipt.ts) computes before and after counts from the complete workspace at the submitted revision. Show the release and location when known, even without a size. Omit totals when size or the matching stock snapshot is unavailable. Refresh for the next view as needed. A refresh failure never warrants a second addition.
 
 ### Comparing explicit facts
 
@@ -36,6 +36,8 @@ The [shared comparison](../apps/web/shared/cellar-match.ts) serves the browser a
 - A named repeat requires positive support, no material contradiction and no credible alternative. Check unexplained wording on every view. A back label saying “Black Label” can require comparison even if only one Chardonnay appears. Explicit conflicting strengths rule out a match. Matching ABV alone cannot establish one.
 - Keep each subject's regions and uncertainty together. Whole-label details cannot be assigned across several subjects. A region's `image_index` is one-based in the reading's ordered inputs. Coordinates are percentages from the upper left.
 - A warning, correction, ambiguous qualifier or incomplete rival can suppress the named shortcut. If `reading.catalogueComplete` is false, offer manual search and avoid conclusions about uniqueness or absence. An absent flag gives no coverage assurance.
+
+For a single clear subject, **Review as new** can separate a corroborated vintage or NV from the name. Browser and MCP use the same suggestion. A supported printed volume is a hint. The owner controls the size, so a retake cannot silently leave an old reading’s size in the form.
 
 A reading suggests identities. Only the owner can establish that six bottles share one identity. In a mixed case choose each group deliberately. An unanswered choice remains unanswered. Selecting **Unidentified** explicitly leaves the beverage unknown. An extra angle never increases the count.
 

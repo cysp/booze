@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { CatalogueDisplay, Session, Workspace, Write } from "./cellar-intake.ts";
+import { catalogueTitle } from "../shared/cellar-match.ts";
 import { locationNames } from "./cellar-stock.ts";
 
 import type { writeReceipt } from "../shared/cellar-change.ts";
@@ -13,15 +14,18 @@ function stockCounts(
   write: Write,
   workspace: Workspace,
   catalogue: CatalogueDisplay,
+  deferred: boolean,
 ) {
-  if (write.expectedRevision !== workspace.revision) return [];
+  const current = write.expectedRevision === workspace.revision;
+  if (!current && !deferred) return [];
   const places = locationNames(workspace.data.locations);
+  const descriptions = new Set<string>();
   const counts = new Map<string, { label: string; added: number; before: number }>();
-  function include(index: number, size: number | undefined, location: string | null) {
+  function release(index: number) {
     const action = write.actions[index];
-    if (action?.type !== "bottle" || size === undefined) return;
+    if (action?.type !== "bottle") return null;
     const reference = action.fields.beverageId;
-    if (reference === null || reference === undefined) return;
+    if (reference === null || reference === undefined) return null;
     const id =
       typeof reference === "string"
         ? reference
@@ -29,10 +33,21 @@ function stockCounts(
     const entry = typeof reference === "object" ? write.actions[reference.created] : undefined;
     const name =
       entry?.type === "beverage" && entry.kind === "create"
-        ? entry.fields.name
+        ? catalogueTitle({ name: entry.fields.name, details: entry.fields.details ?? null })
         : catalogue.get(id ?? "")?.title;
+    return id === undefined || name === undefined ? null : { id, name };
+  }
+  function include(index: number, size: number | undefined, location: string | null) {
+    const beverage = release(index);
     const place = location === null ? "Unplaced" : places.get(location);
-    if (id === undefined || name === undefined || place === undefined) return;
+    if (!beverage || place === undefined) return;
+    const { name, id } = beverage;
+    if (size === undefined || !current) {
+      descriptions.add(
+        [name, size === undefined ? "" : size + " mL", place].filter(Boolean).join(" · "),
+      );
+      return;
+    }
     const group = key(id, size, location);
     const count = counts.get(group) ?? {
       label: name + " · " + size + " mL · " + place,
@@ -60,15 +75,18 @@ function stockCounts(
   }
   for (const { index, type } of ack.created) if (type === "bottle") addedBottle(index);
   for (const { index, members } of ack.updated) identified(index, members);
-  if (counts.size === 0) return [];
+  if (counts.size === 0) return [...descriptions];
   for (const b of workspace.data.bottles) {
     if (b.status !== "inStock" || b.beverageId === null || b.volumeMl === null) continue;
     const count = counts.get(key(b.beverageId, b.volumeMl, b.locationId));
     if (count) count.before += 1;
   }
-  return [...counts.values()].map(
-    ({ label, before, added }) => label + " · " + before + " → " + (before + added) + " in stock",
-  );
+  return [
+    ...descriptions,
+    ...[...counts.values()].map(
+      ({ label, before, added }) => label + " · " + before + " → " + (before + added) + " in stock",
+    ),
+  ];
 }
 
 export function describeReceipt(
@@ -76,6 +94,7 @@ export function describeReceipt(
   write: Write,
   workspace: Workspace,
   catalogue: CatalogueDisplay,
+  deferred = false,
 ): NonNullable<Session["outcome"]> {
   const ids = ack.created.filter((c) => c.type === "bottle").map((c) => c.id);
   const messages: string[] = [];
@@ -105,6 +124,6 @@ export function describeReceipt(
     operationId: ack.operationId,
     revision: ack.revision,
     message: messages.join(" ") || (ack.changed ? "Saved." : "No changes."),
-    counts: stockCounts(ack, write, workspace, catalogue),
+    counts: stockCounts(ack, write, workspace, catalogue, deferred),
   };
 }

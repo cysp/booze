@@ -55,11 +55,11 @@ function Verification({ workspace }: { workspace: Workspace }) {
 
 const screens = ["Stock", "Photos", "Locations", "Add bottles"] as const;
 type Screen = (typeof screens)[number];
-function SaveStatus({ cellar }: { cellar: Cellar }) {
+function SaveStatus({ cellar, receipt }: { cellar: Cellar; receipt: React.Ref<HTMLDivElement> }) {
   const { busy, message, outcome } = cellar;
   return (
     <>
-      <div role="status" className="status">
+      <div ref={receipt} tabIndex={-1} role="status" className="status">
         {busy && !message ? "Saving or refreshing…" : message}
       </div>
       {outcome?.counts?.map((count) => (
@@ -103,6 +103,11 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   const confirmation = useRef<HTMLDialogElement>(null);
   const [replacement, setReplacement] = useState<Draft>();
   const [filters, setFilters] = useState(initialFilters);
+  const receipt = useRef<HTMLDivElement>(null);
+  function showReceipt() {
+    receipt.current?.focus({ preventScroll: true });
+    receipt.current?.scrollIntoView?.({ block: "start" });
+  }
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(screen);
   useEffect(() => {
@@ -232,7 +237,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </h1>
         {headingAction()}
       </div>
-      <SaveStatus cellar={cellar} />
+      <SaveStatus cellar={cellar} receipt={receipt} />
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -241,6 +246,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             disabled={busy}
             className="primary"
             onClick={() => {
+              showReceipt();
               void cellar.submit(pending.write, pending.reset);
             }}
           >
@@ -255,7 +261,12 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             </p>
           )}
           {screen === "Add bottles" && (
-            <CellarIntake start={start} cellar={cellar} findMatches={matches} />
+            <CellarIntake
+              start={start}
+              cellar={cellar}
+              findMatches={matches}
+              showReceipt={showReceipt}
+            />
           )}
           {screen === "Stock" && (
             <Stock cellar={cellar} start={start} filters={filters} setFilters={setFilters} />

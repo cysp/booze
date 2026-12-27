@@ -173,6 +173,57 @@ function canCheckCitation(cellar: Cellar, review: Review) {
   );
 }
 
+function Amount({ bottle, update }: { bottle: Subset; update: (patch: Partial<Subset>) => void }) {
+  return (
+    <div className="pair">
+      <label>
+        Quantity
+        <input
+          type="number"
+          min="1"
+          max={maximumActions}
+          inputMode="numeric"
+          value={bottle.quantity}
+          onChange={(e) => {
+            update({ quantity: e.target.value });
+          }}
+        />
+      </label>
+      <label>
+        Size (mL)
+        <input
+          type="number"
+          min="0"
+          inputMode="decimal"
+          placeholder="Optional"
+          value={bottle.size}
+          onChange={(e) => {
+            update({ size: e.target.value });
+          }}
+        />
+      </label>
+    </div>
+  );
+}
+
+// Keep the fields above the changing photo controls while the owner is typing.
+// Mixed additions instead put the same fields beside each subset.
+function SingleAmount({ cellar, hasIdentify }: { cellar: Cellar; hasIdentify: boolean }) {
+  const { draft, edit } = cellar;
+  const [g] = draft.groups;
+  const bottle = g?.bottles[0];
+  if (draft.find || hasIdentify || !g || !bottle || draft.groups.length > 1 || g.bottles.length > 1)
+    return null;
+  return (
+    <Amount
+      bottle={bottle}
+      update={(patch) => {
+        edit({ ...draft, groups: [{ ...g, bottles: [{ ...bottle, ...patch }] }] });
+      }}
+    />
+  );
+}
+
 function Group({
   cellar,
   g,
@@ -400,36 +451,7 @@ function Group({
                 </button>
               </div>
             )}
-            {!identify && (
-              <div className="pair">
-                <label>
-                  Quantity
-                  <input
-                    type="number"
-                    min="1"
-                    max={maximumActions}
-                    inputMode="numeric"
-                    value={bottle.quantity}
-                    onChange={(e) => {
-                      update({ quantity: e.target.value });
-                    }}
-                  />
-                </label>
-                <label>
-                  Size (mL)
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="Optional"
-                    value={bottle.size}
-                    onChange={(e) => {
-                      update({ size: e.target.value });
-                    }}
-                  />
-                </label>
-              </div>
-            )}
+            {!identify && multiple && <Amount bottle={bottle} update={update} />}
             {!identify && (multiple || bottle.location !== undefined) && (
               <label>
                 Location for these bottles
@@ -549,11 +571,13 @@ function actionLabel(added: number, identified: number, hasAdd: boolean) {
 }
 
 export function CellarIntake({
+  showReceipt,
   cellar,
   findMatches,
   start,
 }: {
   cellar: Cellar;
+  showReceipt: () => void;
   findMatches: (text: string, beverageId?: string) => void;
   start: (draft: Cellar["draft"]) => void;
 }): React.ReactElement {
@@ -606,6 +630,7 @@ export function CellarIntake({
     needsReview,
   ].some(Boolean);
   function save() {
+    showReceipt();
     try {
       void submit(submitDraft(decision, workspace, cellar.revision), true);
     } catch (error) {
@@ -638,50 +663,33 @@ export function CellarIntake({
           eligible={eligible}
         />
         <fieldset className="body" disabled={opening}>
-          <CellarLabels start={start} cellar={cellar} review={review} findMatches={findMatches}>
-            {!draft.find && (
-              <>
-                {draft.groups.map((g, i) => (
-                  <Group
-                    key={i}
-                    cellar={cellar}
-                    g={g}
-                    index={i}
-                    identify={identifies(g)}
-                    claimed={claimed}
-                    locations={locations}
-                    prompt={prompt}
-                    review={review}
-                  />
-                ))}
-                <button
-                  onClick={() => {
-                    edit({ ...draft, groups: [...draft.groups, group()] });
-                  }}
-                >
-                  Add another group
-                </button>
-                {hasIdentify && (
-                  <RecordedChoices
-                    cellar={cellar}
-                    choices={choices}
-                    eligible={eligible}
-                    claimed={claimed}
-                  />
-                )}
-              </>
-            )}
-          </CellarLabels>
+          <SingleAmount cellar={cellar} hasIdentify={hasIdentify} />
+          <CellarLabels cellar={cellar} review={review} findMatches={findMatches} />
           {!draft.find && (
-            <label>
-              Correction or review note
-              <textarea
-                value={draft.note}
-                onChange={(e) => {
-                  edit({ ...draft, note: e.target.value });
-                }}
-              />
-            </label>
+            <>
+              {draft.groups.map((g, i) => (
+                <Group
+                  key={i}
+                  cellar={cellar}
+                  g={g}
+                  index={i}
+                  identify={identifies(g)}
+                  claimed={claimed}
+                  locations={locations}
+                  prompt={prompt}
+                  review={review}
+                />
+              ))}
+
+              {hasIdentify && (
+                <RecordedChoices
+                  cellar={cellar}
+                  choices={choices}
+                  eligible={eligible}
+                  claimed={claimed}
+                />
+              )}
+            </>
           )}
         </fieldset>
       </div>
@@ -691,7 +699,7 @@ export function CellarIntake({
           <p>Temporary photos expire unless you keep them. A lookup never adds stock.</p>
         </aside>
       ) : (
-        <aside className="panel">
+        <aside className="panel" data-repeat={namedAction !== undefined}>
           <h2>{hasAdd ? "Your addition" : "Identify recorded stock"}</h2>
           {hasAdd && (
             <label>
@@ -752,6 +760,37 @@ export function CellarIntake({
             {namedAction ?? actionLabel(added, assigned.size, hasAdd)}
           </button>
         </aside>
+      )}
+      {!draft.find && (
+        <fieldset className="body extras" disabled={opening}>
+          <div className="actions">
+            <button
+              onClick={() => {
+                edit({ ...draft, groups: [...draft.groups, group()] });
+              }}
+            >
+              Add another group
+            </button>
+            {draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired && (
+              <button
+                onClick={() => {
+                  start(fresh(draft.location));
+                }}
+              >
+                Next bottle
+              </button>
+            )}
+          </div>
+          <label>
+            Correction or review note
+            <textarea
+              value={draft.note}
+              onChange={(e) => {
+                edit({ ...draft, note: e.target.value });
+              }}
+            />
+          </label>
+        </fieldset>
       )}
     </div>
   );

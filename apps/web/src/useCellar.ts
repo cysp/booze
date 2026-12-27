@@ -291,7 +291,13 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         return;
       }
       const ack = writeReceipt.parse(await response.json());
-      const outcome = describeReceipt(ack, write, workspace, catalogue);
+      const outcome = describeReceipt(
+        ack,
+        write,
+        workspace,
+        catalogue,
+        refreshState === "deferred" && !pending,
+      );
       recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
