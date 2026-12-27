@@ -36,6 +36,10 @@ function contains(text: string, name: string) {
   return (" " + text + " ").includes(" " + name + " ");
 }
 
+function hasWords(text: string, phrase: string) {
+  return phrase.split(" ").every((word) => contains(text, word));
+}
+
 function readStrength(text: string, field = false) {
   const match = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*(%(?:\s*(?:abv|alc\/vol))?)?$/iu);
   if (match?.[1] === undefined || (!field && match[2] === undefined)) return null;
@@ -94,17 +98,37 @@ function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottle
 }
 
 // A year must be both explicitly extracted and printed. Keep numbers in product names.
-function datedName(name: string, text: string, value: string | null) {
+function datedName(name: string, text: string, value: string | null, verbatim: boolean) {
   const year = value?.trim().toUpperCase() ?? "";
   if (!/^(?:NV|[1-9]\d{3})$/u.test(year)) return null;
-  const words = text.replaceAll(volumes, " ");
-  if (
-    !contains(wording(words), wording(year)) ||
-    words.match(/\b(?:[1-9]\d{3}|NV)\b/giu)?.some((token) => token.toUpperCase() !== year) === true
-  )
-    return null;
-  const base = name.replace(new RegExp("^(?:" + year + ")\\s+|\\s+" + year + "$", "iu"), "").trim();
-  if (base === "" || contains(wording(base), wording(year))) return null;
+  // Neither a volume nor an explicit establishment date is a competing vintage.
+  const lines = text
+    .replaceAll(volumes, " ")
+    .split(/\r?\n/u)
+    .map((line) => wording(line).toUpperCase())
+    .filter((line) => !/^EST(?:\.|ABLISHED)? \d{4}$/u.test(line));
+  const printed = lines.join(" ");
+  const years = printed.match(/\b(?:[1-9]\d{3}|NV)\b/gu) ?? [];
+  if (!contains(printed, year) || years.some((token) => token !== year)) return null;
+  const words = name.split(/\s+/u);
+  const index = words.findIndex((word) => word.toUpperCase() === year);
+  // A number inside a product name needs a separate printed year line.
+  if (!lines.includes(year)) {
+    if (index > 0 && index < words.length - 1) return null;
+    if (
+      !verbatim &&
+      !lines.some(
+        (line) =>
+          line.endsWith(" " + year) ||
+          line.startsWith(year + " ") ||
+          contains(line, "VINTAGE " + year),
+      )
+    )
+      return null;
+  }
+  if (index !== -1) words.splice(index, 1);
+  const base = words.join(" ");
+  if (!base || contains(wording(base), wording(year))) return null;
   return { name: base, vintage: year };
 }
 
@@ -122,16 +146,19 @@ export function labelSuggestion(
   const views = label.raw_text_by_image;
   const name = subject.name.trim();
   const text = views.map((v) => v.text).join("\n");
-  const cited = views.some(
-    (v) =>
-      subject.regions.some((r) => r.image_index === v.image_index) &&
-      contains(wording(v.text), wording(name)),
-  );
-  // A printed size can be on the back even if the reader reordered the title.
-  const release = cited ? datedName(name, text, label.fields.vintage.value) : null;
+  const title = wording(name);
+  const cited = views
+    .filter((v) => subject.regions.some((r) => r.image_index === v.image_index))
+    .map((v) => wording(v.text));
+  const verbatim = cited.some((view) => contains(view, title));
+  // Reordered words can support a draft. Only an exact title can stand on its own.
+  const release =
+    verbatim || cited.some((view) => hasWords(view, title))
+      ? datedName(name, text, label.fields.vintage.value, verbatim)
+      : null;
   const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
   if (volumeMl === null) return release ?? undefined;
-  return cited ? { name, ...release, volumeMl } : { volumeMl };
+  return verbatim ? { name, ...release, volumeMl } : { ...release, volumeMl };
 }
 
 // Non-adjacent words can suggest a comparison for a single label. A shared

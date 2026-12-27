@@ -18,6 +18,9 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
       raw_text_by_image: [{ ...view, text: front }],
     }),
   ).toEqual({ name: "Farm Red", vintage: "2020" });
+  expect(
+    labelSuggestion({ ...label, fields: { ...facts, vintage: { value: null, notes: [] } } }),
+  ).toEqual({ name: subject.name, volumeMl: 750 });
   const magnum = {
     ...label,
     fields: { ...facts, bottleVolumeMl: { value: "1500", notes: [] } },
@@ -51,6 +54,32 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
   expect(
     labelSuggestion({ ...label, raw_text_by_image: [{ ...view, text: subject.name }] }),
   ).toEqual({ name: "Farm Red", vintage: "2020" });
+});
+const suggest = (name: string, text: string, value = "2020") =>
+  labelSuggestion({
+    warnings: [],
+    subjects: [{ name, regions: [{ image_index: 1 }], uncertainties: [] }],
+    raw_text_by_image: [{ image_index: 1, text, notes: [] }],
+    fields: { vintage: { value, notes: [] } },
+  });
+test("a draft can separate a printed vintage from reordered wording without guessing an embedded year", () => {
+  const expected = { name: "Farm Reserve Red", vintage: "2020" };
+  expect(suggest("Farm Reserve Red 2020", "Farm Reserve Red 2020 Australia")).toEqual(expected);
+  expect(suggest("Farm Reserve Red", "Farm Reserve Red 2020 Australia")).toEqual(expected);
+  expect(suggest("Farm Reserve Red 2020", "Reserve\nFarm\nRed 2020")).toEqual(expected);
+  expect(suggest("Farm 2020 Reserve Red", "Farm\n2020\nReserve Red")).toEqual(expected);
+  expect(suggest("Farm Reserve Red 2020", "Reserve\nFarm\nRed\n2020\nEst. 1851")).toEqual(expected);
+  expect(suggest("Farm Red NV", "NV\nFarm Red", "NV")).toEqual({ name: "Farm Red", vintage: "NV" });
+  for (const [name, text] of [
+    ["Farm Red 2020", "2020\nOther Red"],
+    ["Farm Red 2020", "Farm Red\nEst. 2020"],
+    ["Farm Red 2020", "2020\nFarm Red\n2021"],
+    ["Farm Red 2020", "Farm Red\n2020 mL"],
+    ["Farm 2020 Red", "Farm 2020 Red"],
+    ["Farm Red 2020", "Farm 2020 Red"],
+    ["Farm 2020 Red 2020", "Farm Red\n2020"],
+  ] as const)
+    expect(suggest(name, text)).toBeUndefined();
 });
 test("size can stand alone when the title was rearranged, but must agree with every printed size", () => {
   const subject = { name: "Farm Red 2020", regions: [{ image_index: 1 }], uncertainties: [] };
