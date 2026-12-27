@@ -271,7 +271,7 @@ export function registerCellarTools(
       {
         title: "Save a cellar change",
         description:
-          'Use inspected revision and fresh requestId UUID. New beverage fields {name:"Farm Red",details:{vintage:2020}}. Keep vintage, edition and designation out of name when recorded separately. Add {kind:"create",type:"bottle",quantity:6,fields:{beverageId:"wine",locationId:"garage",netContent:{value:750,unitCode:"MLT"}}}. Omit unknowns. Move {kind:"update",type:"bottle",ids:["id"],fields:{locationId:"garage"}}. Use exact IDs. Missing types? cellar.read({schema:["actions"]}). For scans include captureId and pin selectionVersion on dependent actions. Cite fields.readingId and region when used. First save closes Add. Report from the receipt. Retry lost replies unchanged. {created:i} refers to prior singleton action i (zero-based). Mark automatic choices selection:"allocated". Null clears. Replace arrays and unit prices whole. Assigning existing bottles needs fields.expectedBeverageId (null if unknown). Deletion needs exact discardNoteIds and detachNoteIds including withdrawn notes.',
+          'Use inspected revision and fresh requestId UUID. New beverage fields {name:"Farm Red",details:{vintage:2020}}. Keep vintage, edition and designation out of name when recorded separately. Add {kind:"create",type:"bottle",quantity:6,fields:{beverageId:"wine",locationId:"garage",netContent:{value:750,unitCode:"MLT"}}}. Omit unknowns. Move {kind:"update",type:"bottle",ids:["id"],fields:{locationId:"garage"}}. Use exact IDs. Missing types? cellar.read({schema:["actions"]}). For scans include captureId and pin selectionVersion on dependent actions. Cite fields.readingId and region when used. First save closes Add. Use receipt. Skip unrequested verification. Retry lost replies unchanged. {created:i} refers to prior singleton action i (zero-based). Mark automatic choices selection:"allocated". Null clears. Replace arrays and unit prices whole. Assigning existing bottles needs fields.expectedBeverageId (null if unknown). Deletion needs exact discardNoteIds and detachNoteIds including withdrawn notes.',
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
@@ -288,7 +288,7 @@ export function registerCellarTools(
     "cellar.read",
     {
       description:
-        'Use one form per call. Types: {"schema":["bottles"]}. Exact ID: {"dataset":"locations","id":"..."}. Query: {"datasets":["bottles"],"code":"({bottles}) => bottles.length"}. The JavaScript function receives one object of selected arrays. Return compact JSON without undefined values. Coverage counts all authorised rows per selected dataset. Datasets: ' +
+        'Use one form per call. Bottle rows use volumeMl (number or null) and status (e.g. "inStock"). Types: {"schema":["bottles"]}. Exact ID: {"dataset":"locations","id":"..."}. Query: {"datasets":["bottles"],"code":"({bottles}) => bottles.length"}. The JavaScript function receives one object of selected arrays. Return compact JSON without undefined values. Coverage counts all authorised rows per selected dataset. Datasets: ' +
         dataset.options.join(", ") +
         ". Use {meta:true} for the current revision alone. Select annotations, purchases and reservations only when needed. A complete empty result is valid." +
         (writer && media
