@@ -54,6 +54,71 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
 });
 const region = { image_index: 1, x: 10, y: 10, width: 65, height: 70 };
 const wine = { id: "wine", name: "Farm Red", bottleIds: [], details: { vintage: 2020 } };
+test("descriptions and missing optional facts do not hide a supported release", () => {
+  const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
+  const view = {
+    image_index: 1,
+    text: "Farm Red\n2020\n750 mL",
+    notes: ["Single front label visible on bottle."],
+  };
+  const label = {
+    subjects: [subject],
+    warnings: [],
+    raw_text_by_image: [view],
+    fields: {
+      vintage: { value: "2020", notes: [] },
+      alcoholPercent: { value: null, notes: ["Not visible on front label."] },
+      bottleVolumeMl: { value: "750", notes: ["Last digit uncertain"] },
+    },
+  };
+  expect(guidance(subject, label, [wine]).repeat).toBe(wine);
+  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: "2020" });
+
+  const obscured = { ...subject, uncertainties: ["Glare could hide an edition"] };
+  expect(guidance(obscured, label, [wine]).repeat).toBeUndefined();
+  expect(labelSuggestion({ ...label, subjects: [obscured] })).toBeUndefined();
+  const unrelated = {
+    ...label,
+    bottle_same_across_images: false,
+    raw_text_by_image: [view, { ...view, image_index: 2, text: "750 mL" }],
+  };
+  expect(guidance(subject, unrelated, [wine]).repeat).toBeUndefined();
+  expect(labelSuggestion(unrelated)).toBeUndefined();
+  for (const fields of [
+    { vintage: { value: "2020", notes: ["Possibly 2021"] } },
+    { ...label.fields, brandName: { value: "Farm", notes: ["Producer unclear"] } },
+    { ...label.fields, alcoholPercent: { value: "12", notes: ["Possibly 17"] } },
+  ]) {
+    expect(guidance(subject, { ...label, fields }, [wine]).repeat).toBeUndefined();
+    expect(labelSuggestion({ ...label, fields })).toBeUndefined();
+  }
+});
+
+test("a standalone printed strength is a fact, including alc/vol, never a release qualifier", () => {
+  const name = "Mallow Ridge Silver Creek Riesling 2022";
+  const bottle = {
+    ...wine,
+    name: "Mallow Ridge Silver Creek Riesling",
+    details: {
+      vintage: 2022,
+      percentageOfAlcoholByVolume: 12.5,
+    },
+  };
+  const view = {
+    image_index: 1,
+    text: "Mallow Ridge\nSilver Creek Riesling\n2022\n750 mL\n12.5% alc/vol",
+    notes: ["Single front label visible on bottle."],
+  };
+  const label = { warnings: [], raw_text_by_image: [view] };
+  const subject = { name, regions: [region], uncertainties: [] };
+  expect(guidance(subject, label, [bottle]).repeat).toBe(bottle);
+  for (const extra of ["12% ALC/VOL", "Black Label"]) {
+    const second = { image_index: 2, text: extra, notes: [] };
+    expect(
+      guidance(subject, { ...label, raw_text_by_image: [view, second] }, [bottle]).repeat,
+    ).toBeUndefined();
+  }
+});
 function choose(
   name: string,
   views: string[],

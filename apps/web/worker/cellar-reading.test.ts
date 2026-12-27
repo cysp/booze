@@ -551,7 +551,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
   assert.partialDeepStrictEqual(JSON.parse(stored), {
     model: "google/gemini-3.8-flash",
     extractorId: "google-gemini-3.8-flash/cellar-v1",
-    promptVersion: "cellar-labels-v1",
+    promptVersion: "cellar-labels-v2",
     schemaVersion: "cellar-v1",
     evidenceIds: upload.evidenceIds,
     result: answer,

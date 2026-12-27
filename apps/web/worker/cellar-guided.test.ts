@@ -87,7 +87,7 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
     extractorId: "test",
     result: {
       ...labelExtractionFixture(),
-      raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+      raw_text_by_image: [{ image_index: 1, text: name, notes: ["Front label visible."] }],
       subjects: [{ name, regions: [region], uncertainties: [] }],
     },
   }));

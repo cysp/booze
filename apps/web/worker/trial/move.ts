@@ -60,7 +60,7 @@ export class TrialReading extends CellarReadingWorkflow {
         raw_text_by_image: images.map((_, i) => ({
           image_index: i + 1,
           text: i === 0 ? "Producer Reserve\n2020" : "Estate Red",
-          notes: [],
+          notes: ["Front label visible."],
         })),
         subjects: [
           {
