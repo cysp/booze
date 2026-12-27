@@ -64,7 +64,11 @@ The [import adapter](../apps/web/worker/mcp/cellar-import.ts) accepts one to fou
 
 Upload `purpose` controls retention. Browser upload `mode` independently controls recognition. `read` requests an authorised reading if available. `skip` publishes without one. A first **Keep photo only** saves the original. A temporary follow-up can also skip reading. The absence of a reader leaves manual intake available.
 
-The [upload handler](../apps/web/worker/cellar-media.ts) reserves the ordered batch under the owner and request ID. Retries bind the same bytes, purpose, mode, source and target. Pending files stay private until the [selection](../apps/web/worker/cellar-selection.ts) publishes in one conditional transaction. It checks ownership, the expected version and availability, then records the new order and any pending attempt. Use the returned selection for view order. Always obtain the current version from review before a follow-up.
+The [upload handler](../apps/web/worker/cellar-media.ts) reserves the ordered batch under the owner and request ID. Retries bind the same bytes, purpose, mode, source and target. Pending files stay private until the [selection](../apps/web/worker/cellar-selection.ts) publishes in one conditional transaction. It checks ownership, the expected version and availability, then records the new order and any pending attempt.
+
+When a known Add includes keeping photos, check the catalogue and location together, import the chosen photos together and save from the successful receipt. Use its `captureId` and set each dependent bottle action’s `selectionVersion` to `selection.version`. Report the write receipt directly. The upload leaves the inspected stock revision unchanged. No intermediate review or subsequent read is needed for this path.
+
+`selection.ids` gives the complete order, while `evidenceIds` lists just the uploaded files. Recovery returns the original publication version even after a later edit. Review the current selection when resuming, changing angles, requesting recognition or resolving a stale rejection.
 
 [Workflow dispatch](../apps/web/worker/cellar-reading.ts) and [scheduled recovery](../apps/web/worker/index.ts) share a reading ID. Check the selected inputs before dispatch and publication. A superseded reader cannot become current again. A pending reading explicitly kept with its inputs can complete for that earlier selection.
 
