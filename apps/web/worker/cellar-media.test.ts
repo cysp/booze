@@ -803,7 +803,12 @@ await test("native MCP import pins ordered bytes, isolates the photo action and 
   const response = await call("cellar.import_photos", request);
   assert.doesNotMatch(JSON.stringify(response), /PRIVATE|oaiusercontent/u);
   const saved = uploadReceipt.parse(response.structuredContent);
-  assert.deepEqual(saved.selection, { ids: saved.evidenceIds, origin: "codex", readingId: null });
+  assert.deepEqual(saved.selection, {
+    version: saved.evidenceIds[0],
+    ids: saved.evidenceIds,
+    origin: "codex",
+    readingId: null,
+  });
   const recovery = await call("cellar.read", { review: { uploadId: requestId } });
   assert.deepEqual(recovery.structuredContent?.["result"], { status: "published", ...saved });
   assert.equal(fetches.mock.callCount(), 2);
@@ -852,9 +857,10 @@ await test("temporary native views can be kept then extended with one angle with
   const { captureId, evidenceIds } = saved;
   const view = { evidenceId: evidenceIds[0], size: "original" };
   assert.equal((await call("cellar.view_photo", view)).isError, true);
-  const keep = { captureId, version: evidenceIds[0], evidenceIds, readingId: null };
+  assert.ok(saved.selection);
+  const keep = { captureId, version: saved.selection.version, evidenceIds, readingId: null };
   assert.deepEqual((await call("cellar.keep_photos", keep)).structuredContent, keep);
-  const target = { captureId, version: evidenceIds[0], action: "append" };
+  const target = { captureId, version: saved.selection.version, action: "append" };
   const request = {
     requestId: crypto.randomUUID(),
     purpose: "retain",
@@ -865,14 +871,16 @@ await test("temporary native views can be kept then extended with one angle with
     (await call("cellar.import_photos", request)).structuredContent,
   );
   assert.equal(added.captureId, captureId);
-  assert.deepEqual(added.selection?.ids, [...evidenceIds, ...added.evidenceIds]);
+  assert.ok(added.selection);
+  assert.deepEqual(added.selection.ids, [...evidenceIds, ...added.evidenceIds]);
+  assert.notEqual(added.selection.version, saved.selection.version);
   assert.equal(fetched.mock.callCount(), 2);
   assert.equal(storage.counts.completed, 2);
   for (const [change, reason] of [
     [{}, /stale/u],
     [
       {
-        target: { ...target, version: added.evidenceIds[0] },
+        target: { ...target, version: added.selection.version },
         photos: [...nativePhotos, { ...nativePhotos[1], file_id: "third" }],
       },
       /invalid/u,
@@ -886,9 +894,38 @@ await test("temporary native views can be kept then extended with one angle with
   }
   assert.equal(storage.counts.created, 2);
   assert.deepEqual((await call("cellar.import_photos", request)).structuredContent, added);
+  const add = (selectionVersion: string) => ({
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r1",
+    captureId,
+    actions: [
+      {
+        kind: "create",
+        type: "bottle",
+        quantity: 6,
+        selectionVersion,
+        fields: {
+          beverageId: "wine",
+          locationId: "garage",
+          netContent: { value: 750, unitCode: "MLT" },
+        },
+      },
+    ],
+  });
+  const stale = await call("cellar.write", add(saved.selection.version));
+  assert.match(JSON.stringify(stale.content), /stale/u);
+  const change = add(added.selection.version);
+  const receipt = await call("cellar.write", change);
+  assert.partialDeepStrictEqual(receipt.structuredContent, { changed: 6, revision: "r2" });
+  assert.deepEqual(await call("cellar.write", change), receipt);
   const review = await call("cellar.read", { review: { captureId } });
   assert.partialDeepStrictEqual(review.structuredContent, {
-    result: { temporary: false, evidenceIds: added.selection?.ids, reading: null },
+    result: {
+      version: added.selection.version,
+      temporary: false,
+      evidenceIds: added.selection.ids,
+      reading: null,
+    },
   });
   assert.equal(launch.mock.callCount(), 0);
 });

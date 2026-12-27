@@ -3,6 +3,7 @@ import {
   freshLookup,
   lookupWindow,
   selection,
+  type versionedSelection,
   MAX_CAPTURE_FILES,
   MAX_PHOTO_BYTES,
   type CapturePlan,
@@ -125,7 +126,11 @@ export async function stagePhotos(
     origin = "browser",
     readerAvailable = true,
   }: { origin?: "codex" | "browser"; readerAvailable?: boolean } = {},
-): Promise<{ captureId: string; evidenceIds: string[]; selection: z.infer<typeof selection> }> {
+): Promise<{
+  captureId: string;
+  evidenceIds: string[];
+  selection: z.infer<typeof versionedSelection>;
+}> {
   const details = await manifest(files, parent, purpose, requestId, origin, guide);
   const { scope } = ctx;
   const fingerprint = await additionFingerprint([scope.userId, z.uuid().parse(requestId)]);
@@ -175,18 +180,20 @@ export async function stagePhotos(
     }
     return find();
   }
+  const first = published[0];
   if (
+    !first ||
     published.length !== files.length ||
     published.some((r) => r.readyAt === null || r.withdrawnAt !== null)
   )
     throw new ChangeError("unavailable");
   const { selection: order } = z
     .object({ selection })
-    .parse(JSON.parse(published[0]?.detailsJson ?? "null"));
+    .parse(JSON.parse(first.detailsJson ?? "null"));
   return {
     captureId,
     evidenceIds: published.map((r) => r.id),
-    selection: order,
+    selection: { ...order, version: first.id },
   };
 }
 

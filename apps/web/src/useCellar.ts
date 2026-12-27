@@ -400,7 +400,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       };
       const acknowledge = (ack: z.infer<typeof uploadReceipt>) => {
         const readingId = ack.selection?.readingId ?? undefined;
-        const version = ack.selection ? ack.evidenceIds[0] : undefined;
+        const version = ack.selection?.version;
         persist({
           ...current.current,
           draft: {

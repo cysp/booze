@@ -26,10 +26,11 @@ export const selection = z.strictObject({
   readingId: z.uuid().nullable(),
   origin: z.enum(["browser", "codex"]),
 });
+export const versionedSelection = selection.extend({ version: z.uuid() });
 export const uploadReceipt = z.object({
   captureId: z.uuid(),
   evidenceIds: viewIds,
-  selection: selection.optional(),
+  selection: versionedSelection.optional(),
 });
 
 // Only temporary requests have a time-bound identity. Deleting a lookup

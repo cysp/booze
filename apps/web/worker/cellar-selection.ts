@@ -4,6 +4,7 @@ import {
   MAX_CAPTURE_FILES,
   viewIds,
   selection,
+  type versionedSelection,
   type CapturePlan,
   type retain,
   type lookupWindow,
@@ -109,7 +110,7 @@ export async function selected(
   { db, scope }: Context,
   captureId: string,
   requireIntact = false,
-): Promise<({ version: string } & z.infer<typeof selection>) | undefined> {
+): Promise<z.infer<typeof versionedSelection> | undefined> {
   const [row] = await db.all<{
     id: string;
     selection: string;

@@ -352,9 +352,8 @@ await test("intake can cite only a ready reading of the same submission", async 
 });
 
 function chosen(upload: Awaited<ReturnType<typeof stagePhotos>>) {
-  const version = upload.evidenceIds[0];
-  const readingId = upload.selection.readingId;
-  assert.ok(version !== undefined && readingId !== null);
+  const { version, readingId } = upload.selection;
+  assert.ok(readingId !== null);
   return { captureId: upload.captureId, version, evidenceIds: upload.selection.ids, readingId };
 }
 
@@ -914,7 +913,11 @@ await test("keeping an extra angle of a pre-upgrade lookup never keeps its old m
   const data = (await read(["readings", "evidence"])).data;
   assert.deepEqual(data.readings, []);
   assert.equal(data.evidence?.[0]?.selection, undefined);
-  assert.deepEqual(data.evidence?.[1]?.selection, current.selection);
+  assert.deepEqual(data.evidence?.[1]?.selection, {
+    ids: current.selection.ids,
+    origin: "browser",
+    readingId: null,
+  });
   await cleanup(ctx, "2099-01-01");
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
@@ -969,16 +972,13 @@ await test("a new reading of old kept photos gets a day from the first request a
 
 await test("expired recognition of kept photos cannot be restarted by replaying either client's old request", async (t) => {
   const { ctx, raw, storage } = fixture(t);
-  const { captureId, evidenceIds } = await stagePhotos(
-    ctx,
-    crypto.randomUUID(),
-    files,
-    null,
-    "retain",
-    skipReading,
-  );
-  const version = evidenceIds[0];
-  assert.ok(version !== undefined);
+  const uploadId = crypto.randomUUID();
+  const uploaded = await stagePhotos(ctx, uploadId, files, null, "retain", skipReading);
+  const {
+    captureId,
+    evidenceIds,
+    selection: { version },
+  } = uploaded;
   const original = recognise(evidenceIds, null, version);
   const joined = { ...original, requestId: crypto.randomUUID() };
   const { workflow, started } = launches();
@@ -997,6 +997,10 @@ await test("expired recognition of kept photos cannot be restarted by replaying 
   const { result } = await captureReview(ctx, { captureId });
   assert.partialDeepStrictEqual(result, { evidenceIds, temporary: false, reading: null });
   assert.ok("version" in result && result.version !== undefined && result.version !== version);
+  assert.deepEqual((await captureReview(ctx, { uploadId })).result, {
+    status: "published",
+    ...uploaded,
+  });
   const fresh = recognise(evidenceIds, null, result.version);
   const second = await requestReading(ctx, workflow, fresh);
   assert.deepEqual([...started], [accepted.readingId, second.readingId]);

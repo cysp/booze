@@ -43,13 +43,14 @@ export async function receipt(
   if (rows.some((r, i) => r.ordinal !== i || r.withdrawn !== null || r.incomplete === 1))
     return { status: "withdrawn" as const };
   if (rows.some((r) => r.ready === null)) return { status: "pending" as const };
+  // Recover the original publication, even if the kept set later resumed under a new version.
   return {
     status: "published" as const,
     captureId: first.captureId,
     evidenceIds: rows.map((r) => r.id),
     ...(first.selection === null
       ? {}
-      : { selection: selection.parse(JSON.parse(first.selection)) }),
+      : { selection: { ...selection.parse(JSON.parse(first.selection)), version: first.id } }),
   };
 }
 
