@@ -4,7 +4,7 @@ import { beverageDetails } from "../shared/cellar-facts.ts";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
 import { MAX_CAPTURE_FILES, selection, type uploadReceipt } from "../shared/cellar-capture.ts";
-import { guidance } from "../shared/cellar-match.ts";
+import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { inPersonalCellar } from "./api/auth.ts";
 import { ChangeError } from "./cellar-effects.ts";
 import type { MediaContext } from "./cellar-media.ts";
@@ -235,6 +235,7 @@ async function readingSummary(ctx: MediaContext, detail: ReadingDetail, correcte
     id: detail.readingId,
     inputs: detail.evidenceIds,
     status: detail.failed ? "failed" : result ? "ready" : "pending",
+    suggestion: result && !corrected ? labelSuggestion(result) : undefined,
     catalogueComplete: catalogue === undefined ? undefined : catalogue !== null,
     choices,
     warnings: result?.warnings,

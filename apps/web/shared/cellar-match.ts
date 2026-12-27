@@ -13,6 +13,7 @@ export type Label = {
     | {
         vintage: { value: string | null; notes: string[] };
         alcoholPercent?: { value: string | null; notes: string[] } | undefined;
+        bottleVolumeMl?: { value: string | null; notes: string[] } | undefined;
         brandName?: { value: string | null; notes: string[] } | undefined;
       }
     | undefined;
@@ -69,6 +70,63 @@ function observed(label: Label) {
       (vintage?.notes.length ?? 0) > 0 ||
       (brandName?.notes.length ?? 0) > 0,
   };
+}
+
+const volumes = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|l)\b/giu;
+function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottleVolumeMl"]) {
+  const ml = field?.value?.trim() ?? "";
+  if (field?.notes.length !== 0 || !/^[1-9]\d*$/u.test(ml) || !Number.isSafeInteger(Number(ml)))
+    return null;
+  const sizes = text.match(volumes);
+  return sizes?.every((m) => wording(m).replaceAll(" ", "") === ml + "ml") === true
+    ? Number(ml)
+    : null;
+}
+
+// A year must be both explicitly extracted and printed. Keep numbers in product names.
+function datedName(name: string, text: string, value: string | null) {
+  const year = value?.trim().toUpperCase() ?? "";
+  if (!/^(?:NV|[1-9]\d{3})$/u.test(year)) return null;
+  const words = text.replaceAll(volumes, " ");
+  if (
+    !contains(wording(words), wording(year)) ||
+    words.match(/\b(?:[1-9]\d{3}|NV)\b/giu)?.some((token) => token.toUpperCase() !== year) === true
+  )
+    return null;
+  const base = name.replace(new RegExp("^(?:" + year + ")\\s+|\\s+" + year + "$", "iu"), "").trim();
+  if (base === "" || contains(wording(base), wording(year))) return null;
+  return { name: base, vintage: year };
+}
+
+export function labelSuggestion(
+  label: Label,
+): { name: string; vintage?: string; volumeMl?: number } | undefined {
+  const subject = label.subjects?.[0];
+  if (
+    !subject ||
+    label.subjects?.length !== 1 ||
+    subject.uncertainties.length > 0 ||
+    label.warnings.length > 0 ||
+    !label.fields ||
+    observed(label).uncertain
+  )
+    return undefined;
+  const views = label.raw_text_by_image;
+  const name = subject.name.trim();
+  if (
+    views.some((v) => v.notes.length > 0) ||
+    !views.some(
+      (v) =>
+        subject.regions.some((r) => r.image_index === v.image_index) &&
+        contains(wording(v.text), wording(name)),
+    )
+  )
+    return undefined;
+  const text = views.map((v) => v.text).join("\n");
+  const release = datedName(name, text, label.fields.vintage.value);
+  const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
+  if (volumeMl === null) return release ?? undefined;
+  return { name, ...release, volumeMl };
 }
 
 function candidates(
