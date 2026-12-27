@@ -60,11 +60,12 @@ function observed(subject: Subject, label: Label) {
   // to the subject or, when they affect all subjects, the whole reading.
   const uncertain = label.warnings.length > 0 || subject.uncertainties.length > 0;
   // Whole-label fields cannot be attributed to one of several subjects.
-  if ((label.subjects?.length ?? 1) > 1)
-    return { brand: "", vintage: "", uncertain, strengths: new Set<number>() };
+  const mixed = (label.subjects?.length ?? 1) > 1;
+  if (mixed) return { mixed, brand: "", vintage: "", uncertain, strengths: new Set<number>() };
   const { brandName, vintage, alcoholPercent } = label.fields ?? {};
   const strengths = labelStrengths(label);
   return {
+    mixed,
     strengths,
     brand: brandName?.notes.length === 0 ? (brandName.value ?? "") : "",
     vintage: vintage?.notes.length === 0 ? (vintage.value ?? "") : "",
@@ -133,6 +134,12 @@ export function labelSuggestion(
   return cited ? { name, ...release, volumeMl } : { volumeMl };
 }
 
+// Non-adjacent words can suggest a comparison for a single label. A shared
+// image could instead contain words from two different bottles.
+function productOn(text: string, product: string, mixed: boolean) {
+  return mixed ? contains(text, product) : product.split(" ").every((word) => contains(text, word));
+}
+
 function candidates(
   name: string,
   facts: ReturnType<typeof observed>,
@@ -146,7 +153,7 @@ function candidates(
       (facts.strengths.size > 1 || !facts.strengths.has(details.percentageOfAlcoholByVolume))
     )
       return false;
-    if (!contains(name, base) && !contains(base, name)) return false;
+    if (!productOn(name, base, facts.mixed) && !contains(base, name)) return false;
     if (
       facts.brand &&
       details?.brand !== undefined &&
@@ -226,12 +233,13 @@ function supportingView(
     .map((v) => wording(String(v)));
   if (
     facts.uncertain ||
+    !contains(name, product) ||
     fields.length === 0 ||
     fields.some((f) => contains(product, f)) ||
     !consistent(facts, match, name)
   )
     return null;
-  const mixed = (result.subjects?.length ?? 1) > 1;
+  const { mixed } = facts;
   const terms = new Set([product, ...fields, wording(details?.brand ?? "")].join(" ").split(" "));
   const words = name.split(" ");
   if (words.some((token) => !terms.has(token))) return null;
@@ -281,11 +289,15 @@ export function guidance(
   )
     return none;
   const facts = observed(subject, label);
+  const { mixed } = facts;
   const possible = candidates(name, facts, catalogue);
   const [only] = possible;
   if (only && possible.length === 1) {
     const product = wording(only.name);
-    if (!contains(name, product) || !cited.some((r) => contains(wording(r.text), product)))
+    if (
+      !productOn(name, product, mixed) ||
+      !cited.some((r) => productOn(wording(r.text), product, mixed))
+    )
       return none;
     // A correction leaves the printed comparison available for manual review.
     const view = corrected ? null : supportingView(name, cited, label, only, facts);

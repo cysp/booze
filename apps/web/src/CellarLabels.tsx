@@ -262,6 +262,7 @@ export function useLabelReview(cellar: Cellar): LabelReview {
   const status = useReading(cellar);
   const { reading } = status;
   const result = reading?.current === true ? reading.result : undefined;
+  const { catalogue } = cellar;
   const { beverages, annotations } = cellar.workspace.data;
   const { captureId, find, groups } = cellar.draft;
   const notes = useMemo(
@@ -286,12 +287,18 @@ export function useLabelReview(cellar: Cellar): LabelReview {
         ? []
         : (result?.subjects?.map((s) => {
             const choice = guidance(s, result, beverages, corrected);
-            if (choice.compare) return { ...choice, search: releaseName(choice.compare) };
+            const entry = choice.compare && catalogue.get(choice.compare.id);
+            if (entry) {
+              // Keep the maker when searchable. A display suffix or a year in a
+              // maker's name may not be a release search term.
+              const search = searchFor(entry.title)(entry.v) ? entry.title : releaseName(entry.v);
+              return { ...choice, search };
+            }
             if (choice.repeat) return { ...choice, search: "" };
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, result, beverages, corrected],
+    [settled, result, beverages, catalogue, corrected],
   );
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),
