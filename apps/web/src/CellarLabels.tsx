@@ -1,6 +1,6 @@
 import { lookupId, MAX_CAPTURE_FILES, MAX_PHOTO_BYTES } from "../shared/cellar-capture.ts";
 import { searchFor } from "./cellar-search.ts";
-import { guidance } from "../shared/cellar-match.ts";
+import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
@@ -20,6 +20,9 @@ const readingSchema = z.object({
       fields: z
         .object({
           vintage: z.object({ value: z.string().nullable(), notes: z.array(z.string()) }),
+          bottleVolumeMl: z
+            .object({ value: z.string().nullable(), notes: z.array(z.string()) })
+            .optional(),
           alcoholPercent: z
             .object({ value: z.string().nullable(), notes: z.array(z.string()) })
             .optional(),
@@ -245,6 +248,7 @@ type CaptureNote = Extract<Cellar["workspace"]["data"]["annotations"][number], {
 type LabelReview = ReturnType<typeof useReading> & {
   result: Review["result"];
   notes: CaptureNote[];
+  suggestion: ReturnType<typeof labelSuggestion>;
   choices: (ReturnType<typeof guidance> & { search: string })[];
 };
 export function useLabelReview(cellar: Cellar): LabelReview {
@@ -263,15 +267,11 @@ export function useLabelReview(cellar: Cellar): LabelReview {
           ),
     [annotations, captureId],
   );
-  // A single catalogue choice settles this draft. Find searches independently.
-  const selected = groups[0]?.beverage;
+  // Explicit choices, including edits to a new beverage, take precedence over a reading.
   const settled =
     !find &&
     result?.subjects?.length === 1 &&
-    groups.length === 1 &&
-    typeof selected === "string" &&
-    selected !== "" &&
-    selected !== "new";
+    groups.some((g) => typeof g.beverage === "string" && g.beverage !== "");
   const choices = useMemo(
     () =>
       settled
@@ -286,7 +286,12 @@ export function useLabelReview(cellar: Cellar): LabelReview {
           }) ?? []),
     [settled, result, beverages],
   );
-  return { ...status, result, choices, notes };
+  const corrected = notes.length > 0 || cellar.draft.note.trim() !== "";
+  const suggestion = useMemo(
+    () => (result && !corrected ? labelSuggestion(result) : undefined),
+    [result, corrected],
+  );
+  return { ...status, result, choices, notes, suggestion };
 }
 
 export function CellarLabels({
@@ -305,6 +310,7 @@ export function CellarLabels({
   const { draft, edit } = cellar;
   const { reading, disconnected, reconnect, slow, result, choices, notes } = review;
   const subjects = result?.subjects ?? [];
+  const { name: suggestedName, vintage, volumeMl } = review.suggestion ?? {};
   function prompt() {
     const focus = subjects.length === 1 ? subjects[0] : undefined;
     const question =
@@ -454,6 +460,7 @@ export function CellarLabels({
                 return (
                   <div key={JSON.stringify([s.name, s.regions])} className="subject">
                     <strong>{s.name}</strong>
+                    {volumeMl !== undefined && <span>{volumeMl} mL</span>}
                     <small>
                       {s.regions
                         .map(
@@ -495,7 +502,8 @@ export function CellarLabels({
                       <button
                         onClick={() => {
                           chooseSubject({
-                            name: s.name,
+                            name: suggestedName ?? s.name,
+                            vintage,
                             beverage: candidate?.id ?? (compare ? "" : "new"),
                             search: compare,
                             source: { readingId: reading.readingId, region },

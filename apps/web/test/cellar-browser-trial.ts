@@ -874,9 +874,17 @@ async function guideVintage(page: Page, rows: Rows) {
   await button(page, "Add bottles").click();
   const identity = page.getByRole("combobox", { name: "Identity" });
   for (const year of ["2020", "2021"]) {
-    await identity.selectOption("new");
-    await page.getByLabel("Description").fill("Farm Red");
-    await page.getByLabel("Vintage or NV").fill(year);
+    if (year === "2020") {
+      await page.getByLabel("Choose photos").setInputFiles(angle);
+      await button(page, "Review as new").click();
+      await expect(page.getByLabel("Description")).toHaveValue("Farm Red");
+      await expect(page.getByLabel("Vintage or NV")).toHaveValue("2020");
+      await expect(button(page, "Review as new")).toHaveCount(0);
+    } else {
+      await identity.selectOption("new");
+      await page.getByLabel("Description").fill("Farm Red");
+      await page.getByLabel("Vintage or NV").fill(year);
+    }
     await button(page, "Add 1 bottle").click();
     await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
     await expect(identity).toHaveValue("");

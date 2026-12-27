@@ -97,7 +97,12 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
     )
     .run("Producer Reserve", JSON.stringify({ vintage: 2020 }));
   assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
-    result: { reading: { choices: [{ repeat: "a" }] } },
+    result: {
+      reading: {
+        suggestion: { name: "Producer Reserve", vintage: "2020" },
+        choices: [{ repeat: "a" }],
+      },
+    },
   });
   raw.exec(`with recursive seq(n) as (values(1) union all select n+1 from seq where n<4095)
     insert into cellar_beverages(site_id,id,name) select 'personal','b'||n,'Estate '||n from seq`);

@@ -879,7 +879,7 @@ test("a temporary link opens in Find without retaining it or adding stock", asyn
   }
 });
 
-test("a new subject replaces the whole identity and keeps the six-pack", async () => {
+test("reset an edited identity before applying a new subject to the six-pack", async () => {
   const readingId = crypto.randomUUID();
   const version = crypto.randomUUID();
   const draft = {
@@ -902,7 +902,7 @@ test("a new subject replaces the whole identity and keeps the six-pack", async (
     ],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const text = "Grove Gin";
+  const text = "Grove Gin 2020";
   const reading = {
     captureId,
     readingId,
@@ -930,6 +930,9 @@ test("a new subject replaces the whole identity and keeps the six-pack", async (
       }
     />,
   );
+  await screen.findByText("On the label");
+  expect(screen.queryByRole("button", { name: "Review as new" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "" } });
   fireEvent.click(await screen.findByRole("button", { name: "Review as new" }));
   const saved = restore(workspace, key);
   const write = submitDraft(saved.draft, empty);
@@ -950,6 +953,13 @@ test("a new subject replaces the whole identity and keeps the six-pack", async (
     ],
   });
   expect(JSON.stringify(write)).not.toMatch(/Old|2019/u);
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Grove Gin" } });
+  fireEvent.change(screen.getByLabelText("Vintage or NV"), { target: { value: "2020" } });
+  expect(screen.queryByRole("button", { name: "Review as new" })).toBeNull();
+  expect(restore(workspace, key).draft.groups[0]).toMatchObject({
+    name: "Grove Gin",
+    vintage: "2020",
+  });
 });
 
 test("mixed identification offers one assignment per bottle and moves exact IDs", async () => {

@@ -1,6 +1,57 @@
 import { expect, test } from "vitest";
-import { guidance } from "../shared/cellar-match.ts";
+import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import type { Beverage } from "./cellar-intake.ts";
+test("a draft suggestion needs explicit, corroborated single-beverage facts", () => {
+  const subject = { name: "Farm Red 2020", regions: [{ image_index: 1 }], uncertainties: [] };
+  const facts = {
+    vintage: { value: "2020", notes: [] },
+    bottleVolumeMl: { value: "750", notes: [] },
+  };
+  const view = { image_index: 1, text: "Farm Red 2020\n750 mL", notes: [] };
+  const label = { subjects: [subject], warnings: [], raw_text_by_image: [view], fields: facts };
+  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: "2020", volumeMl: 750 });
+  const front = "2020 Farm Red";
+  expect(
+    labelSuggestion({
+      ...label,
+      subjects: [{ ...subject, name: front }],
+      raw_text_by_image: [{ ...view, text: front }],
+    }),
+  ).toEqual({ name: "Farm Red", vintage: "2020" });
+  const magnum = {
+    ...label,
+    fields: { ...facts, bottleVolumeMl: { value: "1500", notes: [] } },
+    raw_text_by_image: [{ ...view, text: subject.name + "\n1500 ml" }],
+  };
+  expect(labelSuggestion(magnum)).toEqual({ name: "Farm Red", vintage: "2020", volumeMl: 1500 });
+  expect(
+    labelSuggestion({
+      ...label,
+      raw_text_by_image: [{ ...view, text: view.text + "\n375 ml / lot 2" }],
+    })?.volumeMl,
+  ).toBeUndefined();
+  for (const uncertain of [
+    { subjects: [subject, subject] },
+    { warnings: ["conflict"] },
+    { subjects: [{ ...subject, uncertainties: ["glare"] }] },
+    { fields: { ...facts, vintage: { value: "2020", notes: ["maybe"] } } },
+    { raw_text_by_image: [{ ...view, text: "Other Red 2020" }] },
+  ]) {
+    expect(labelSuggestion({ ...label, ...uncertain })).toBeUndefined();
+  }
+  expect(
+    labelSuggestion({ ...label, fields: { vintage: { value: null, notes: [] } } }),
+  ).toBeUndefined();
+  expect(
+    labelSuggestion({
+      ...label,
+      raw_text_by_image: [{ ...view, text: view.text + "\n2021\n375 ml" }],
+    }),
+  ).toBeUndefined();
+  expect(
+    labelSuggestion({ ...label, raw_text_by_image: [{ ...view, text: subject.name }] }),
+  ).toEqual({ name: "Farm Red", vintage: "2020" });
+});
 const region = { image_index: 1, x: 10, y: 10, width: 65, height: 70 };
 const wine = { id: "wine", name: "Farm Red", bottleIds: [], details: { vintage: 2020 } };
 function choose(
