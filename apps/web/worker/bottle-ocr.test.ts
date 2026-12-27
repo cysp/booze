@@ -49,16 +49,16 @@ function extraction() {
           },
         ]),
       ),
-      wineryName: { value: null, confidence: 0, evidence: [], notes: [] as unknown[] },
+      wineryName: { value: null, confidence: 0, evidence: [] as string[], notes: [] as unknown[] },
       grapeVarieties: { value: [], confidence: 0, evidence: [], notes: [] as unknown[] },
     },
     overall_confidence: 0,
-    warnings: [],
+    warnings: [] as string[],
   };
 }
 
 await describe("OCR extractor response validation", async () => {
-  await it("makes one request with matching schema constraints and discards provider diagnostics", async (t) => {
+  await it("omits maxItems throughout the provider schema and discards provider diagnostics", async (t) => {
     const payload = extraction();
     const rawResponse = {
       provider: "fixture-provider",
@@ -66,6 +66,7 @@ await describe("OCR extractor response validation", async () => {
       choices: [{ message: { content: JSON.stringify(payload) } }],
     };
     let requests = 0;
+    let wireSchema = "";
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
       requests += 1;
       assert.ok(typeof init?.body === "string");
@@ -88,6 +89,7 @@ await describe("OCR extractor response validation", async () => {
       assert.equal(request.max_tokens, 6_000);
       assert.equal(request.temperature, 0);
       const schema = request.response_format.json_schema.schema;
+      wireSchema = JSON.stringify(schema);
       assert.equal("$schema" in schema, false);
       const properties = z.record(z.string(), z.unknown()).parse(schema["properties"]);
       assert.deepEqual(properties["model_role"], { type: "string", enum: ["extractor"] });
@@ -119,6 +121,11 @@ await describe("OCR extractor response validation", async () => {
       imageContent: [],
     });
     assert.equal(requests, 1);
+    assert.equal(
+      wireSchema.includes('"maxItems":'),
+      false,
+      "maxItems anywhere in the Gemini schema can prevent inference",
+    );
     assert.deepEqual(result.configuration, defaultBottleExtractorConfig);
     assert.equal("rawResponse" in result, false);
   });
@@ -159,6 +166,22 @@ await describe("OCR extractor response validation", async () => {
     });
     assert.deepEqual(result.fields.wineryName.notes, notes);
     assert.deepEqual(result.fields.grapeVarieties.notes, notes);
+  });
+
+  await it("enforces array ceilings locally even when Gemini accepts the response", async (t) => {
+    const payload = extraction();
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+    );
+    const input = { gatewayToken: "test", imageContent: [] };
+    payload.warnings = Array.from({ length: 13 }, () => "conflict");
+    await assert.rejects(extractBottleLabelEvidence(input), /schema-invalid.*warnings/u);
+    payload.warnings = [];
+    payload.fields.wineryName.evidence = Array.from({ length: 33 }, () => "text");
+    await assert.rejects(
+      extractBottleLabelEvidence(input),
+      /schema-invalid.*fields.wineryName.evidence/u,
+    );
   });
 
   await it("still rejects non-text notes and invalid confidence", async (t) => {
