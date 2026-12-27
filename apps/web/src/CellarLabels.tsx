@@ -4,7 +4,7 @@ import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { fresh, group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
+import { group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
@@ -294,48 +294,39 @@ export function useLabelReview(cellar: Cellar): LabelReview {
   return { ...status, result, choices, notes, suggestion };
 }
 
+function nextQuestion(draft: Cellar["draft"], { result, choices }: LabelReview) {
+  const subjects = result?.subjects ?? [];
+  const focus = subjects.length === 1 ? subjects[0] : undefined;
+  const question =
+    focus && draft.groups.length === 1 && draft.groups[0]?.beverage === "" ? choices[0] : undefined;
+  const field = question?.field;
+  const cue =
+    field && draft.evidenceIds.length === 1
+      ? "Photograph the " + (field === "vintage" ? "year" : field)
+      : undefined;
+
+  return { focus, question, field, cue };
+}
+
 export function CellarLabels({
   cellar,
   review,
   findMatches,
-  start,
-  children,
 }: {
-  children: React.ReactNode;
   cellar: Cellar;
   review: LabelReview;
   findMatches: (text: string, beverageId?: string) => void;
-  start: (next: Cellar["draft"]) => void;
 }): React.ReactElement {
   const { draft, edit } = cellar;
   const { reading, disconnected, reconnect, slow, result, choices, notes } = review;
   const subjects = result?.subjects ?? [];
   const { name: suggestedName, vintage, volumeMl } = review.suggestion ?? {};
+  const { focus, question, field, cue } = nextQuestion(draft, review);
   function prompt() {
-    const focus = subjects.length === 1 ? subjects[0] : undefined;
-    const question =
-      focus && draft.groups.length === 1 && draft.groups[0]?.beverage === ""
-        ? choices[0]
-        : undefined;
-    const field = question?.field;
-    const cue =
-      field && draft.evidenceIds.length === 1
-        ? "Photograph the " + (field === "vintage" ? "year" : field)
-        : undefined;
     return (
       <>
-        {!cellar.refreshRequired && (
-          <>
-            <small>
-              Recognition sends the selected views to Gemini via Cloudflare AI Gateway and
-              OpenRouter. New photos are temporary unless you choose Keep.
-            </small>
-            <Capture cellar={cellar} cue={cue} />
-          </>
-        )}
-        {children}
         {field !== undefined && question && focus && !draft.find && (
-          <div className="reading" role="status">
+          <div className="reading question" role="status">
             <strong>
               {focus.name} · Which {field}?
             </strong>
@@ -359,10 +350,7 @@ export function CellarLabels({
               </button>
             </div>
             {cue !== undefined && (
-              <p>
-                Or tilt away from glare and include the name and{" "}
-                {field === "vintage" ? "year" : field} together.
-              </p>
+              <p>Or photograph the name and {field === "vintage" ? "year" : field} together.</p>
             )}
           </div>
         )}
@@ -433,16 +421,23 @@ export function CellarLabels({
     };
     edit({ ...draft, groups });
   }
+  const capture = !cellar.refreshRequired && (
+    <>
+      <small>
+        Recognition sends the selected views to Gemini via Cloudflare AI Gateway and OpenRouter. New
+        photos are temporary unless you choose Keep.
+      </small>
+      <Capture cellar={cellar} cue={cue} />
+    </>
+  );
+  const optional =
+    subjects.length > 0 && cue === undefined && !draft.upload && !cellar.refreshRequired;
   return (
     <section className="labels" aria-label="Label photos">
       {prompt()}
+      {!optional && capture}
       {draft.captureId !== undefined && (
         <>
-          <div className="images">
-            {draft.evidenceIds.map((id, i) => (
-              <Photo key={id} id={id} index={i + 1} />
-            ))}
-          </div>
           {!cellar.refreshRequired && status()}
           {result && (
             <div className="reading">
@@ -520,6 +515,21 @@ export function CellarLabels({
                   </div>
                 );
               })}
+            </div>
+          )}
+          {notes.map((a) => (
+            <p key={a.id}>Note · {a.body.text}</p>
+          ))}
+          <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
+          <details className="photo-options" key={draft.captureId} open={!optional}>
+            <summary>{optional ? "Photos, retakes and transcription" : "Label photos"}</summary>
+            <div className="images">
+              {draft.evidenceIds.map((id, i) => (
+                <Photo key={id} id={id} index={i + 1} />
+              ))}
+            </div>
+            {optional && capture}
+            {result && (
               <details>
                 <summary>Transcription and conflicts</summary>
                 {result.canonical_label_text_lines.join(" · ")}
@@ -531,17 +541,8 @@ export function CellarLabels({
                   </p>
                 ))}
               </details>
-            </div>
-          )}
-          {notes.map((a) => (
-            <p key={a.id}>Note · {a.body.text}</p>
-          ))}
-          <ReviewActions
-            start={start}
-            cellar={cellar}
-            reading={reading}
-            disconnected={disconnected}
-          />
+            )}
+          </details>
         </>
       )}
     </section>
@@ -550,14 +551,12 @@ export function CellarLabels({
 
 function ReviewActions({
   cellar,
-  start,
   reading,
   disconnected,
 }: {
   cellar: Cellar;
   reading: Review | undefined;
   disconnected: boolean;
-  start: (draft: Cellar["draft"]) => void;
 }) {
   const { draft, decide, edit, photos } = cellar;
   if (draft.upload || cellar.refreshRequired) return null;
@@ -613,17 +612,15 @@ function ReviewActions({
               : "Retry recognition"}
           </button>
         )}
-      <button
-        onClick={() => {
-          if (!draft.find) {
-            start(fresh(draft.location));
-            return;
-          }
-          edit(withoutPhotos(draft));
-        }}
-      >
-        {draft.find ? "Dismiss lookup" : "Next bottle"}
-      </button>
+      {draft.find && (
+        <button
+          onClick={() => {
+            edit(withoutPhotos(draft));
+          }}
+        >
+          Dismiss lookup
+        </button>
+      )}
     </div>
   );
 }

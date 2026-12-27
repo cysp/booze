@@ -777,7 +777,10 @@ async function reviewChoices(
   await page.reload();
   await expect(identity).toHaveValue("");
   await button(page, "Choose existing").click();
+  await page.getByText("Photos, retakes and transcription").click();
+  await expect(page.getByText(/Recognition sends the selected views/u)).toBeVisible();
   const retake = page.getByLabel("Retake");
+  await expect(retake).toBeVisible();
   const four = [label, label, label, label];
   await retake.setInputFiles([...four, label]);
   await expect(page.locator(".status")).toContainText("Use up to four views");
@@ -829,9 +832,7 @@ async function timeReview(page: Page, rows: Rows) {
     const reviewMs = Math.round(performance.now() - start);
     await expect(page.getByText("In your catalogue · Producer Reserve · 2020")).toBeVisible();
     await expect(button(page, "Add 1 bottle")).toHaveCount(0);
-    await expect(
-      page.getByRole("complementary").getByText("1 × Producer Reserve · 2020", { exact: true }),
-    ).toBeVisible();
+    await expect(button(page, "Add 1 × Producer Reserve · 2020 · Unplaced")).toBeVisible();
     if (correction) {
       await choose.click();
       const identity = page.getByRole("combobox", { name: "Identity" });
@@ -915,7 +916,9 @@ async function guideVintage(page: Page, rows: Rows) {
   await expect(button(page, "2020")).toBeVisible();
   await expect(button(page, "2021")).toBeVisible();
   const questionMs = Math.round(performance.now() - released);
+  await expect(button(page, "2020")).toBeInViewport({ ratio: 1 });
   await expect(quantity).toBeFocused();
+  await expect(quantity).toBeInViewport({ ratio: 1 });
   await expect(identity).toHaveValue("");
   await accessible(page);
   await page.getByLabel("Photograph the year").setInputFiles([]);
@@ -924,12 +927,22 @@ async function guideVintage(page: Page, rows: Rows) {
   await page.getByLabel("Photograph the year").setInputFiles(angle);
   await expect(button(page, "Choose existing")).toBeVisible();
   const jointMs = Math.round(performance.now() - followUp);
-  await button(page, "Choose existing").click();
-  await expect(identity.locator("option:checked")).toHaveText("Farm Red · 2020");
+  const direct = button(page, "Add 6 × Farm Red · 2020 · Unplaced");
+  await expect(direct).toBeInViewport({ ratio: 1 });
   await expect(quantity).toHaveValue("6");
+  assert.ok(
+    await quantity.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+    }),
+  );
   const confirmed = performance.now();
-  await button(page, "Add 6 bottles").click();
+  await direct.click();
   await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+  await expect(page.locator(".status")).toBeFocused();
+  await expect(page.locator(".status")).toBeInViewport();
+  await expect(page.getByText("Farm Red · 2020 · Unplaced", { exact: true })).toBeInViewport();
+  await expect(page.getByLabel("Read label", { exact: true })).toBeInViewport();
   process.stdout.write(
     "Ambiguous fixture " +
       JSON.stringify({
@@ -956,6 +969,12 @@ async function guideVintage(page: Page, rows: Rows) {
   await button(page, "2021").click();
   await expect(identity.locator("option:checked")).toHaveText("Farm Red · 2021");
   assert.deepEqual(inputs().slice(start), [{ n: 1 }, { n: 2 }, { n: 1 }]);
+  await button(page, "Add 1 bottle").click();
+  await expect(page.getByText("Farm Red · 2021 · Unplaced", { exact: true })).toBeInViewport();
+  await identity.selectOption("new");
+  await button(page, "Add 1 bottle").click();
+  await expect(page.locator(".status")).toHaveText("Describe the new beverage.");
+  await expect(page.locator(".status")).toBeInViewport();
   process.stdout.write(
     "Verified 360px guided vintage, quantity and focus during upload, cancellation, one front and one joint reading and manual answer without rereading.\n",
   );

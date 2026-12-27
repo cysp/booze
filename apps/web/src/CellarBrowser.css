@@ -233,6 +233,20 @@ nav,
 .personal summary {
   padding-block: 10px;
 }
+.personal .photo-options {
+  margin-top: 12px;
+  padding-bottom: 0;
+}
+.personal .question {
+  margin-top: 0;
+}
+.personal .question .actions button:not(:last-child) {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.personal .status {
+  scroll-margin-top: 18px;
+}
 .personal .status:not(:empty),
 .personal [role="alert"] {
   margin-bottom: 14px;
@@ -254,6 +268,23 @@ nav,
   }
 }
 
+@media (max-width: 670px) and (min-height: 620px) {
+  .personal .layout > [data-repeat="true"] {
+    position: sticky;
+    bottom: 8px;
+    padding: 12px;
+    gap: 10px;
+    box-shadow: 0 4px 20px #2307121a;
+    max-height: 38vh;
+    overflow-y: auto;
+  }
+  .personal .layout:has([data-repeat="true"]) :is(input, select, summary, button) {
+    scroll-margin-bottom: 38vh;
+  }
+  .personal [data-repeat="true"] > :is(h2, p) {
+    display: none;
+  }
+}
 @media (min-width: 671px) {
   .personal .layout > aside {
     position: sticky;
