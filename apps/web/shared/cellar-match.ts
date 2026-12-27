@@ -78,15 +78,18 @@ function observed(subject: Subject, label: Label) {
   };
 }
 
-const volumes = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|l)\b/giu;
+const volumes = /\b(\d+(?:[.,]\d+)?)\s*(ml|cl|l)\b/giu;
 function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottleVolumeMl"]) {
   const ml = field?.value?.trim() ?? "";
   if (field?.notes.length !== 0 || !/^[1-9]\d*$/u.test(ml) || !Number.isSafeInteger(Number(ml)))
     return null;
-  const sizes = text.match(volumes);
-  return sizes?.every((m) => wording(m).replaceAll(" ", "") === ml + "ml") === true
-    ? Number(ml)
-    : null;
+  let printed = false;
+  for (const [, amount, unit] of text.matchAll(volumes)) {
+    const scale = unit?.toLowerCase() === "ml" ? 1 : unit?.toLowerCase() === "cl" ? 10 : 1000;
+    if (Number(amount?.replace(",", ".")) * scale !== Number(ml)) return null;
+    printed = true;
+  }
+  return printed ? Number(ml) : null;
 }
 
 // A year must be both explicitly extracted and printed. Keep numbers in product names.
@@ -106,7 +109,7 @@ function datedName(name: string, text: string, value: string | null) {
 
 export function labelSuggestion(
   label: Label,
-): { name: string; vintage?: string; volumeMl?: number } | undefined {
+): { name?: string; vintage?: string; volumeMl?: number } | undefined {
   const subject = label.subjects?.[0];
   if (
     !subject ||
@@ -117,19 +120,17 @@ export function labelSuggestion(
     return undefined;
   const views = label.raw_text_by_image;
   const name = subject.name.trim();
-  if (
-    !views.some(
-      (v) =>
-        subject.regions.some((r) => r.image_index === v.image_index) &&
-        contains(wording(v.text), wording(name)),
-    )
-  )
-    return undefined;
   const text = views.map((v) => v.text).join("\n");
-  const release = datedName(name, text, label.fields.vintage.value);
+  const cited = views.some(
+    (v) =>
+      subject.regions.some((r) => r.image_index === v.image_index) &&
+      contains(wording(v.text), wording(name)),
+  );
+  // A printed size can be on the back even if the reader reordered the title.
+  const release = cited ? datedName(name, text, label.fields.vintage.value) : null;
   const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
   if (volumeMl === null) return release ?? undefined;
-  return { name, ...release, volumeMl };
+  return cited ? { name, ...release, volumeMl } : { volumeMl };
 }
 
 function candidates(
@@ -204,44 +205,47 @@ function unexplained(text: string, known: ReadonlySet<string>, mixed: boolean) {
   });
 }
 
-// The extracted name may include printed release wording. Check the known
-// qualifiers directly. Never turn a number in a name into a structured fact.
+// The model may reorder a year and name. Require the product wording and
+// the distinguishing facts together on a cited label, in either order.
 function supportingView(
-  subject: Subject,
+  name: string,
+  cited: Label["raw_text_by_image"],
   result: Label,
   match: Beverage,
   facts: ReturnType<typeof observed>,
 ) {
-  const name = wording(subject.name);
+  const product = wording(match.name);
   const details = match.details;
-  const fields = [details?.vintage, details?.edition, details?.designation]
+  const designation = wording(details?.designation ?? "");
+  const fields = [
+    details?.vintage,
+    details?.edition,
+    designation && !contains(product, designation) ? designation : undefined,
+  ]
     .filter((v) => v !== undefined)
     .map((v) => wording(String(v)));
   if (
+    facts.uncertain ||
     fields.length === 0 ||
-    !contains(name, wording(match.name)) ||
-    fields.some((f) => contains(wording(match.name), f))
+    fields.some((f) => contains(product, f)) ||
+    !consistent(facts, match, name)
   )
     return null;
-  const views = new Set(subject.regions.map((r) => r.image_index));
-  const cited = result.raw_text_by_image.filter((r) => views.has(r.image_index));
-  if (cited.length !== views.size || new Set(cited.map((r) => r.image_index)).size !== views.size)
-    return null;
   const mixed = (result.subjects?.length ?? 1) > 1;
-  if (!consistent(facts, match, name)) return null;
-  const product = wording(match.name);
   const terms = new Set([product, ...fields, wording(details?.brand ?? "")].join(" ").split(" "));
-  if (name.split(" ").some((token) => !terms.has(token))) return "compare" as const;
+  const words = name.split(" ");
+  if (words.some((token) => !terms.has(token))) return null;
   const support = cited.find((r) => {
     const text = wording(r.text);
     return (
-      contains(text, name) &&
+      contains(text, product) &&
+      (mixed ? contains(text, name) : words.every((token) => contains(text, token))) &&
       fields.every((f) => contains(text, f) && (contains(name, f) || wording(facts.vintage) === f))
     );
   });
-  const relevant = mixed ? cited : result.raw_text_by_image;
   if (!support) return null;
-  if (relevant.some((r) => unexplained(r.text, terms, mixed))) return "compare" as const;
+  const relevant = mixed ? cited : result.raw_text_by_image;
+  if (relevant.some((r) => unexplained(r.text, terms, mixed))) return null;
   return relevant.every((r) =>
     (r.text.match(/\b(?:19|20)\d{2}\b/gu) ?? []).every((year) => year === String(details?.vintage)),
   )
@@ -260,23 +264,31 @@ export type Guidance = {
 };
 export function guidance(subject: Subject, label: Label, catalogue: readonly Beverage[]): Guidance {
   const name = wording(subject.name);
-  const cited =
-    name !== "" &&
-    subject.regions.some((r) =>
-      label.raw_text_by_image.some(
-        (i) => i.image_index === r.image_index && contains(wording(i.text), name),
-      ),
-    );
+  const views = new Set(subject.regions.map((r) => r.image_index));
+  const cited = label.raw_text_by_image.filter((r) => views.has(r.image_index));
+  const none: Guidance = { repeat: undefined, field: undefined, options: [] };
+  if (
+    !name ||
+    cited.length === 0 ||
+    cited.length !== views.size ||
+    new Set(cited.map((r) => r.image_index)).size !== views.size
+  )
+    return none;
   const facts = observed(subject, label);
-  const possible = cited ? candidates(name, facts, catalogue) : [];
+  const possible = candidates(name, facts, catalogue);
   const [only] = possible;
-  if (only && possible.length === 1 && !facts.uncertain) {
-    const view = supportingView(subject, label, only, facts);
-    if (view === "compare")
-      return { compare: only, repeat: undefined, field: undefined, options: [] };
-    if (view !== null) return { repeat: only, supportingView: view, field: undefined, options: [] };
+  if (only && possible.length === 1) {
+    const product = wording(only.name);
+    if (!contains(name, product) || !cited.some((r) => contains(wording(r.text), product)))
+      return none;
+    const view = supportingView(name, cited, label, only, facts);
+    return view === null
+      ? { ...none, compare: only }
+      : { ...none, repeat: only, supportingView: view };
   }
-  return question(possible, name, label);
+  return cited.some((r) => contains(wording(r.text), name))
+    ? question(possible, name, label)
+    : none;
 }
 function question(possible: readonly Beverage[], name: string, label: Label): Guidance {
   const siblings = possible.filter((b) => wording(b.name) === name);

@@ -183,7 +183,7 @@ export function title(v: Beverage, styles?: MakerStyles): string {
   ].join(" · ");
 }
 
-export function releaseName(v: Beverage): string {
+export function releaseName(v: Pick<Beverage, "name" | "details">): string {
   const fields = [v.name, v.details?.edition, v.details?.designation]
     .filter((x) => x !== undefined)
     .map((field) => clean(field));

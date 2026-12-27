@@ -226,7 +226,7 @@ async function readingSummary(ctx: MediaContext, detail: ReadingDetail, correcte
         repeat: corrected ? undefined : comparison?.repeat?.id,
         compare: comparison?.compare && {
           id: comparison.compare.id,
-          reason: "Check extra wording on the label before choosing this release.",
+          reason: "Check the label against this possible release before choosing.",
         },
         uncertainties: s.uncertainties,
       };
