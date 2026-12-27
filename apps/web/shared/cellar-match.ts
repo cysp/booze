@@ -136,8 +136,34 @@ export function labelSuggestion(
 
 // Non-adjacent words can suggest a comparison for a single label. A shared
 // image could instead contain words from two different bottles.
-function productOn(text: string, product: string, mixed: boolean) {
-  return mixed ? contains(text, product) : product.split(" ").every((word) => contains(text, word));
+function containsInOrder(text: string, product: string) {
+  // Allow intervening words, preserving order and multiplicity.
+  const tokens = product.split(" ");
+  let i = 0;
+  for (const word of text.split(" ")) if (word === tokens[i]) i += 1;
+  return i === tokens.length;
+}
+
+function compatible(details: Beverage["details"], facts: ReturnType<typeof observed>) {
+  if (
+    facts.strengths.size > 0 &&
+    details?.percentageOfAlcoholByVolume !== undefined &&
+    (facts.strengths.size > 1 || !facts.strengths.has(details.percentageOfAlcoholByVolume))
+  )
+    return false;
+  if (
+    facts.brand &&
+    details?.brand !== undefined &&
+    wording(facts.brand) !== wording(details.brand)
+  )
+    return false;
+  if (
+    facts.vintage &&
+    details?.vintage !== undefined &&
+    wording(facts.vintage) !== wording(String(details.vintage))
+  )
+    return false;
+  return true;
 }
 
 function candidates(
@@ -145,29 +171,22 @@ function candidates(
   facts: ReturnType<typeof observed>,
   catalogue: readonly Beverage[],
 ) {
-  const related = catalogue.filter(({ name: product, details }) => {
-    const base = wording(product);
-    if (
-      facts.strengths.size > 0 &&
-      details?.percentageOfAlcoholByVolume !== undefined &&
-      (facts.strengths.size > 1 || !facts.strengths.has(details.percentageOfAlcoholByVolume))
+  const related: Beverage[] = [];
+  const interrupted: Beverage[] = [];
+  for (const entry of catalogue) {
+    if (!compatible(entry.details, facts)) continue;
+    const base = wording(entry.name);
+    if (contains(name, base) || contains(base, name)) related.push(entry);
+    else if (
+      related.length === 0 &&
+      !facts.mixed &&
+      base.includes(" ") &&
+      containsInOrder(name, base)
     )
-      return false;
-    if (!productOn(name, base, facts.mixed) && !contains(base, name)) return false;
-    if (
-      facts.brand &&
-      details?.brand !== undefined &&
-      wording(facts.brand) !== wording(details.brand)
-    )
-      return false;
-    if (
-      facts.vintage &&
-      details?.vintage !== undefined &&
-      wording(facts.vintage) !== wording(String(details.vintage))
-    )
-      return false;
-    return true;
-  });
+      interrupted.push(entry);
+  }
+  // An interrupted product is a manual lead only when literal matches are absent.
+  if (related.length === 0) return interrupted;
   // Compare printed qualifiers against recorded values. An incomplete
   // sibling remains possible, even if another entry is a perfect match.
   const excluded = new Set<Beverage>();
@@ -289,15 +308,12 @@ export function guidance(
   )
     return none;
   const facts = observed(subject, label);
-  const { mixed } = facts;
+  const matches = facts.mixed ? contains : containsInOrder;
   const possible = candidates(name, facts, catalogue);
   const [only] = possible;
   if (only && possible.length === 1) {
     const product = wording(only.name);
-    if (
-      !productOn(name, product, mixed) ||
-      !cited.some((r) => productOn(wording(r.text), product, mixed))
-    )
+    if (!matches(name, product) || !cited.some((r) => matches(wording(r.text), product)))
       return none;
     // A correction leaves the printed comparison available for manual review.
     const view = corrected ? null : supportingView(name, cited, label, only, facts);
