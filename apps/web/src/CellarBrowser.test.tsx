@@ -750,6 +750,61 @@ test("withdrawn views allow identification without offering an impossible reread
   expect(screen.queryByLabelText("More photos and read together")).toBeNull();
 });
 
+test("offer a specific second view only while the year can still settle the choice", async () => {
+  const readingId = crypto.randomUUID();
+  const version = crypto.randomUUID();
+  const data = {
+    ...workspace.data,
+    bottles: [],
+    evidence: [],
+    beverages: [2020, 2021].map((vintage) => ({
+      id: String(vintage),
+      name: "Farm Red",
+      details: { vintage },
+      bottleIds: [],
+    })),
+  };
+  const name = "Farm Red";
+  const result = {
+    warnings: [],
+    canonical_label_text_lines: [name],
+    raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+    subjects: [
+      { name, uncertainties: [], regions: [{ image_index: 1, x: 0, y: 0, width: 85, height: 85 }] },
+    ],
+  };
+  function open(evidenceIds: string[], find = false) {
+    const draft = { ...fresh(), captureId, readingId, version, evidenceIds, find };
+    sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+    const reading = { captureId, readingId, evidenceIds, current: true, failed: false, result };
+    return render(
+      <CellarBrowser
+        request={async (url) =>
+          Response.json(
+            typeof url === "string" && url.includes("readingId=")
+              ? reading
+              : { ...workspace, data },
+          )
+        }
+      />,
+    );
+  }
+  const first = open([version]);
+  await screen.findByLabelText("Photograph the year");
+  fireEvent.change(screen.getByLabelText("Correction or review note"), {
+    target: { value: "Actually a different label" },
+  });
+  expect(screen.queryByLabelText("Photograph the year")).toBeNull();
+  expect(screen.queryByText(/Which vintage/u)).toBeNull();
+  first.unmount();
+  const second = open([version, crypto.randomUUID()]);
+  await screen.findByRole("button", { name: "2021" });
+  expect(screen.queryByLabelText("Photograph the year")).toBeNull();
+  second.unmount();
+  open([version], true);
+  await screen.findByRole("button", { name: "Search stock" });
+  expect(screen.queryByLabelText("Photograph the year")).toBeNull();
+});
 test("unrecorded label wording keeps the six-pack manual and the release searchable", async () => {
   const readingId = crypto.randomUUID();
   const version = crypto.randomUUID();
@@ -776,7 +831,7 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       fields: { vintage: { value: "2020", notes: [] } },
       subjects: [
         {
-          name: "Farm Red",
+          name: text,
           uncertainties: [],
           regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
         },
@@ -803,6 +858,9 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
     />,
   );
   await screen.findByText(/Compare the label with/u);
+  fireEvent.change(screen.getByLabelText("Correction or review note"), {
+    target: { value: "Check edition" },
+  });
   expect(screen.queryByRole("button", { name: /Add 6 ×/u })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");

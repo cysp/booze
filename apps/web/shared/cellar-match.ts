@@ -262,11 +262,17 @@ export type Guidance = {
   field: "designation" | "edition" | "vintage" | undefined;
   options: { id: string; value: string }[];
 };
-export function guidance(subject: Subject, label: Label, catalogue: readonly Beverage[]): Guidance {
+const none: Guidance = { repeat: undefined, field: undefined, options: [] };
+export function guidance(
+  subject: Subject,
+  label: Label,
+  catalogue: readonly Beverage[],
+  corrected = false,
+): Guidance {
+  if (catalogue.length === 0) return none;
   const name = wording(subject.name);
   const views = new Set(subject.regions.map((r) => r.image_index));
   const cited = label.raw_text_by_image.filter((r) => views.has(r.image_index));
-  const none: Guidance = { repeat: undefined, field: undefined, options: [] };
   if (
     !name ||
     cited.length === 0 ||
@@ -281,37 +287,37 @@ export function guidance(subject: Subject, label: Label, catalogue: readonly Bev
     const product = wording(only.name);
     if (!contains(name, product) || !cited.some((r) => contains(wording(r.text), product)))
       return none;
-    const view = supportingView(name, cited, label, only, facts);
+    // A correction leaves the printed comparison available for manual review.
+    const view = corrected ? null : supportingView(name, cited, label, only, facts);
     return view === null
       ? { ...none, compare: only }
       : { ...none, repeat: only, supportingView: view };
   }
-  return cited.some((r) => contains(wording(r.text), name))
-    ? question(possible, name, label)
-    : none;
+  if (corrected || !cited.some((r) => contains(wording(r.text), name))) return none;
+  return question(possible, name, label);
 }
-function question(possible: readonly Beverage[], name: string, label: Label): Guidance {
-  const siblings = possible.filter((b) => wording(b.name) === name);
-  const brands = new Set(
-    siblings.flatMap((b) => (b.details?.brand === undefined ? [] : [wording(b.details.brand)])),
-  );
-  const none: Guidance = { repeat: undefined, field: undefined, options: [] };
-  if (brands.size > 1 || siblings.length < 2) return none;
+function question(siblings: readonly Beverage[], name: string, label: Label): Guidance {
+  // Do not ask about a subset while an incomplete or different product remains possible.
+  if (
+    siblings.length < 2 ||
+    siblings.length > 3 ||
+    (label.subjects?.length ?? 1) > 1 ||
+    siblings.some((v) => wording(v.name) !== name) ||
+    new Set(siblings.map((v) => wording(v.details?.brand ?? ""))).size !== 1
+  )
+    return none;
   for (const field of ["designation", "edition", "vintage"] as const) {
-    if (
-      field === "vintage" &&
-      (label.subjects?.length ?? 1) === 1 &&
-      (label.fields?.vintage.value ?? "") !== ""
-    )
-      continue;
+    if (field === "vintage" && (label.fields?.vintage.value ?? "") !== "") continue;
     const options = siblings.flatMap((b) => {
       const value = b.details?.[field];
       return value === undefined ? [] : [{ id: b.id, value: String(value) }];
     });
     if (
       options.length === siblings.length &&
-      options.length <= 3 &&
-      new Set(options.map((o) => wording(o.value))).size === options.length
+      new Set(options.map((o) => wording(o.value))).size === options.length &&
+      !label.raw_text_by_image.some((r) =>
+        options.some((o) => contains(wording(r.text), wording(o.value))),
+      )
     )
       return {
         field,

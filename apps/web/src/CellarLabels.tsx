@@ -279,20 +279,20 @@ export function useLabelReview(cellar: Cellar): LabelReview {
     !find &&
     result?.subjects?.length === 1 &&
     groups.some((g) => typeof g.beverage === "string" && g.beverage !== "");
+  const corrected = notes.length > 0 || cellar.draft.note.trim() !== "";
   const choices = useMemo(
     () =>
       settled
         ? []
         : (result?.subjects?.map((s) => {
-            const choice = guidance(s, result, beverages);
+            const choice = guidance(s, result, beverages, corrected);
             if (choice.compare) return { ...choice, search: releaseName(choice.compare) };
             if (choice.repeat) return { ...choice, search: "" };
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, result, beverages],
+    [settled, result, beverages, corrected],
   );
-  const corrected = notes.length > 0 || cellar.draft.note.trim() !== "";
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),
     [result, corrected],
@@ -304,10 +304,16 @@ function nextQuestion(draft: Cellar["draft"], { result, choices }: LabelReview) 
   const subjects = result?.subjects ?? [];
   const focus = subjects.length === 1 ? subjects[0] : undefined;
   const question =
-    focus && draft.groups.length === 1 && draft.groups[0]?.beverage === "" ? choices[0] : undefined;
+    focus &&
+    !draft.find &&
+    draft.groups.length === 1 &&
+    draft.groups[0]?.beverage === "" &&
+    !draft.groups[0].search
+      ? choices[0]
+      : undefined;
   const field = question?.field;
   const cue =
-    field && draft.evidenceIds.length === 1
+    field && draft.evidenceIds.length === 1 && draft.version !== undefined
       ? "Photograph the " + (field === "vintage" ? "year" : field)
       : undefined;
 
@@ -331,7 +337,7 @@ export function CellarLabels({
   function prompt() {
     return (
       <>
-        {field !== undefined && question && focus && !draft.find && (
+        {field !== undefined && question && focus && (
           <div className="reading question" role="status">
             <strong>
               {focus.name} · Which {field}?

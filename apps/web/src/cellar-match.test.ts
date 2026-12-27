@@ -292,6 +292,34 @@ test("only compatible releases are offered as answers to the next question", () 
     ]).options.map((o) => o.id),
   ).toEqual(["wine", "gold"]);
 });
+test("one answer must distinguish all plausible releases for this subject", () => {
+  const subject = { name: "Farm Red", regions: [region], uncertainties: [] };
+  const front = {
+    warnings: [],
+    subjects: [subject],
+    raw_text_by_image: [{ image_index: 1, text: subject.name, notes: [] }],
+  };
+  const other = { ...wine, id: "other", details: { vintage: 2021 } };
+  const siblings = [wine, other];
+  expect(guidance(subject, front, siblings).field).toBe("vintage");
+  for (const options of [
+    [...siblings, { ...wine, name: "Farm Red Reserve", id: "reserve", details: null }],
+    [wine, { ...other, details: { ...other.details, brand: "Another" } }],
+    [...siblings, { ...wine, id: "missing", details: null }],
+  ])
+    expect(guidance(subject, front, options).options).toEqual([]);
+  expect(
+    guidance(subject, { ...front, subjects: [subject, { ...subject, name: "Second" }] }, siblings)
+      .options,
+  ).toEqual([]);
+  expect(
+    guidance(
+      subject,
+      { ...front, raw_text_by_image: [{ image_index: 1, text: "Farm Red 2020", notes: [] }] },
+      siblings,
+    ).field,
+  ).toBeUndefined();
+});
 test("a repeat cites the supporting view and a contradictory strength vetoes it", () => {
   const subject = {
     name: "Farm Red",
