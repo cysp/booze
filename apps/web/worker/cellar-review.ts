@@ -217,13 +217,13 @@ async function readingSummary(ctx: MediaContext, detail: ReadingDetail, correcte
   const choices =
     result &&
     subjects?.map((s) => {
-      const comparison = catalogue && guidance(s, result, catalogue);
+      const comparison = catalogue && guidance(s, result, catalogue, corrected);
       return {
         name: s.name,
         region: s.regions.find((r) => r.image_index === comparison?.supportingView) ?? s.regions[0],
         field: comparison?.field,
         options: comparison?.options ?? [],
-        repeat: corrected ? undefined : comparison?.repeat?.id,
+        repeat: comparison?.repeat?.id,
         compare: comparison?.compare && {
           id: comparison.compare.id,
           reason: "Check the label against this possible release before choosing.",

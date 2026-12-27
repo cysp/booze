@@ -505,9 +505,7 @@ function Group({
   );
 }
 
-function repeatChoice(draft: Cellar["draft"], review: ReturnType<typeof useLabelReview>) {
-  // Free text may correct the reading. Leave the choice to the owner in that case.
-  if (draft.note.trim() || review.notes.length > 0) return null;
+function repeatChoice(review: ReturnType<typeof useLabelReview>) {
   const candidate = review.choices.length === 1 ? review.choices[0]?.repeat : undefined;
   const region = review.result?.subjects?.[0]?.regions.find(
     (r) => r.image_index === review.choices[0]?.supportingView,
@@ -542,7 +540,7 @@ function addition(
       ),
     };
   }
-  const offer = repeatChoice(draft, review);
+  const offer = repeatChoice(review);
   if (!offer || draft.upload || row.search || bottle.source) {
     return { decision: draft, undecided: true };
   }

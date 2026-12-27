@@ -550,8 +550,10 @@ async function interrupted(
   await button(other, "Photos").click();
   await button(other, "Review addition").click();
   await expect(other.getByLabel("Correction or review note")).toHaveValue("");
+  await expect(button(page, "Compare catalogue")).toBeVisible();
+  await expect(button(page, "Choose existing")).toHaveCount(0);
+  await expect(button(other, "Choose existing")).toBeVisible();
   for (const tab of [page, other]) {
-    await expect(button(tab, "Choose existing")).toBeVisible();
     await expect(tab.getByRole("combobox", { name: "Identity" })).toHaveValue("");
     await tab.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Unidentified" });
   }

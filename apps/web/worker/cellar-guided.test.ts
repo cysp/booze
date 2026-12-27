@@ -847,6 +847,8 @@ await test("a correction suppresses the named shortcut when the review reopens",
   const { result } = await captureReview(ctx, { captureId });
   assert.ok("reading" in result && result.reading && "choices" in result.reading);
   assert.equal(result.reading.choices?.[0]?.repeat, undefined);
+  assert.equal(result.reading.choices?.[0]?.compare?.id, "wine");
+  assert.equal(result.reading.suggestion, undefined);
   assert.partialDeepStrictEqual(result, { corrections: [{ text }] });
   assert.equal("instructions" in result, false);
 });
