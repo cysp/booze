@@ -10,7 +10,7 @@ import {
 } from "@chikachow/booze-db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { additionFingerprint } from "../shared/addition-operation.ts";
+import { additionFingerprint, canonicalAdditionInput } from "../shared/addition-operation.ts";
 import { maximumActions, type CellarChange, type WriteReceipt } from "../shared/cellar-change.ts";
 
 import {
@@ -63,7 +63,7 @@ function receipt(
     if ("created" in result) result.created.push(effect.id);
     else result.updated.push(effect.member ?? 0);
   }
-  return { revision: effects.length ? id : request.expectedRevision, results };
+  return { revision: effects.length > 0 ? id : request.expectedRevision, results };
 }
 
 // Anchor the whole decision in the same read that checks for a settled key.
@@ -198,10 +198,44 @@ function resolve(effects: Effect[]): Effect<string>[] {
   });
 }
 
+type BottleEffect = Extract<Effect<string>, { type: "bottle" }>;
+type Facts = BottleEffect["after"];
+type Persisted =
+  | Exclude<Effect<string>, BottleEffect>
+  | (Omit<BottleEffect, "before" | "after"> & {
+      before: Partial<Facts> | null;
+      after: Partial<Facts>;
+    });
+
+function changedFields<T extends object>(from: T, to: T, lifecycle: boolean) {
+  const before: Partial<T> = {};
+  const after: Partial<T> = {};
+  for (const key in to) {
+    if (
+      (lifecycle && ["status", "locationId", "position", "reservedFor", "removal"].includes(key)) ||
+      (from[key] !== to[key] &&
+        canonicalAdditionInput(from[key]) !== canonicalAdditionInput(to[key]))
+    ) {
+      before[key] = from[key];
+      after[key] = to[key];
+    }
+  }
+  return { before, after };
+}
+
+// Keep the full transition context for reversal. Other updates need only
+// the changed columns, including implicit changes such as clearing position.
+function persisted(effect: Effect<string>): Persisted {
+  if (effect.type !== "bottle" || effect.before === null) return effect;
+  const lifecycle = effect.restore ?? effect.void ?? effect.removal;
+  const { before, after } = changedFields(effect.before, effect.after, lifecycle !== undefined);
+  return { ...effect, before, after };
+}
+
 function mutations(
   db: BoozeDatabase,
   scope: PersonalCellar,
-  effect: Effect<string>,
+  effect: Persisted,
 ): ReturnType<typeof cellarPermissionGuard>[] {
   const { siteId, userId } = scope;
   if (effect.type !== "annotation") return [mutation(db, siteId, effect)];
@@ -253,7 +287,7 @@ function mutations(
 function mutation(
   db: BoozeDatabase,
   siteId: string,
-  effect: Exclude<Effect<string>, { type: "annotation" }>,
+  effect: Exclude<Persisted, { type: "annotation" }>,
 ) {
   const { id } = effect;
   if (effect.type === "location")
@@ -287,6 +321,7 @@ function mutation(
     position,
     reservedFor,
     purchase,
+    removal,
   } = effect.after;
   const changes = {
     locationId,
@@ -298,6 +333,7 @@ function mutation(
     reservedFor,
     detailsJson,
     purchaseJson: purchase === null ? null : JSON.stringify(purchase),
+    removalJson: removal === null ? null : JSON.stringify(removal),
   };
   return effect.before === null
     ? db.insert(cellarBottles).values({ siteId, id, ...changes })
@@ -315,7 +351,7 @@ async function commit(
   claim: string | null,
 ) {
   const { siteId, userId } = scope;
-  const effects = resolve(planned);
+  const effects = resolve(planned).map((effect) => persisted(effect));
   const id = crypto.randomUUID();
   const result = receipt(request, id, effects);
   bound(result, maximumResultBytes, "receiptBytes");

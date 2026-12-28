@@ -53,6 +53,7 @@ type Bottle<T> = {
   volumeMl: number | null;
   reservedFor: string | null;
   status: CellarData["bottles"][number]["status"];
+  removal: NonNullable<CellarData["bottles"][number]["removal"]> | null;
   details: NonNullable<CellarData["bottles"][number]["details"]> | null;
   purchase: CellarData["purchases"][number]["purchase"] | null;
 };
@@ -69,7 +70,7 @@ type Annotation<T> = Pick<StoredAnnotation, "body" | "current" | "kind"> & {
 };
 type AnnotationChange<T> = Change<T, "annotation", Annotation<string>, Annotation<T>> & {
   corrects?: string;
-  reason?: string;
+  reason?: string | undefined;
 };
 type DetachedNote = {
   type: "annotation";
@@ -94,6 +95,7 @@ export type Effect<T = Local> =
       selection?: "allocated" | "identified";
       removal?: z.infer<typeof removal>;
       restore?: z.infer<typeof correction>;
+      editRemoval?: z.infer<typeof correction>;
       void?: z.infer<typeof correction>;
     });
 export type Prior = {
@@ -101,13 +103,13 @@ export type Prior = {
   type: string;
   id: string;
   before: {
-    status: string;
+    status: Bottle<string>["status"];
+    removal?: Bottle<string>["removal"] | undefined;
     locationId: string | null;
     position: string | null;
     reservedFor: string | null;
   } | null;
   status: string | null;
-  marked: boolean;
 };
 export type Inventory = Pick<CellarData, "bottles" | "locations" | "reservations"> &
   Partial<Pick<CellarData, "beverages" | "purchases" | "annotations">> & { prior?: Prior[] };
@@ -145,6 +147,7 @@ const empty: Bottle<string> = {
   locationId: null,
   beverageId: null,
   status: "inStock",
+  removal: null,
   bottleNumber: null,
   volumeMl: null,
   position: null,
@@ -161,6 +164,7 @@ function currentBottle(row: CellarData["bottles"][number], inventory: Inventory,
     volumeMl: row.volumeMl,
     bottleNumber: row.bottleNumber,
     status: row.status,
+    removal: row.removal ?? null,
     details: row.details ?? null,
     purchase: inventory.purchases?.find((p) => p.id === row.id)?.purchase ?? null,
     reservedFor: inventory.reservations.find((r) => r.id === row.id)?.reservedFor ?? null,
@@ -175,15 +179,6 @@ function departure(fields: StockAction["fields"], before: Bottle<string>, index:
   );
   if (placed || (before.reservedFor !== null && fields.reservedFor !== null))
     throw new ChangeError("invalid", index);
-  const when = fields.removal?.occurredOn;
-  const arrival =
-    fields.details === null
-      ? undefined
-      : fields.details?.arrivedOn === undefined
-        ? before.details?.arrivedOn
-        : fields.details.arrivedOn;
-  if (when !== undefined && typeof arrival === "string" && when < arrival)
-    throw new ChangeError("invalid", index);
   return { locationId: null, position: null, reservedFor: null };
 }
 
@@ -196,68 +191,90 @@ function placement(fields: StockAction["fields"], base: Prior["before"]) {
   return { locationId, position, reservedFor };
 }
 
-function restorePlacement(
-  prior: Prior | undefined,
-  corrects: string,
-  before: Bottle<string>,
+function restoredPlacement(
   fields: StockAction["fields"],
-  index: number,
-) {
-  if (
-    prior?.before?.status !== "inStock" ||
-    prior.operation !== corrects ||
-    before.status === "inStock" ||
-    prior.status !== before.status
-  )
-    throw new ChangeError("invalid", index);
-  return { ...placement(fields, prior.before), status: "inStock" as const };
-}
-function requireVoid(
   before: Bottle<string>,
   prior: Prior | undefined,
-  corrects: string,
   index: number,
 ) {
-  if (
-    before.status === "void" ||
-    prior?.before !== null ||
-    prior.operation !== corrects ||
-    prior.marked ||
-    before.bottleNumber !== null ||
-    before.position !== null ||
-    before.details?.identifiers?.some((i) => i.scope === "instance") === true
-  )
-    throw new ChangeError("invalid", index);
+  if (!prior || before.status === "inStock") throw new ChangeError("invalid", index);
+  const target = prior.before;
+  if (before.status === "void") {
+    if (!target || target.status === "void") throw new ChangeError("invalid", index);
+    if (target.status !== "inStock") {
+      return {
+        ...departure(fields, before, index),
+        status: target.status,
+        removal: target.removal ?? null,
+      };
+    }
+  }
+  return { ...placement(fields, target), status: "inStock" as const, removal: null };
 }
 
+type UpdatedStock = Extract<StockAction, { kind: "update" }>["fields"];
+function departedPlacement(
+  fields: StockAction["fields"],
+  before: Bottle<string>,
+  editRemoval: UpdatedStock["editRemoval"],
+  index: number,
+) {
+  const { removal } = fields;
+  const outcome = removal?.outcome ?? editRemoval?.outcome ?? before.removal?.outcome;
+  const when =
+    removal?.occurredOn ??
+    (editRemoval?.occurredOn === undefined ? before.removal?.occurredOn : editRemoval.occurredOn);
+  return {
+    ...departure(fields, before, index),
+    status:
+      outcome === undefined
+        ? before.status
+        : outcome === "consumed"
+          ? ("consumed" as const)
+          : ("removed" as const),
+    removal:
+      outcome !== undefined || typeof when === "string"
+        ? {
+            ...(outcome ? { outcome } : {}),
+            ...(typeof when === "string" ? { occurredOn: when } : {}),
+          }
+        : null,
+  };
+}
+function decision(action: StockAction, prior: Prior | undefined, index: number) {
+  const fields = action.fields;
+  const { removal } = fields;
+  const { restore, void: voiding, editRemoval } = action.kind === "update" ? action.fields : {};
+  if ([restore, voiding, removal, editRemoval].filter(Boolean).length > 1)
+    throw new ChangeError("invalid", index);
+  const asserted = restore?.corrects ?? voiding?.corrects ?? editRemoval?.corrects;
+  if (asserted !== undefined && asserted !== prior?.operation)
+    throw new ChangeError("invalid", index);
+  return { restore, voiding, editRemoval, removal };
+}
 function transition(
   action: StockAction,
   before: Bottle<string>,
   prior: Prior | undefined,
   index: number,
 ) {
-  const fields = action.fields;
-  const { removal } = fields;
-  const restore = action.kind === "update" ? action.fields.restore : undefined;
-  const voiding = action.kind === "update" ? action.fields.void : undefined;
-  if ([restore, voiding, removal].filter(Boolean).length > 1)
-    throw new ChangeError("invalid", index);
-  if (restore) return restorePlacement(prior, restore.corrects, before, fields, index);
+  const { fields } = action;
+  const { restore, voiding, editRemoval, removal } = decision(action, prior, index);
+  const past = before.status === "consumed" || before.status === "removed";
+  if (restore) return restoredPlacement(fields, before, prior, index);
+  if (voiding) {
+    if (before.status === "void" || (action.kind === "update" && action.selection === "allocated"))
+      throw new ChangeError("invalid", index);
+    return { ...departure(fields, before, index), status: "void" as const, removal: null };
+  }
   if (
     before.status !== "inStock" &&
     (removal || "locationId" in fields || "position" in fields || "reservedFor" in fields)
   )
     throw new ChangeError("unavailable", index);
-  if (voiding) {
-    requireVoid(before, prior, voiding.corrects, index);
-    return { ...departure(fields, before, index), status: "void" as const };
-  }
-  if (removal)
-    return {
-      ...departure(fields, before, index),
-      status: removal.outcome === "consumed" ? ("consumed" as const) : ("removed" as const),
-    };
-  return { ...placement(fields, before), status: before.status };
+  if (editRemoval && !past) throw new ChangeError("invalid", index);
+  if (removal || editRemoval) return departedPlacement(fields, before, editRemoval, index);
+  return { ...placement(fields, before), status: before.status, removal: before.removal };
 }
 
 function patch<T extends object>(
@@ -310,6 +327,27 @@ function checkIdentity(
     throw new ChangeError("unavailable", index);
 }
 
+function checkDates(after: StockChange["after"], index: number) {
+  if (
+    after.removal?.occurredOn !== undefined &&
+    after.details?.arrivedOn !== undefined &&
+    after.removal.occurredOn < after.details.arrivedOn
+  )
+    throw new ChangeError("invalid", index);
+}
+function recordDecision(change: StockChange, action: StockAction, prior: Prior | undefined) {
+  citeReading(change, action);
+  if (action.fields.removal) change.removal = action.fields.removal;
+  if (action.kind === "update") {
+    if (action.fields.restore)
+      change.restore = { ...action.fields.restore, corrects: prior?.operation };
+    if (action.fields.editRemoval) {
+      const { corrects, reason } = action.fields.editRemoval;
+      change.editRemoval = { corrects, reason };
+    }
+    if (action.fields.void) change.void = action.fields.void;
+  }
+}
 function stockEffect(
   action: StockAction,
   index: number,
@@ -334,6 +372,7 @@ function stockEffect(
     ...physicalFacts(action.fields, base),
     ...transition(action, base, prior, index),
   };
+  checkDates(after, index);
   const change: StockChange = {
     index,
     id: row?.id ?? { created: index },
@@ -346,12 +385,7 @@ function stockEffect(
     change.selection = selection;
     change.member = member;
   }
-  citeReading(change, action);
-  if (action.fields.removal) change.removal = action.fields.removal;
-  if (action.kind === "update") {
-    if (action.fields.restore) change.restore = action.fields.restore;
-    if (action.fields.void) change.void = action.fields.void;
-  }
+  recordDecision(change, action, prior);
   return change;
 }
 
@@ -446,16 +480,24 @@ function reviseAnnotation(
   const { body, subjects, kind } = row;
   const before = { body, subjects, kind, current: true };
   const fields = action.fields;
-  const corrects = "withdraw" in fields ? fields.withdraw.corrects : fields.corrects;
+  const assertion = "withdraw" in fields ? fields.withdraw : fields;
+  const corrects = inventory.prior?.find(
+    (p) => p.type === "annotation" && p.id === row.id,
+  )?.operation;
   if (
-    inventory.prior?.some(
-      (p) => p.type === "annotation" && p.id === row.id && p.operation === corrects,
-    ) !== true
+    corrects === undefined ||
+    (assertion.corrects !== undefined && assertion.corrects !== corrects)
   )
     throw new ChangeError("stale", index);
-  const change = { index, id: row.id, type: "annotation" as const, before, corrects };
-  if ("withdraw" in fields)
-    return { ...change, after: { ...before, current: false }, reason: fields.withdraw.reason };
+  const change = {
+    index,
+    id: row.id,
+    type: "annotation" as const,
+    before,
+    corrects,
+    reason: assertion.reason,
+  };
+  if ("withdraw" in fields) return { ...change, after: { ...before, current: false } };
   return { ...change, after: { ...before, body: { ...body, text: fields.text } } };
 }
 

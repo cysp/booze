@@ -330,8 +330,8 @@ await test("a replacement reading races identification without invalidating an u
     ...identify(id, next),
     expectedRevision: moved.revision,
   });
-  const snapshot = await read(["history", "readings"]);
-  const change = snapshot.data.history?.find((h) => h.id === result.revision)?.changes[0];
+  const snapshot = await read(["operations", "readings"]);
+  const change = snapshot.data.operations?.find((h) => h.id === result.revision)?.changes[0];
   assert.equal(change?.type === "bottle" && change.readingId, next);
   assert.deepEqual(
     snapshot.data.readings?.map((r) => [r.id, r.ready, r.current]),
@@ -609,7 +609,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
     })),
   );
   assert.equal(n(), Number(initial) + 1);
-  const { data } = await read(["annotations", "history", "readings"]);
+  const { data } = await read(["annotations", "operations", "readings"]);
   const note = data.annotations?.find((r) => r.kind === "note" && r.body.text === "North is 2019");
   assert.ok(note?.kind === "note");
   assert.deepEqual(note.body.evidence, { captureId: upload.captureId, readingId, region });
@@ -626,15 +626,15 @@ await test("mixed subjects never count stock and a correction stays with its ori
   const edit = await revise(added.revision, { text: "PRIVATE edit", corrects: creation.revision });
   await revise(edit.revision, { withdraw: { reason: "PRIVATE reason", corrects: edit.revision } });
   const {
-    data: { history },
-  } = await read(["history"]);
+    data: { operations: history },
+  } = await read(["operations"]);
   const events = history?.flatMap((op) => op.changes.filter((c) => c.id === note.id));
   assert.deepEqual(
     events?.map((c) => c.type === "annotation" && c.evidence),
     [note.body.evidence, note.body.evidence, note.body.evidence],
   );
   assert.doesNotMatch(JSON.stringify(history), /North is 2019|PRIVATE/u);
-  const addition = data.history?.at(-1)?.changes.at(-1);
+  const addition = data.operations?.at(-1)?.changes.at(-1);
   assert.ok(addition?.type === "bottle");
   assert.deepEqual(addition.region, region);
   assert.equal(addition.readingId, readingId);

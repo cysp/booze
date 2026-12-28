@@ -12,12 +12,15 @@ import {
   type BoozeDatabase,
 } from "@chikachow/booze-db";
 import { and, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
-import { bottleHistory } from "../shared/cellar-history.ts";
+import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { HTTPException } from "hono/http-exception";
 import { selectedDatasets, type SelectedDatasets, type Dataset } from "../shared/cellar.ts";
 import { inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
 
-export type RunProgram = (code: string, data: SelectedDatasets) => Promise<unknown>;
+export type RunProgram = (
+  code: string,
+  data: SelectedDatasets & { entries?: object[] },
+) => Promise<unknown>;
 export type CellarReader = (
   names: Dataset[],
   lookupId?: string,
@@ -110,6 +113,23 @@ function annotationRows(db: BoozeDatabase, condition: SQL | undefined, complete:
     .having(complete ? undefined : sql`count(${targets.ordinal}) = 0 or subjects != '[]'`)
     .orderBy(annotations.id);
 }
+
+// Preserve sparse updates. An absent reservation field says nothing about
+// protection, whereas an explicit null releases a reservation.
+function reservationFlag(side: "before" | "after", value: SQL) {
+  const path = "$." + side + ".reservedFor";
+  return sql`json_patch(${value}, case json_type(e.value,${path})
+    when 'text' then json_object(${side},json('{"reserved":true}'))
+    when 'null' then json_object(${side},json('{"reserved":false}'))
+    else '{}' end)`;
+}
+
+const publicChange = sql`json_remove(case when e.value->>'type'='bottle'
+    then ${reservationFlag("before", reservationFlag("after", sql`e.value`))}
+    when e.value->>'$.after.kind'='note' and json_type(e.value,'$.after.body.evidence')='object'
+    then json_insert(e.value,'$.evidence',json_extract(e.value,'$.after.body.evidence'))
+    else e.value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
+    '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason','$.editRemoval.reason')`;
 
 // Never fetch a private column for an ordinary inventory or history query.
 function projection(
@@ -239,6 +259,7 @@ function projection(
           details: sql`details_json`.mapWith(parseJson).as("details"),
           volumeMl: bottles.volumeMl,
           status: bottles.status,
+          removal: sql`removal_json`.mapWith(parseJson).as("removal"),
           opened:
             sql`status='inStock' and exists (select 1 from cellar_annotation_targets t join cellar_annotations a
           on a.site_id=t.site_id and a.id=t.annotation_id where t.site_id=cellar_bottles.site_id and t.bottle_id=cellar_bottles.id
@@ -264,39 +285,15 @@ function projection(
         .from(bottles)
         .where(visible(bottles, isNotNull(bottles.reservedFor)))
         .orderBy(bottles.id);
-    case "history":
-      return db
-        .select({
-          id: operations.id,
-          imported: sql`client='import'`.mapWith(Boolean).as("imported"),
-          revision: sql`'r' || revision`.as("revision"),
-          recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%SZ',recorded_at)`.as("recorded"),
-          changes:
-            sql`(select json_group_array(json_remove(case when json_extract(value,'$.type')='bottle'
-         then json_set(value,'$.after.reserved',json(case when json_type(value,'$.after.reservedFor')='text' then 'true' else 'false' end),
-          '$.before.reserved',json(case when json_type(value,'$.before.reservedFor')='text' then 'true' else 'false' end))
-         when json_extract(value,'$.after.kind')='note' and json_type(value,'$.after.body.evidence')='object'
-         then json_insert(value,'$.evidence',json_extract(value,'$.after.body.evidence'))
-         else value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
-         '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason')) from json_each(effects_json))`
-              .mapWith(parseJson)
-              .as("changes"),
-        })
-        .from(operations)
-        .where(visible(operations, isNotNull(operations.revision)))
-        .orderBy(operations.revision);
     case "operations":
       return db
         .select({
           id: operations.id,
           imported: sql`client='import'`.mapWith(Boolean).as("imported"),
-          revision: sql`'r' || revision`.as("revision"),
           recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%SZ',recorded_at)`.as("recorded"),
-          affected:
-            sql`(select json_group_array(json_object('type',json_extract(value,'$.type'),'id',json_extract(value,'$.id')))
-            from json_each(effects_json))`
-              .mapWith(parseJson)
-              .as("affected"),
+          changes: sql`(select json_group_array(${publicChange}) from json_each(effects_json) e)`
+            .mapWith(parseJson)
+            .as("changes"),
         })
         .from(operations)
         .where(visible(operations, isNotNull(operations.revision)))
@@ -361,6 +358,16 @@ export function currentRevision(siteId: string): SQL<string | null> {
     where site_id=${siteId} and revision is not null order by revision desc limit 1)`;
 }
 
+function readHeader(db: BoozeDatabase, scope: PersonalCellar) {
+  return db
+    .select({
+      revision: currentRevision(scope.siteId).as("revision"),
+      asOf: sql<string>`strftime('%Y-%m-%dT%H:%M:%SZ','now')`.as("observed"),
+    })
+    .from(sites)
+    .where(inPersonalCellar(scope, sites.id));
+}
+
 // Read the revision, authority and selected rows together. Writer restrictions,
 // archive reads and exact lookups retain every relationship.
 export function cellarReader(
@@ -371,13 +378,7 @@ export function cellarReader(
 ): CellarReader {
   const publicNotes = audience === "program" && !restrict;
   return async (names, lookupId) => {
-    const header = db
-      .select({
-        revision: currentRevision(scope.siteId).as("revision"),
-        asOf: sql<string>`strftime('%Y-%m-%dT%H:%M:%SZ','now')`.as("observed"),
-      })
-      .from(sites)
-      .where(inPersonalCellar(scope, sites.id));
+    const header = readHeader(db, scope);
     const rowLimit =
       audience === "archive"
         ? Number.MAX_SAFE_INTEGER - 1
@@ -421,13 +422,64 @@ export function cellarReader(
   };
 }
 
-export async function browserHistory(
-  read: CellarReader,
+// Scan the log in D1. Bring back just this bottle, the descriptions it
+// could have used and their annotations. The timeline resolves which side of
+// each swap these facts belong to before enforcing the guest input limits.
+function relatedOperations(db: BoozeDatabase, scope: PersonalCellar, id: string) {
+  return db.select({
+    id: sql`id`.as("id"),
+    imported: sql`imported`.mapWith(Boolean).as("imported"),
+    recordedAt: sql`recorded`.as("recorded"),
+    changes: sql`changes`.mapWith(parseJson).as("changes"),
+  }).from(sql`(
+    with assignments as (
+      select beverage_id, location_id from cellar_bottles where site_id=${scope.siteId} and id=${id}
+      union all
+      select state.value->>'beverageId',state.value->>'locationId'
+      from cellar_operations o, json_each(o.effects_json) e,
+        json_each(json_array(e.value->'before',e.value->'after')) state
+      where o.site_id=${scope.siteId} and e.value->>'type'='bottle' and e.value->>'id'=${id}
+    ), links(kind, target) as (
+      select 'bottle',${id}
+      union select 'beverage',beverage_id from assignments where beverage_id is not null
+      union select 'location',location_id from assignments where location_id is not null
+    )
+    select o.id, o.client='import' imported, strftime('%Y-%m-%dT%H:%M:%SZ',o.recorded_at) recorded,
+      json_group_array(${publicChange} order by e.key) changes
+    from cellar_operations o, json_each(o.effects_json) e
+    where ${inPersonalCellar(scope, sql`o.site_id`)} and o.revision is not null and (
+      (e.value->>'type',e.value->>'id') in (select kind,target from links)
+      or (e.value->>'type'='beverage' and exists(select 1 from json_each(e.value,'$.bottleIds') where value=${id}))
+      or (e.value->>'type'='annotation' and exists(
+        select 1 from json_each(json_array(e.value->'before',e.value->'after')) state,
+        json_each(state.value,'$.subjects') s
+        where (s.value->>'type',s.value->>'id') in (select kind,target from links)))
+    )
+    group by o.revision order by o.revision
+  )`);
+}
+
+export async function readBottleHistory(
+  db: BoozeDatabase,
+  scope: PersonalCellar,
   id: string,
 ): Promise<{ revision: string | null; asOf: string; entries: object[] }> {
-  const { revision, asOf, data } = await read(["history"]);
-  if (!data.history) throw new Error("Missing history");
-  return { revision, asOf, entries: bottleHistory(data.history, id) };
+  const current = db
+    .select({ beverageId: bottles.beverageId, locationId: bottles.locationId })
+    .from(bottles)
+    .where(and(inPersonalCellar(scope, bottles.siteId), eq(bottles.id, id)));
+  const [header, stock, changes] = await db.batch([
+    readHeader(db, scope),
+    current,
+    relatedOperations(db, scope, id),
+  ]);
+  const head = header[0];
+  if (!head) throw new HTTPException(403);
+  const entries = bottleHistory(history.parse(changes), id, stock[0]);
+  if (entries.length > maximumProgramRows) throw new ProgramLimit("datasetRows");
+  if (new TextEncoder().encode(JSON.stringify({ entries })).length > maximumSnapshotBytes)
+    throw new ProgramLimit("datasetBytes");
+  return { ...head, entries };
 }
 
 export async function browserWorkspace(

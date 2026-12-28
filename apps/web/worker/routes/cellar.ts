@@ -8,7 +8,12 @@ import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { type ClerkConfig, requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
 import { problemResponseForError } from "../api/http.ts";
-import { browserWorkspace, browserHistory, cellarReader, ProgramLimit } from "../cellar-reader.ts";
+import {
+  browserWorkspace,
+  readBottleHistory,
+  cellarReader,
+  ProgramLimit,
+} from "../cellar-reader.ts";
 import { cellarServer, type RunProgram } from "../mcp/cellar-read.ts";
 import { createMcpRoutes } from "../mcp/http.ts";
 
@@ -103,10 +108,7 @@ export function cellarRoutes(
         return context.json(mode === "verify" ? { ...workspace, readOnly: true } : workspace);
       }
       const bottleId = context.req.query("bottleId");
-      if (bottleId !== undefined)
-        return context.json(
-          await browserHistory(cellarReader(db, scope, undefined, { browser: true }), bottleId),
-        );
+      if (bottleId !== undefined) return context.json(await readBottleHistory(db, scope, bottleId));
       return context.json(await cellarReader(db, scope)(["bottles", "locations", "beverages"]));
     })
     .all("/api/*", () =>

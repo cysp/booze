@@ -69,7 +69,7 @@ function reply(result: unknown, revision = "r41", asOf = "2026-12-22T01:23:45Z")
   };
 }
 
-await test("isolated discovery exposes only cellar.read with four exclusive request forms", async () => {
+await test("isolated discovery exposes only cellar.read with exclusive request forms", async () => {
   const { tools } = ListToolsResultSchema.parse(await request(1, "tools/list", {}));
   assert.equal(tools.length, 1);
   const [tool] = tools;
@@ -85,7 +85,15 @@ await test("isolated discovery exposes only cellar.read with four exclusive requ
   assert.ok(properties);
   assert.deepEqual(
     tool.inputSchema["oneOf"],
-    [["schema"], ["dataset", "id"], ["datasets", "code"], ["meta"]].map((required) => ({
+    [
+      ["schema"],
+      ["dataset", "id"],
+      ["dataset", "id", "code"],
+      ["bottleHistory"],
+      ["bottleHistory", "code"],
+      ["datasets", "code"],
+      ["meta"],
+    ].map((required) => ({
       type: "object",
       properties: Object.fromEntries(required.map((key) => [key, properties[key]])),
       required,
@@ -154,7 +162,7 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     { ...lookup, dataset: "notes" },
     { ...lookup, owner: "other" },
     { ...lookup, revision: "r42" },
-    { ...lookup, code: "() => []" },
+    { ...lookup, bottleHistory: "other", code: "() => []" },
     { ...lookup, id: "" },
     { schema: [] },
     { schema: ["notes"] },
@@ -210,7 +218,7 @@ await test("schema gives only the requested array definitions, units and null me
     result,
     reply({
       currentStock:
-        'declare const currentStock: { id: string; beverageId: string | null /* null if unidentified */; locationId: string | null /* null if unplaced */; position: string | null /* null if unknown */; bottleNumber: string | null /* null if unnumbered */; volumeMl: number | null /* labelled mL, null if unknown */; status: "inStock" | "consumed" | "removed" | "void"; details?: { packaging?: string; lot?: string; identifiers?: { scheme: string; value: string; scope: "tradeItem" | "lot" | "instance" }[]; arrivedOn?: string /* ISO date */ } | null; opened?: boolean; reserved: boolean; eligibleForAllocation: boolean }[];',
+        'declare const currentStock: { id: string; beverageId: string | null /* null if unidentified */; locationId: string | null /* null if unplaced */; position: string | null /* null if unknown */; bottleNumber: string | null /* null if unnumbered */; volumeMl: number | null /* labelled mL, null if unknown */; status: "inStock" | "consumed" | "removed" | "void"; removal?: { outcome?: "consumed" | "gift" | "sale" | "loss" | "breakage"; occurredOn?: string /* ISO date */ } | null; details?: { packaging?: string; lot?: string; identifiers?: { scheme: string; value: string; scope: "tradeItem" | "lot" | "instance" }[]; arrivedOn?: string /* ISO date */ } | null; opened?: boolean; reserved: boolean; eligibleForAllocation: boolean }[];',
       assessments:
         'declare const assessments: { id: string; current: boolean; subject: { type: "beverage" | "bottle"; id: string }; drinkingWindow: { fromYear: number | null /* integer calendar year, null if unknown */; toYear: number | null /* integer calendar year, null if unknown */ } | null /* null if no window */ }[];',
     }),

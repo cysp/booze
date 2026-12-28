@@ -14,7 +14,7 @@ import { entityIdSchema as id } from "./entity-id.ts";
 
 export const maximumActions = 32;
 const reference = z.union([id, z.strictObject({ created: z.int().nonnegative() })]);
-export const correction = z.strictObject({ corrects: id, reason: wording });
+export const correction = z.strictObject({ corrects: id.optional(), reason: wording.optional() });
 export const removal = z.strictObject({
   outcome: z.enum(["consumed", "gift", "sale", "loss", "breakage"]),
   occurredOn: z.iso.date().optional(),
@@ -79,7 +79,7 @@ const annotationAction = z.union([
   z.strictObject({
     ...update,
     type: z.literal("note"),
-    fields: z.strictObject({ text: wording, corrects: id }),
+    fields: correction.extend({ text: wording }),
   }),
 ]);
 export type AnnotationAction = z.infer<typeof annotationAction>;
@@ -129,6 +129,13 @@ export const cellarAction = z.union([
         details: edits(bottleDetails),
         purchase: edits(purchase),
         expectedBeverageId: id.nullable().optional(),
+        editRemoval: correction
+          .extend({
+            outcome: removal.shape.outcome.optional(),
+            occurredOn: z.iso.date().nullable().optional(),
+          })
+          .refine((v) => v.outcome !== undefined || v.occurredOn !== undefined)
+          .optional(),
         restore: correction.optional(),
         void: correction.optional(),
       })

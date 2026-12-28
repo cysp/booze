@@ -3,7 +3,7 @@ import { sql, and, type SQL } from "drizzle-orm";
 import type { BoozeDatabase } from "@chikachow/booze-db";
 import { z } from "zod";
 import { inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
-import { maximumActions, type CellarAction } from "../shared/cellar-change.ts";
+import { maximumActions, removal, type CellarAction } from "../shared/cellar-change.ts";
 import { cellarReader } from "./cellar-reader.ts";
 import {
   subjectsOf,
@@ -16,7 +16,8 @@ import {
 
 const placement = z
   .object({
-    status: z.string(),
+    status: z.enum(["inStock", "consumed", "removed", "void"]),
+    removal: removal.partial().nullable().optional(),
     locationId: z.string().nullable(),
     position: z.string().nullable(),
     reservedFor: z.string().nullable(),
@@ -29,9 +30,13 @@ async function priorDecisions(
   scope: PersonalCellar,
   actions: CellarAction[],
 ): Promise<Prior[]> {
+  const originals: string[] = [];
   const ids = actions.flatMap((a) => {
     if (a.kind === "create" || a.type === "location" || a.type === "beverage") return [];
-    if (a.type === "bottle" && !a.fields.restore && !a.fields.void) return [];
+    if (a.type === "bottle") {
+      if (a.fields.void?.corrects !== undefined) originals.push(...a.ids);
+      else if (!a.fields.restore && a.fields.editRemoval?.corrects === undefined) return [];
+    }
     return a.type === "bottle" ? a.ids : [a.id];
   });
   if (ids.length === 0) return [];
@@ -40,7 +45,7 @@ async function priorDecisions(
     operation: string;
     prior: string | null;
     status: string;
-    marked: number;
+
     type: string;
   }>(sql`
  with changes as (
@@ -48,20 +53,24 @@ async function priorDecisions(
  json_extract(e.value,'$.after.status') status,
  row_number() over (partition by json_extract(e.value,'$.type'),json_extract(e.value,'$.id') order by o.revision desc) ordinal
  from cellar_operations o,json_each(o.effects_json) e
+ left join cellar_bottles b on b.site_id=o.site_id and b.id=e.value->>'id'
  where ${inPersonalCellar(scope, sql`o.site_id`)}
- and json_extract(e.value,'$.type') in ('bottle','annotation')
- and json_extract(e.value,'$.id') in (select value from json_each(${JSON.stringify(ids)}))
- and (json_extract(e.value,'$.type')='annotation' or json_type(e.value,'$.before')='null' or json_extract(e.value,'$.before.status') is not json_extract(e.value,'$.after.status')))
- select operation,id,type,prior,status,exists(select 1 from cellar_annotation_targets t join cellar_annotations a
- on t.site_id=a.site_id and t.annotation_id=a.id
- where a.site_id=${scope.siteId} and t.bottle_id=changes.id and a.withdrawn_at is null) marked from changes where ordinal=1`);
+ and e.value->>'type' in ('bottle','annotation')
+ and e.value->>'id' in (select value from json_each(${JSON.stringify(ids)}))
+ and case
+   when e.value->>'type'='annotation' then 1
+   when b.id in (select value from json_each(${JSON.stringify(originals)})) then json_type(e.value,'$.before')='null'
+   when b.status='void' then e.value->>'$.after.status'='void' and e.value->>'$.before.status' is not 'void'
+   else e.value->>'$.after.status' in ('consumed','removed')
+     and (json_type(e.value,'$.before')='null' or e.value->>'$.before.status'='inStock')
+ end)
+ select operation,id,type,prior,status from changes where ordinal=1`);
   return rows.map((r) => ({
     id: r.id,
     operation: r.operation,
     type: r.type,
     before: placement.parse(r.type !== "bottle" || r.prior === null ? null : JSON.parse(r.prior)),
     status: r.status,
-    marked: Boolean(r.marked),
   }));
 }
 
@@ -103,14 +112,24 @@ export async function changeFacts(
   for (const decision of prior)
     if (typeof decision.before?.locationId === "string")
       destinations.push(decision.before.locationId);
+  const purchases = actions.flatMap((a) =>
+    a.kind === "update" && a.type === "bottle" && a.fields.purchase !== undefined ? a.ids : [],
+  );
   const facts = await cellarReader(db, scope, {
     bottles: targets,
     annotations,
     reservations: targets,
-    purchases: targets,
+    purchases,
     locations: destinations,
     beverages,
-  })(["bottles", "reservations", "purchases", "locations", "beverages", "annotations"]);
+  })([
+    "bottles",
+    "reservations",
+    "locations",
+    "beverages",
+    "annotations",
+    ...(purchases.length > 0 ? ["purchases" as const] : []),
+  ]);
   if (facts.revision !== revision) throw new ChangeError("stale");
   const { bottles, locations, reservations } = facts.data;
   if (!bottles || !locations || !reservations) throw new ChangeError("unavailable");

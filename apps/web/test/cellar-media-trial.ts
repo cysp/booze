@@ -13,7 +13,8 @@ const inspect = `({evidence,readings})=>({
 })`;
 // A fresh client knows only that it wants the last change and its submission.
 const recover = `({operations,evidence,currentStock,pastStock})=>{
- const {id,affected}=operations.at(-1);
+ const {id,changes}=operations.at(-1);
+ const affected=changes.map(({id,type})=>({id,type}));
  const target=affected.find(a=>a.type==="bottle").id;
  const photo=evidence.find(p=>p.bottleIds.includes(target));
  const stock=new Map([...currentStock,...pastStock].map(b=>[b.id,b]));

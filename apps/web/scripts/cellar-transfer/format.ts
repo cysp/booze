@@ -108,8 +108,8 @@ function verifyHistory(
   subjects: Record<"beverage" | "bottle" | "location" | "annotation", Set<string>>,
   link: ReturnType<typeof verifyReadings>,
 ) {
-  const prior = new Set(data.history.map((op) => op.id));
-  for (const op of data.history.toReversed()) {
+  const prior = new Set(data.operations.map((op) => op.id));
+  for (const op of data.operations.toReversed()) {
     prior.delete(op.id);
     for (const c of op.changes) {
       const records = subjects[c.type];
@@ -121,8 +121,8 @@ function verifyHistory(
       if (c.type === "bottle") {
         // A scan claim outlives its temporary photos. Only a citation requires a stored reading.
         if (c.readingId !== undefined) link(c.captureId, c.readingId, c.region?.image_index);
-        const correction = c.void ?? c.restore;
-        if (correction) assert.ok(prior.has(correction.corrects));
+        const correction = c.void ?? c.restore ?? c.editRemoval;
+        if (correction?.corrects !== undefined) assert.ok(prior.has(correction.corrects));
       }
       if (c.type === "annotation") {
         if (c.corrects !== undefined) assert.ok(prior.has(c.corrects));
@@ -152,10 +152,6 @@ export function verifyFiles(
     data.evidence.every((p) => p.removal === null || (p.removal === "removed" && p.withdrawn)),
   );
   for (const name of dataset.options) assert.equal(data[name].length, info.coverage[name], name);
-  assert.deepEqual(
-    data.history.map((h) => h.id),
-    data.operations.map((o) => o.id),
-  );
   assert.deepEqual(
     bundle.effects.map((e) => e.id),
     data.operations.map((o) => o.id),

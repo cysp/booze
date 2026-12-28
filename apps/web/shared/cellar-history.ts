@@ -14,6 +14,12 @@ const bottle = z
     status: z.enum(["inStock", "consumed", "removed", "void"]),
     details: bottleDetails.nullable(),
     reserved: z.boolean(),
+    removal: z
+      .object({
+        outcome: z.enum(["consumed", "gift", "sale", "loss", "breakage"]).optional(),
+        occurredOn: z.iso.date().optional(),
+      })
+      .nullable(),
   })
   .partial();
 const beverage = z.object({ name: z.string(), details: beverageDetails.nullable() });
@@ -36,7 +42,8 @@ const historicalChange = z.discriminatedUnion("type", [
     selection: z.enum(["allocated", "identified"]).optional(),
     removal: z.object({ outcome: z.string(), occurredOn: z.iso.date().optional() }).optional(),
     restore: corrected.optional(),
-    void: corrected.optional(),
+    void: corrected.partial().optional(),
+    editRemoval: corrected.partial().optional(),
   }),
   z.object({
     type: z.literal("beverage"),
@@ -62,7 +69,6 @@ export const history = z.array(
       .boolean()
       .optional()
       .describe("Imported baseline, never a delivery or arrival date"),
-    revision: z.string(),
     recordedAt: z.iso.datetime(),
     changes: z.array(historicalChange).nonempty(),
   }),
@@ -72,60 +78,113 @@ function nameAt(names: Map<string, string>, key: string | null | undefined) {
   return typeof key === "string" ? (names.get(key) ?? null) : null;
 }
 
-// Resolve the old and new assignments on opposite sides of the whole operation.
-// With incomplete history retain IDs and leave unknown names unset.
-export function bottleHistory(operations: z.infer<typeof history>, bottleId: string): object[] {
+type Operation = z.infer<typeof history>[number];
+type Change = Operation["changes"][number];
+type Assignment = Pick<z.infer<typeof bottle>, "beverageId" | "locationId">;
+
+function references(
+  subjects: z.infer<typeof annotation>["subjects"],
+  bottleId: string,
+  link: Assignment,
+) {
+  return subjects.some(
+    (s) =>
+      s.id ===
+      (s.type === "bottle" ? bottleId : s.type === "beverage" ? link.beverageId : link.locationId),
+  );
+}
+
+function assignmentAt(operation: Operation, bottleId: string, current: Assignment) {
+  const change = operation.changes.find((c) => c.type === "bottle" && c.id === bottleId);
+  if (change?.type !== "bottle") return { before: current, after: current };
+  const after = { ...current, ...change.after };
+  // Only a recorded before-state can tell us what an assignment replaced.
+  const before: Assignment =
+    change.before === null
+      ? {}
+      : {
+          beverageId: change.after.beverageId === undefined ? current.beverageId : undefined,
+          locationId: change.after.locationId === undefined ? current.locationId : undefined,
+          ...change.before,
+        };
+  return { before, after };
+}
+
+function relevantChange(change: Change, bottleId: string, before: Assignment, after: Assignment) {
+  switch (change.type) {
+    case "bottle":
+      return change.id === bottleId;
+    case "beverage":
+      return (
+        change.bottleIds?.includes(bottleId) ??
+        (change.id === before.beverageId || change.id === after.beverageId)
+      );
+    case "location":
+      return change.id === before.locationId || change.id === after.locationId;
+    case "annotation":
+      return (
+        references(change.before?.subjects ?? [], bottleId, before) ||
+        references(change.after?.subjects ?? [], bottleId, after)
+      );
+    default:
+      throw new Error("Unknown operation change");
+  }
+}
+
+function timelineChange(change: Change) {
+  if (change.type === "beverage") {
+    const { bottleIds: _, ...release } = change;
+    return release;
+  }
+  if (change.type === "annotation") {
+    const { before, after, ...record } = change;
+    const state = after ?? before;
+    if (!state) throw new Error("Missing annotation");
+    return { ...record, kind: state.kind, current: after?.current ?? false };
+  }
+  return change;
+}
+
+// Trace sparse assignments backwards. Resolve names forwards, applying the
+// entire operation between its before and after labels, regardless of order.
+export function bottleHistory(
+  operations: z.infer<typeof history>,
+  bottleId: string,
+  current?: Assignment,
+): object[] {
+  const links = new Map<string, ReturnType<typeof assignmentAt>>();
+  let cursor = current ?? {};
+  for (const operation of operations.toReversed()) {
+    const pair = assignmentAt(operation, bottleId, cursor);
+    links.set(operation.id, pair);
+    cursor = pair.before;
+  }
+
   const names = new Map<string, string>();
   const locations = new Map<string, string>();
   const entries: object[] = [];
-  let assignment: string | null | undefined;
   for (const { changes, ...operation } of operations) {
-    const stock = changes.find((c) => c.type === "bottle" && c.id === bottleId);
-    const previous =
-      stock?.type === "bottle" && stock.before === null
-        ? null
-        : stock?.type === "bottle" && stock.before?.beverageId !== undefined
-          ? stock.before.beverageId
-          : assignment;
-    if (stock?.type === "bottle" && stock.after.beverageId !== undefined)
-      assignment = stock.after.beverageId;
-    const oldName = nameAt(names, previous);
+    const pair = links.get(operation.id);
+    if (!pair) throw new Error("Missing assignment");
+    const { before, after } = pair;
+    for (const change of changes)
+      if (change.type === "beverage" && change.before) names.set(change.id, change.before.name);
+    const oldName = nameAt(names, before.beverageId);
     for (const change of changes) {
       if (change.type === "beverage" && change.after) names.set(change.id, change.after.name);
       if (change.type === "location") locations.set(change.id, change.after.name);
     }
     for (const change of changes) {
-      if (change.type === "bottle" && change.id === bottleId) {
+      if (!relevantChange(change, bottleId, before, after)) continue;
+      if (change.type === "bottle") {
         entries.push({
           ...operation,
           change,
           oldName,
-          newName: nameAt(names, change.after.beverageId),
-          locationName: nameAt(locations, change.after.locationId),
+          newName: nameAt(names, after.beverageId),
+          locationName: nameAt(locations, after.locationId),
         });
-      }
-      if (
-        change.type === "beverage" &&
-        (change.bottleIds?.includes(bottleId) ?? change.id === previous)
-      ) {
-        const { bottleIds: _, ...release } = change;
-        entries.push({ ...operation, change: release });
-      }
-      if (
-        change.type === "annotation" &&
-        change.after &&
-        change.after.subjects.some((s) => s.type === "bottle" && s.id === bottleId)
-      ) {
-        entries.push({
-          ...operation,
-          change: {
-            type: change.type,
-            id: change.id,
-            kind: change.after.kind,
-            current: change.after.current,
-          },
-        });
-      }
+      } else entries.push({ ...operation, change: timelineChange(change) });
     }
   }
   return entries;
