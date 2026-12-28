@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
 import { mcpCall } from "./mcp.ts";
+import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 
 const inspect = `({evidence,readings})=>({
  evidence:evidence.map(({id,captureId,recordedAt,bottleIds})=>({id,captureId,recordedAt,bottleIds})),
@@ -11,11 +12,11 @@ const inspect = `({evidence,readings})=>({
    ({id,captureId,current,ready,model,evidenceIds}))
 })`;
 // A fresh client knows only that it wants the last change and its submission.
-const recover = `({operations,evidence,bottles})=>{
+const recover = `({operations,evidence,currentStock,pastStock})=>{
  const {id,revision,affected}=operations.at(-1);
  const target=affected.find(a=>a.type==="bottle").id;
  const photo=evidence.find(p=>p.bottleIds.includes(target));
- const stock=new Map(bottles.map(b=>[b.id,b]));
+ const stock=new Map([...currentStock,...pastStock].map(b=>[b.id,b]));
  return {operation:{id,revision,affected},captureId:photo.captureId,bottles:photo.bottleIds.map(id=>{
    const {beverageId,status}=stock.get(id);
    return {id,beverageId,status};
@@ -240,7 +241,7 @@ export async function exerciseMedia(
     .tuple([z.object({ id: z.uuid() })])
     .parse(rows("select id from cellar_beverages where name='Producer Reserve'"));
   const resumed = await call("cellar.read", {
-    datasets: ["operations", "evidence", "bottles"],
+    datasets: ["operations", "evidence", "currentStock", "pastStock"],
     code: recover,
   });
   const recovered = z
@@ -294,13 +295,14 @@ export async function exerciseMedia(
 
   // Discard the reply. A fresh client recovers both native views by upload ID.
   const requestId = crypto.randomUUID();
+  const photos = [1, 0].map((i) => ({
+    file_id: "file-" + i,
+    download_url: "https://sdmntprfixture.oaiusercontent.com/" + i,
+  }));
   const imported = await call("cellar.import_photos", {
     requestId,
     purpose: "retain",
-    photos: [1, 0].map((i) => ({
-      file_id: "file-" + i,
-      download_url: "https://sdmntprfixture.oaiusercontent.com/" + i,
-    })),
+    photos,
   });
   assert.ok(imported.isError !== true, JSON.stringify(imported.content));
   const lookup = await call("cellar.read", { review: { uploadId: requestId } });
@@ -371,5 +373,39 @@ export async function exerciseMedia(
   ]);
   process.stdout.write(
     "Verified native import, two exact ordered originals, no inference, browser addition of six in Garage and MCP recovery.\n",
+  );
+
+  // A separate authorised Find sends the fresh native selection straight to recognition.
+  const find = await call("cellar.import_photos", { requestId: lookupId(), photos });
+  assert.ok(find.isError !== true, JSON.stringify(find.content));
+  const fresh = uploadReceipt.parse(find.structuredContent);
+  assert.ok(fresh.selection && fresh.selection.readingId === null);
+  const ready = await call("cellar.recognise", {
+    requestId: crypto.randomUUID(),
+    version: fresh.selection.version,
+    evidenceIds: fresh.selection.ids,
+    predecessor: null,
+  });
+  assert.ok(ready.isError !== true, JSON.stringify(ready.content));
+  const { readingId: findReading } = z
+    .object({ readingId: z.uuid() })
+    .parse(ready.structuredContent);
+  assert.partialDeepStrictEqual(ready.structuredContent, {
+    captureId: fresh.captureId,
+    result: {
+      temporary: true,
+      reading: { id: findReading, status: "ready", inputs: fresh.evidenceIds },
+    },
+  });
+  assert.deepEqual(
+    rows(
+      "select id, json_extract(details_json,'$.model') model from cellar_evidence where source='reading' and capture_id='" +
+        fresh.captureId +
+        "'",
+    ),
+    [{ id: findReading, model: "local-fixture" }],
+  );
+  process.stdout.write(
+    "Verified temporary Find with one import, one simulated recognition and no intervening review.\n",
   );
 }
