@@ -136,7 +136,9 @@ await test("browser and MCP see the same authorised stock, revision and privacy 
       drinkingWindow: { fromYear: null, toYear: 2026 },
     },
   ]);
-  assert.deepEqual(envelope.result.operations?.[0]?.affected, [{ type: "bottle", id: "one" }]);
+  assert.deepEqual(envelope.result.operations?.[0]?.changes, [
+    { type: "bottle", id: "one", before: { reserved: false }, after: { reserved: true } },
+  ]);
   const reservation = await call({ dataset: "reservations", id: "one" });
   assert.deepEqual(z.object({ result: z.unknown() }).parse(reservation.structuredContent).result, {
     id: "one",
@@ -454,15 +456,77 @@ await test("a no-op and a foreign change leave an otherwise empty cellar at a nu
   );
 });
 
-await test("discovery includes operation timestamps and affected identities without exposing stored effects", async (t) => {
+await test("discovery includes public operation changes and excludes private facts", async (t) => {
   const { call } = fixture(t);
   const result = await call({ schema: ["operations", "reservations"] });
   assert.equal(result.isError, undefined, result.content[0]?.text);
-  assert.deepEqual(z.object({ result: z.unknown() }).parse(result.structuredContent).result, {
-    operations:
-      'declare const operations: { id: string; imported?: boolean; revision: string; recordedAt: string /* ISO 8601 UTC */; affected: { type: "bottle" | "beverage" | "location" | "evidence" | "annotation"; id: string }[] }[];',
-    reservations: "declare const reservations: { id: string; reservedFor: string }[];",
-  });
+  const { result: schema } = z
+    .object({ result: z.object({ operations: z.string(), reservations: z.string() }) })
+    .parse(result.structuredContent);
+  assert.match(schema.operations, /recordedAt: string.*changes: .*type: "bottle"/u);
+  assert.doesNotMatch(schema.operations, /reservedFor|purchase|reason|revision|affected/u);
+  assert.equal(
+    schema.reservations,
+    "declare const reservations: { id: string; reservedFor: string }[];",
+  );
+});
+
+await test("public operations and exact history distinguish omitted reservations from explicit releases and keep correction reasons private", async (t) => {
+  const { db, call } = fixture(t);
+  db.exec(`
+    INSERT INTO cellar_operations(site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json)
+    VALUES ('personal','leave','person','http','leave','input',1,2,
+      '[{"type":"bottle","id":"one","before":{"reservedFor":"PRIVATE reason","purchase":{"seller":"PRIVATE"}},
+         "after":{"reservedFor":null,"status":"removed","removal":{"outcome":"sale"}}}]'),
+      ('personal','edit','person','http','edit','input',2,3,
+      '[{"type":"bottle","id":"one","before":{"removal":{"outcome":"sale"}},"after":{"removal":{"outcome":"gift"}},
+         "editRemoval":{"corrects":"leave","reason":"PRIVATE reason"}}]'),
+      ('personal','restore','person','http','restore','input',3,4,
+      '[{"type":"bottle","id":"one","before":{"removal":{"outcome":"gift"}},"after":{"removal":null},
+         "restore":{"corrects":"leave","reason":"PRIVATE reason"}}]');
+  `);
+  const departure = {
+    type: "bottle",
+    id: "one",
+    before: { reserved: true },
+    after: { reserved: false, status: "removed", removal: { outcome: "sale" } },
+  };
+  const correction = {
+    type: "bottle",
+    id: "one",
+    before: { removal: { outcome: "sale" } },
+    after: { removal: { outcome: "gift" } },
+    editRemoval: { corrects: "leave" },
+  };
+  const restore = {
+    type: "bottle",
+    id: "one",
+    before: { removal: { outcome: "gift" } },
+    after: { removal: null },
+    restore: { corrects: "leave" },
+  };
+  for (const [id, expected] of [
+    ["leave", departure],
+    ["edit", correction],
+    ["restore", restore],
+  ] as const) {
+    const exact = await call({ dataset: "operations", id, code: "data => data" });
+    const response = z
+      .object({ result: z.object({ operations: z.array(z.object({ changes: z.unknown() })) }) })
+      .parse(exact.structuredContent);
+    assert.deepEqual(
+      response.result.operations.map((op) => op.changes),
+      [[expected]],
+    );
+  }
+  const timeline = await call({ bottleHistory: "one" });
+  const events = z
+    .object({ result: z.array(z.object({ change: z.unknown() })) })
+    .parse(timeline.structuredContent);
+  assert.deepEqual(
+    events.result.slice(1).map((event) => event.change),
+    [departure, correction, restore],
+  );
 });
 
 await test("the seven-bottle move can distinguish a stale selection even when rack counts stay equal", async (t) => {
@@ -508,12 +572,22 @@ await test("the seven-bottle move can distinguish a stale selection even when ra
   const operation = z
     .object({
       revision: z.literal("swap"),
-      result: z.object({ id: z.literal("swap"), revision: z.literal("r2"), affected: z.unknown() }),
+      result: z.object({ id: z.literal("swap"), changes: z.unknown() }),
     })
     .parse(receipt.structuredContent);
-  assert.deepEqual(operation.result.affected, [
-    { type: "bottle", id: "six" },
-    { type: "bottle", id: "two" },
+  assert.deepEqual(operation.result.changes, [
+    {
+      type: "bottle",
+      id: "six",
+      before: { locationId: "garage" },
+      after: { locationId: " garage/棚 " },
+    },
+    {
+      type: "bottle",
+      id: "two",
+      before: { locationId: " garage/棚 " },
+      after: { locationId: "garage" },
+    },
   ]);
 });
 
@@ -757,7 +831,7 @@ await test("equal-count swap resolves both names at that revision and keeps priv
       { id: swap.revision, oldName, newName },
     );
   }
-  const history = await call({ dataset: "history", id: addition.revision });
+  const history = await call({ dataset: "operations", id: addition.revision });
   assert.equal(history.isError, undefined);
   assert.doesNotMatch(
     JSON.stringify(history),
@@ -768,9 +842,116 @@ await test("equal-count swap resolves both names at that revision and keeps priv
   }).parse(history.structuredContent);
   const notes = await call({ datasets: ["annotations"], code: "data => data" });
   assert.match(JSON.stringify(notes.structuredContent), /PRIVATE label/u);
-  assert.equal((await call({ schema: ["annotations", "history"] })).isError, undefined);
-  assert.equal((await call({ dataset: "history", id: "foreign" })).isError, true);
+  assert.equal((await call({ schema: ["annotations", "operations"] })).isError, undefined);
+  assert.equal((await call({ dataset: "operations", id: "foreign" })).isError, true);
   assert.equal((await browser("alice", x)).status, 403);
+});
+
+const annotation = (id: string, target: string) => ({
+  type: "annotation",
+  id,
+  before: null,
+  after: {
+    kind: "assessment",
+    current: true,
+    subjects: [{ type: "beverage", id: target }],
+    body: { text: "PRIVATE tasting" },
+  },
+});
+const renameRelease = (id: string, before: string, after: string) => ({
+  type: "beverage",
+  id,
+  before: { name: before, details: null },
+  after: { name: after, details: null },
+});
+const assignBottle = (id: string, before: string, after: string) => ({
+  type: "bottle",
+  id,
+  before: { beverageId: before },
+  after: { beverageId: after },
+});
+await test("sparse bottle history follows both sides of the assignment, even after 4000 unrelated operations", async (t) => {
+  const { db, browser, call } = fixture(t);
+  const record = db.prepare(`
+    INSERT INTO cellar_operations(site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json)
+    VALUES ('personal',?,'person','http',?,'input',?,?,?)
+  `);
+  let sequence = 1;
+  const commit = (id: string, changes: object[]) => {
+    record.run(id, id, sequence, sequence + 1, JSON.stringify(changes));
+    sequence += 1;
+  };
+  commit("early", [annotation("early-a", "wine"), annotation("early-b", "white")]);
+  commit("swap", [
+    renameRelease("wine", "Original red", "New red"),
+    assignBottle("one", "wine", "white"),
+    assignBottle("two", "white", "wine"),
+    renameRelease("white", "Original white", "New white"),
+  ]);
+  commit("late", [annotation("late-a", "wine"), annotation("late-b", "white")]);
+  commit("legacy", [
+    { ...renameRelease("white", "New white", "Revised white"), bottleIds: ["two"] },
+  ]);
+  db.exec(`
+    INSERT INTO cellar_beverages(site_id,id,name) VALUES ('personal','white','Revised white');
+    UPDATE cellar_bottles SET beverage_id=CASE id WHEN 'one' THEN 'white' ELSE 'wine' END
+      WHERE site_id='personal' AND id IN ('one','two');
+  `);
+  const timeline = async (id: string) => {
+    const response = await browser("Alice", id);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.doesNotMatch(text, /PRIVATE|purchase|reservedFor|bottleIds/u);
+    return z
+      .object({
+        entries: z.array(
+          z.object({ id: z.string(), change: z.object({ id: z.string() }).loose() }).loose(),
+        ),
+      })
+      .parse(JSON.parse(text)).entries;
+  };
+  const first = await timeline("one");
+  const second = await timeline("two");
+  assert.deepEqual(
+    first.map((e) => e.change.id),
+    ["one", "early-a", "wine", "one", "white", "late-b"],
+  );
+  assert.deepEqual(
+    second.map((e) => e.change.id),
+    ["early-b", "wine", "two", "white", "late-a", "white"],
+  );
+  assert.partialDeepStrictEqual(
+    first.find((e) => e.id === "swap" && e.change.id === "one"),
+    { oldName: "Original red", newName: "New white" },
+  );
+  assert.partialDeepStrictEqual(
+    second.find((e) => e.id === "swap" && e.change.id === "two"),
+    { oldName: "Original white", newName: "New red" },
+  );
+  db.exec(`
+    WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4000)
+    INSERT INTO cellar_operations(site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json)
+    SELECT 'personal','other-'||x,'person','http','other-'||x,'input',x+4,x+5,
+       json_array(json_object('type','bottle','id','three','before',json('{}'),'after',json_object('position',hex(zeroblob(300)))))
+    FROM n;
+  `);
+  assert.deepEqual(await timeline("one"), first);
+  assert.deepEqual(await timeline("two"), second);
+  const direct = await call({ bottleHistory: "one" });
+  assert.equal(direct.isError, undefined, direct.content[0]?.text);
+  assert.deepEqual(z.object({ result: z.unknown() }).parse(direct.structuredContent).result, first);
+  const coded = await call({ bottleHistory: "two", code: "data => data" });
+  assert.equal(coded.isError, undefined, coded.content[0]?.text);
+  assert.deepEqual(z.object({ result: z.unknown() }).parse(coded.structuredContent).result, {
+    entries: second,
+  });
+  const oversized = await browser("Alice", "three");
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(await oversized.json(), { error: "limit", limit: "datasetBytes" });
+  assert.deepEqual(await call({ bottleHistory: "three" }), {
+    isError: true,
+    content: [{ type: "text", text: '{"error":"limit","limit":"datasetBytes"}' }],
+  });
 });
 
 await test("private annotations supply estimates and personal ratings without changing ordinary assessments", async (t) => {

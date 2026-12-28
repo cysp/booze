@@ -64,6 +64,7 @@ await test("moves clear positions, preserve reservations and compare exact effec
     volumeMl: null,
     details: null,
     purchase: null,
+    removal: null,
     bottleNumber: null,
     status: "inStock",
   };

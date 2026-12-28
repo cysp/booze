@@ -30,7 +30,7 @@ const annotationRows = <T extends z.ZodObject>(body: T) =>
     ]),
   );
 export const cellarDatasets = z.object({
-  history,
+  operations: history,
   readings: z.array(
     z.object({
       id,
@@ -76,29 +76,17 @@ export const cellarDatasets = z.object({
       bottleNumber: z.string().nullable().describe("null if unnumbered"),
       volumeMl: z.number().positive().nullable().describe("labelled mL, null if unknown"),
       status: z.enum(["inStock", "consumed", "removed", "void"]),
+      removal: z
+        .object({
+          outcome: z.enum(["consumed", "gift", "sale", "loss", "breakage"]).optional(),
+          occurredOn: z.iso.date().optional(),
+        })
+        .nullable()
+        .optional(),
       details: bottleDetails.nullable().optional(),
       opened: z.boolean().optional(),
       reserved: z.boolean(),
       eligibleForAllocation: z.boolean(),
-    }),
-  ),
-  operations: z.array(
-    z.object({
-      id,
-      imported: z
-        .boolean()
-        .optional()
-        .describe("Imported baseline, never a delivery or arrival date"),
-      revision: z.string().min(1),
-      recordedAt: z.iso.datetime(),
-      affected: z
-        .array(
-          z.object({
-            type: z.enum(["bottle", "beverage", "location", "evidence", "annotation"]),
-            id,
-          }),
-        )
-        .nonempty(),
     }),
   ),
   reservations: z.array(z.object({ id, reservedFor: z.string() })),

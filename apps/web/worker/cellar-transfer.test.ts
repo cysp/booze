@@ -185,8 +185,8 @@ await test("old request IDs and claimed photos cannot create stock again", async
       "insert into cellar_evidence(site_id,id,source,request_fingerprint,ordinal) values('s','old','legacy-retry',?,0)",
     )
     .run(await additionFingerprint([scope.userId, retry]));
-  const { data, revision } = await a.read(["evidence", "history", "operations"]);
-  assert.equal(data.history?.[0]?.imported, true);
+  const { data, revision } = await a.read(["evidence", "operations"]);
+  assert.equal(data.operations?.[0]?.imported, true);
   assert.equal(data.operations?.length, 1);
   assert.doesNotMatch(JSON.stringify(data), /PRIVATE/u);
   const image = data.evidence?.[0];
@@ -498,10 +498,10 @@ await test("an owner export resolves deleted catalogue IDs through history and k
   assert.deepEqual(data.evidence[0]?.bottleIds, ["2"]);
   assert.ok(!data.beverages.some((v) => v.id === "v"));
   assert.ok(!data.annotations.some((n) => n.id === note));
-  const discarded = data.history.at(-1)?.changes.find((c) => c.id === note);
+  const discarded = data.operations.at(-1)?.changes.find((c) => c.id === note);
   assert.ok(discarded?.type === "annotation" && discarded.evidence);
   assert.partialDeepStrictEqual(discarded, { evidence, after: null });
-  assert.doesNotMatch(JSON.stringify(data.history), /PRIVATE extraction/u);
+  assert.doesNotMatch(JSON.stringify(data.operations), /PRIVATE extraction/u);
   assert.partialDeepStrictEqual(
     effects.at(-1)?.changes.find((c) => c.id === note),
     { before: { author: source.author, recordedAt: source.recordedAt } },
@@ -578,7 +578,7 @@ await test("reconstruct Christmas from exported revisions and dated evidence alo
   const then = new Map<string, string>();
   const removed = new Set<string>();
   const cutoff = "2026-12-25";
-  for (const op of data.history)
+  for (const op of data.operations)
     for (const c of op.changes) {
       if (c.type === "bottle") {
         if (op.recordedAt.slice(0, 10) <= cutoff && c.after.status !== undefined)
@@ -785,7 +785,7 @@ await test("export keeps the committed scan claim without retaining any temporar
     assert.deepEqual(data.readings, []);
     assert.deepEqual(data.bottles.map((b) => b.id).toSorted(), createdIds(saved).toSorted());
     assert.deepEqual(
-      data.history[0]?.changes.map((c) => c.type === "bottle" && c.captureId),
+      data.operations[0]?.changes.map((c) => c.type === "bottle" && c.captureId),
       Array.from({ length: 6 }, () => captureId),
     );
   }

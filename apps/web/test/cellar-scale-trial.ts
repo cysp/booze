@@ -32,7 +32,7 @@ export async function seedScale(
     from stock group by n/32`);
   const scope = { siteId: "home", subject, userId: "person" };
   const read = cellarReader(createD1Client(asD1(db)), scope);
-  const { data } = await read(["bottles", "beverages", "history"]);
+  const { data } = await read(["bottles", "beverages", "operations"]);
   const lots = db
     .prepare(
       "select id, json_extract(details_json,'$.lot') lot from cellar_bottles where site_id='home' order by id",
@@ -49,8 +49,8 @@ export async function seedScale(
     1,
   );
   await exportOwner(db, scope, multipartBucket().bucket, directory);
-  const { bottles, beverages, history } = readExport(directory).data;
-  assert.deepEqual(data, { bottles, beverages, history });
+  const { bottles, beverages, operations } = readExport(directory).data;
+  assert.deepEqual(data, { bottles, beverages, operations });
   process.stdout.write(
     JSON.stringify({
       jsonBytes: new TextEncoder().encode(JSON.stringify(data)).length,
@@ -58,8 +58,8 @@ export async function seedScale(
     }) + "\n",
   );
 }
-const auditScale = `({currentStock:bottles,beverages,history})=>{
- const entries = new Map(history.flatMap(op=>op.changes.map(c=>[c.id,c.after])));
+const auditScale = `({currentStock:bottles,beverages,operations})=>{
+ const entries = new Map(operations.flatMap(op=>op.changes.map(c=>[c.id,c.after])));
  const releases = new Map(beverages.map(v=>[v.id,v]));
  return {
    unique: new Set(bottles.map(b=>b.id)).size,
@@ -73,18 +73,22 @@ const auditScale = `({currentStock:bottles,beverages,history})=>{
    knownMl:bottles.reduce((sum,b)=>sum+(b.volumeMl??0),0),
    unknown:bottles.filter(b=>b.volumeMl===null).length,
    protected:bottles.filter(b=>b.reserved).length,
-   private:JSON.stringify({history,bottles,beverages}).includes("PRIVATE")
+   private:JSON.stringify({operations,bottles,beverages}).includes("PRIVATE")
  };
 }`;
-export async function exerciseScale(port: number, owner: string, db: D1Database): Promise<void> {
+export async function exerciseScale(
+  port: number,
+  owner: string,
+  db: Pick<D1Database, "prepare" | "batch">,
+): Promise<void> {
   const url = new URL("http://127.0.0.1:" + port + "/mcp");
   const reply = await mcpCall(url, owner, "cellar.read", {
-    datasets: ["currentStock", "beverages", "history"],
+    datasets: ["currentStock", "beverages", "operations"],
     code: auditScale,
   });
   assert.ok(reply.structuredContent !== undefined, JSON.stringify(reply.content));
   assert.partialDeepStrictEqual(reply.structuredContent, {
-    revision: "r75",
+    revision: "batch-74",
 
     result: {
       unique: 2400,
@@ -101,7 +105,7 @@ export async function exerciseScale(port: number, owner: string, db: D1Database)
   });
   assert.equal(response.status, 200);
   assert.partialDeepStrictEqual(await response.json(), {
-    revision: "r75",
+    revision: "batch-74",
     entries: [{ change: { id, after: { reserved: true, volumeMl: null } } }],
   });
   process.stdout.write(
