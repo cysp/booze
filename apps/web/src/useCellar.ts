@@ -588,6 +588,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         const response = await request(
           media,
           json({
+            captureId: next.captureId,
             requestId: next.launch,
             evidenceIds: next.evidenceIds,
             recogniseLabels: true,

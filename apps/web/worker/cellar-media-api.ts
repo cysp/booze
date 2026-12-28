@@ -74,7 +74,7 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
         .union([photoDecision, readingRequest, retain])
         .parse(await readRequestJson(request));
       if ("photoId" in input) return Response.json(await decidePhoto(ctx, input));
-      if ("captureId" in input) return Response.json(await retainLookup(ctx, input));
+      if (!("recogniseLabels" in input)) return Response.json(await retainLookup(ctx, input));
       if (!ctx.workflow) throw new ChangeError("unavailable");
       return Response.json(await requestReading(ctx, ctx.workflow, input));
     }

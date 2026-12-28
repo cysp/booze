@@ -69,6 +69,7 @@ export async function exerciseMedia(
     .parse(review.structuredContent);
   assert.deepEqual(selection.evidenceIds, upload.evidenceIds);
   const recognised = await call("cellar.recognise", {
+    captureId: upload.captureId,
     requestId: crypto.randomUUID(),
     version: selection.version,
     evidenceIds: selection.evidenceIds,
@@ -396,6 +397,7 @@ export async function exerciseMedia(
   const fresh = uploadReceipt.parse(find.structuredContent);
   assert.ok(fresh.selection && fresh.selection.readingId === null);
   const ready = await call("cellar.recognise", {
+    captureId: fresh.captureId,
     requestId: crypto.randomUUID(),
     version: fresh.selection.version,
     evidenceIds: fresh.selection.ids,

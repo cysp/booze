@@ -574,6 +574,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   assert.equal(recognition?.annotations?.openWorldHint, true);
   assert.match(recognition.description ?? "", /Gemini.*Cloudflare.*OpenRouter/u);
   assert.deepEqual(recognition.inputSchema.required?.toSorted(), [
+    "captureId",
     "evidenceIds",
     "predecessor",
     "requestId",
@@ -592,6 +593,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     })
     .parse(first);
   const media = {
+    captureId,
     requestId: crypto.randomUUID(),
     evidenceIds,
     version,
@@ -612,6 +614,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     true,
   );
   for (const invalid of [
+    { ...media, captureId: crypto.randomUUID() },
     { ...media, evidenceIds: evidenceIds.toReversed() },
     { ...media, version: crypto.randomUUID() },
     { ...media, predecessor: undefined },

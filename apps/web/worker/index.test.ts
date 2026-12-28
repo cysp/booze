@@ -177,6 +177,7 @@ await test("MCP returns an accepted reading before dispatch and recovers its ID 
       mcpRequest("tools/call", {
         name: "cellar.recognise",
         arguments: {
+          captureId,
           requestId: crypto.randomUUID(),
           evidenceIds,
           version: evidenceIds[0],
@@ -215,6 +216,7 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
   const version = lookup.evidenceIds[0];
   assert.ok(version !== undefined);
   const intent = {
+    captureId: lookup.captureId,
     evidenceIds: lookup.evidenceIds,
     version,
     predecessor: null,
@@ -454,7 +456,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
     const reply = await call("cellar.view_photo", { evidenceId: evidenceIds[0], size });
     assert.match(await reply.text(), /"type":"image"/u);
   }
-  const write = { requestId: crypto.randomUUID(), expectedRevision: "r1" };
+  const write = { requestId: crypto.randomUUID(), expectedRevision: "change" };
   assert.match(await (await call("cellar.import_photos", {})).text(), /not found/iu);
   assert.match(await (await call("cellar.keep_photos", {})).text(), /not found/iu);
   const blocked = await call("cellar.write", { ...write, datasets: [], code: "() => []" });
