@@ -240,21 +240,22 @@ function useCatalogue(cellar: Cellar, g: Allocation, review: Review) {
   // Reuse the comparison until the owner edits the suggested search.
   const compared =
     g.search === review.result?.subjects?.[0]?.name ? years?.get(vintage) : undefined;
-  return useMemo(() => {
+  const options = useMemo(() => {
     const matches = searchFor(g.search);
-    const options =
+    const records =
       compared ??
       data.beverages.filter(
         (v) =>
           v.id === g.beverage ||
           (matches(v) && (!vintage || String(v.details?.vintage) === vintage)),
       );
-    return options.map((v) => (
+    return records.map((v) => (
       <option key={v.id} value={optionValue(v.id)}>
         {cellar.catalogue.get(v.id)?.title}
       </option>
     ));
   }, [data.beverages, cellar.catalogue, g.search, g.beverage, vintage, compared]);
+  return { options, compared };
 }
 function identityValue(value: string | null, allowUnknown: boolean) {
   if (value === null) return allowUnknown ? "unidentified" : "";
@@ -265,20 +266,30 @@ function identityChoice(value: string): Allocation["beverage"] {
   if (value === "unidentified") return null;
   return optionId(value);
 }
+function initialDescription(g: Allocation, review: Review, wording: string) {
+  if (!review.reading) return { name: wording, vintage: g.vintage };
+  const edits = [...g.bottles, ...(g.existing ? [g.existing] : [])];
+  const subject = edits.map((b) => citedSubject(b, review)).find((s) => s !== undefined);
+  const description = subject ? review.description(subject) : undefined;
+  const suggestedSearch =
+    subject && review.choices[review.result?.subjects?.indexOf(subject) ?? -1]?.search;
+  const name = wording && wording !== suggestedSearch ? wording : (description?.name ?? wording);
+  return { name, vintage: g.vintage ?? description?.vintage };
+}
 function Identity({ cellar, g, change, review, claimed }: Editor) {
   const { draft } = cellar;
   const { missing, outside } = selection(g, cellar);
-  const options = useCatalogue(cellar, g, review);
+  const { options, compared } = useCatalogue(cellar, g, review);
+  const wording = g.search.trim();
+  const description = initialDescription(g, review, wording);
   function choose(beverage: Allocation["beverage"]) {
     const named = beverage !== null && beverage !== "";
-    const edits = [...g.bottles, ...(g.existing ? [g.existing] : [])];
-    const subject = edits.map((b) => citedSubject(b, review)).find((s) => s !== undefined);
     const create = isNewBeverage(beverage);
-    const description = create && subject && review.description(subject);
     const keepSource = named && (g.beverage === "" || create);
     change({
       beverage,
-      ...(create && !g.name ? (description ?? { name: g.search.trim() }) : {}),
+      ...(create && !g.name ? description : {}),
+      ...(compared?.some((v) => v.id === beverage) === true ? { search: "" } : {}),
       previewUpload:
         named && draft.evidenceIds.length === 0 && cellar.previews.length > 0
           ? draft.upload?.id
@@ -337,11 +348,10 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
     );
   const allowUnknown = !claimed && g.existing?.expectedBeverageId !== null;
   const disabled = cellar.preparing || cellar.refreshFailed;
-  const wording = g.search.trim();
   const describe = g.name
     ? "Resume description"
     : wording
-      ? "Describe “" + wording + "” as new"
+      ? "Describe “" + description.name + "” as new"
       : identityLabels.describe;
   return (
     <>
