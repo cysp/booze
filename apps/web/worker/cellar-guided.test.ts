@@ -6,7 +6,7 @@ import { cleanup, fixture, files, pngs, skipReading } from "./cellar-media-suppo
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 import { submitDraft, fresh, group, snapshot } from "../src/cellar-intake.ts";
 import { createdIds } from "./d1-support.ts";
-import { writeChange } from "./cellar-writer.ts";
+import { ChangeError, writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
 import { browserWorkspace } from "./cellar-reader.ts";
 
@@ -390,6 +390,49 @@ function identify(ids: string[]) {
 function add(quantity: number) {
   return { kind: "create", type: "bottle", quantity, fields: { beverageId: null } } as const;
 }
+await test("Identify losing to Add learns the committed IDs without blocking later Identify", async (t) => {
+  const { ctx } = fixture(t);
+  const { captureId } = await stagePhotos(ctx, lookupId(), files, null, "find", skipReading);
+  const request: CellarChange = {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "change",
+    captureId,
+    actions: [identify(["two"])],
+  };
+  // Let Identify finish planning against the original stock, then commit
+  // Add just before Identify attempts to commit its own batch.
+  const batch = ctx.db.batch.bind(ctx.db);
+  let added: Awaited<ReturnType<typeof writeChange>> | undefined;
+  let batches = 0;
+  const race = t.mock.method(ctx.db, "batch", async (statements: Parameters<typeof batch>[0]) => {
+    batches += 1;
+    if (batches === 2) {
+      race.mock.restore();
+      added = await writeChange(ctx, {
+        ...request,
+        requestId: crypto.randomUUID(),
+        actions: [add(2)],
+      });
+    }
+    return batch(statements);
+  });
+  await assert.rejects(writeChange(ctx, request), (error) => {
+    assert.ok(added);
+    assert.ok(error instanceof ChangeError);
+    assert.equal(error.message, "captureClaimed");
+    assert.deepEqual(error.winner, {
+      operationId: added.revision,
+      createdCount: 2,
+      bottleIds: createdIds(added),
+    });
+    return true;
+  });
+  assert.ok(added);
+  const next = { ...request, requestId: crypto.randomUUID(), expectedRevision: added.revision };
+  const later = await writeChange(ctx, next);
+  assert.deepEqual(later.results, [{ updated: [0] }]);
+  await assert.rejects(writeChange(ctx, { ...next, requestId: crypto.randomUUID() }), /stale/u);
+});
 await test("the first scan can identify existing stock alone or with additions and closes Add even after expiry", async (t) => {
   const { ctx, raw } = fixture(t);
   let revision: string | null = "change";
