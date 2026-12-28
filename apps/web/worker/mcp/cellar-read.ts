@@ -61,17 +61,16 @@ function typeScript(schema: z.core.$ZodType): string {
 
 // The SDK needs an object at the root. Codex renders each oneOf branch on
 // its own, so required keys alone would turn every variant into an unknown map.
+// ChatGPT can match both branches if a lookup is repeated with and without code.
 function readSchema(withMedia = false) {
   const forms = [
-    ["schema"],
-    ["dataset", "id"],
-    ["dataset", "id", "code"],
-    ["bottleHistory"],
-    ["bottleHistory", "code"],
-    ["datasets", "code"],
-    ["meta"],
+    { required: ["schema"] },
+    { required: ["dataset", "id"], optional: ["code"] },
+    { required: ["bottleHistory"], optional: ["code"] },
+    { required: ["datasets", "code"] },
+    { required: ["meta"] },
   ];
-  if (withMedia) forms.push(["review"]);
+  if (withMedia) forms.push({ required: ["review"] });
   const input = z
     .strictObject({
       schema: z
@@ -97,15 +96,24 @@ function readSchema(withMedia = false) {
       (value) => {
         const keys = Object.keys(value);
         return forms.some(
-          (form) => form.length === keys.length && form.every((key) => keys.includes(key)),
+          ({ required, optional = [] }) =>
+            required.every((key) => keys.includes(key)) &&
+            keys.every((key) => required.includes(key) || optional.includes(key)),
         );
       },
-      "Use exactly one form: " + forms.map((form) => form.join(" + ")).join(", "),
+      "Use exactly one form: " +
+        forms
+          .map(({ required, optional = [] }) =>
+            [...required, ...optional.map((key) => "[" + key + "]")].join(" + "),
+          )
+          .join(", "),
     )
     .meta({
-      oneOf: forms.map((required) => ({
+      oneOf: forms.map(({ required, optional = [] }) => ({
         type: "object",
-        properties: Object.fromEntries(required.map((key) => [key, properties?.[key]])),
+        properties: Object.fromEntries(
+          [...required, ...optional].map((key) => [key, properties?.[key]]),
+        ),
         required,
         additionalProperties: false,
       })),

@@ -83,23 +83,19 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   assert.equal(tool.annotations?.openWorldHint, false);
   const properties = tool.inputSchema.properties;
   assert.ok(properties);
-  assert.deepEqual(
-    tool.inputSchema["oneOf"],
-    [
-      ["schema"],
-      ["dataset", "id"],
-      ["dataset", "id", "code"],
-      ["bottleHistory"],
-      ["bottleHistory", "code"],
-      ["datasets", "code"],
-      ["meta"],
-    ].map((required) => ({
-      type: "object",
-      properties: Object.fromEntries(required.map((key) => [key, properties[key]])),
-      required,
-      additionalProperties: false,
-    })),
-  );
+  const branch = (required: string[], keys = required) => ({
+    type: "object",
+    properties: Object.fromEntries(keys.map((key) => [key, properties[key]])),
+    required,
+    additionalProperties: false,
+  });
+  assert.deepEqual(tool.inputSchema["oneOf"], [
+    branch(["schema"]),
+    branch(["dataset", "id"], ["dataset", "id", "code"]),
+    branch(["bottleHistory"], ["bottleHistory", "code"]),
+    branch(["datasets", "code"]),
+    branch(["meta"]),
+  ]);
   assert.partialDeepStrictEqual(properties["code"], { type: "string" });
   assert.equal(tool.inputSchema["additionalProperties"], false);
   assert.deepEqual(tool.outputSchema?.required?.toSorted(), [
@@ -163,6 +159,10 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     { ...lookup, owner: "other" },
     { ...lookup, revision: "r42" },
     { ...lookup, bottleHistory: "other", code: "() => []" },
+    { dataset: "locations", code: "() => []" },
+    { bottleHistory: "one", code: " " },
+    { meta: true, code: "() => []" },
+    { schema: ["locations"], code: "() => []" },
     { ...lookup, id: "" },
     { schema: [] },
     { schema: ["notes"] },
