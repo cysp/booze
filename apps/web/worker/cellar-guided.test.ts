@@ -1,12 +1,13 @@
 // oxlint-disable import/max-dependencies -- Cross-client trial covers media, catalogue, review and stock.
 import { captureReview } from "./cellar-review.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { cleanup, fixture, files, skipReading } from "./cellar-media-support.ts";
+import test, { type TestContext } from "node:test";
+import { cleanup, fixture, files, pngs, skipReading } from "./cellar-media-support.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 import { submitDraft, fresh, group, snapshot } from "../src/cellar-intake.ts";
 import { writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
+import { browserWorkspace } from "./cellar-reader.ts";
 
 await test("two owner-entered releases guide the next front without seeding an ideal catalogue", async (t) => {
   const { ctx, raw, read } = fixture(t);
@@ -22,18 +23,7 @@ await test("two owner-entered releases guide the next front without seeding an i
     name: "Farm Red",
     vintage,
   }));
-  const workspace = snapshot.parse({
-    scope: "test",
-    ...(await read([
-      "bottles",
-      "locations",
-      "beverages",
-      "annotations",
-      "assessments",
-      "evidence",
-      "readings",
-    ])),
-  });
+  const workspace = snapshot.parse(await browserWorkspace(ctx.db, ctx.scope, "current", true));
   const writer = ctx;
   const request = submitDraft(draft, workspace);
   const ack = await writeChange(writer, request);
@@ -63,9 +53,16 @@ await test("two owner-entered releases guide the next front without seeding an i
   assert.equal(decision.repeat, undefined);
 });
 
-import { launchPending, publishReading, reviewReading, requestReading } from "./cellar-reading.ts";
+import {
+  failReading,
+  launchPending,
+  publishReading,
+  reviewReading,
+  requestReading,
+  type ReadingWorkflow,
+} from "./cellar-reading.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
-import { lookupId } from "../shared/cellar-capture.ts";
+import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 
 const first = { mode: "read", append: false, version: null } as const;
 await test("a catalogue limit cannot turn a repeat into a claim that the release is absent", async (t) => {
@@ -633,44 +630,180 @@ await test("removal of a front retires a pending joint reading before dispatch",
   });
 });
 
-await test("an unchanged pending reading cannot be superseded by a second launch", async (t) => {
+await test("recognition reuses pending work and retries only a deliberately named failure", async (t) => {
   const { ctx, raw } = fixture(t);
-  const { captureId, evidenceIds, selection } = await stagePhotos(
+  const { captureId, selection } = await stagePhotos(
     ctx,
     crypto.randomUUID(),
     files,
     null,
     "retain",
-    first,
+    skipReading,
   );
-  const predecessor = selection.readingId;
-  const version = evidenceIds[0];
-  assert.ok(predecessor !== null && version !== undefined);
-  const workflow = {
-    createBatch: async ({ instances }: { instances: { id: string }[] }) => ({
-      created: instances,
-      errors: [],
-    }),
+  const launches: string[] = [];
+  const workflow: ReadingWorkflow = {
+    async createBatch({ instances }) {
+      launches.push(...instances.map(({ id }) => id));
+      return { created: instances, errors: [] };
+    },
   };
+  const request = {
+    requestId: crypto.randomUUID(),
+    recogniseLabels: true,
+    evidenceIds: selection.ids,
+    predecessor: null,
+    version: selection.version,
+  } as const;
+  const pending = await requestReading(ctx, workflow, request);
+  const predecessor = pending.readingId;
   assert.deepEqual(
     await requestReading(ctx, workflow, {
+      ...request,
       requestId: crypto.randomUUID(),
-      recogniseLabels: true,
-      evidenceIds,
       predecessor,
-      version,
     }),
-    { captureId, readingId: predecessor },
+    pending,
   );
+  await failReading(ctx, predecessor);
+  assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
+    result: { reading: { id: predecessor, status: "failed" } },
+  });
+  assert.deepEqual(await requestReading(ctx, workflow, request), pending);
+  await assert.rejects(
+    requestReading(ctx, workflow, { ...request, requestId: crypto.randomUUID() }),
+    /stale/u,
+  );
+  assert.deepEqual(launches, [predecessor]);
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
     1,
   );
+  const retry = { ...request, requestId: crypto.randomUUID(), predecessor };
+  const next = await requestReading(ctx, workflow, retry);
+  assert.notEqual(next.readingId, predecessor);
+  assert.deepEqual(await requestReading(ctx, workflow, retry), next);
+  assert.deepEqual(launches, [predecessor, next.readingId]);
 });
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { cellarServer } from "./mcp/cellar-read.ts";
+import { registerPhotoImport } from "./mcp/cellar-import.ts";
+import { z } from "zod";
+
+async function mediaClient(
+  t: TestContext,
+  ctx: ReturnType<typeof fixture>["ctx"],
+  workflow?: ReadingWorkflow,
+) {
+  const server = cellarServer(
+    { ...ctx, run: async () => assert.fail("Unexpected program") },
+    "open",
+    { ...ctx, origin: "http://localhost", workflow },
+  );
+  registerPhotoImport(server, ctx);
+  const client = new Client({ name: "test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(a);
+  await client.connect(b);
+  return client;
+}
+
+for (const reviewFirst of [true, false]) {
+  await test(`MCP recognises an imported angle with the front ${reviewFirst ? "after review" : "directly"}`, async (t) => {
+    const { ctx, env } = fixture(t);
+    const front = await stagePhotos(
+      ctx,
+      crypto.randomUUID(),
+      files.slice(0, 1),
+      null,
+      "retain",
+      skipReading,
+    );
+    const fetches = t.mock.method(globalThis, "fetch", async () => new Response(files[1]));
+    const attempts: string[][] = [];
+    const client = await mediaClient(t, ctx, {
+      async createBatch({ instances }) {
+        for (const { id } of instances)
+          await publishReading(ctx, id, async (images) => {
+            attempts.push(images.map((image) => image.image_url.url));
+            return { model: "fixture", extractorId: "test", result: labelExtractionFixture() };
+          });
+        return { created: instances, errors: [] };
+      },
+    });
+    const prepared = t.mock.method(env.DB, "prepare");
+    const calls = t.mock.method(client, "callTool");
+    const receipt = await client.callTool({
+      name: "cellar.import_photos",
+      arguments: {
+        requestId: crypto.randomUUID(),
+        purpose: "retain",
+        target: { captureId: front.captureId, version: front.selection.version, action: "append" },
+        photos: [{ file_id: "angle", download_url: "https://sdmntprfixture.oaiusercontent.com/1" }],
+      },
+    });
+    assert.ok(receipt.isError !== true, JSON.stringify(receipt.content));
+    const { captureId, evidenceIds, selection } = uploadReceipt.parse(receipt.structuredContent);
+    assert.equal(captureId, front.captureId);
+    assert.equal(evidenceIds.length, 1);
+    assert.ok(selection && selection.readingId === null);
+    assert.deepEqual(selection.ids, [...front.evidenceIds, ...evidenceIds]);
+    assert.equal(fetches.mock.callCount(), 1);
+    assert.deepEqual(attempts, []);
+    if (reviewFirst) {
+      const review = await client.callTool({
+        name: "cellar.read",
+        arguments: { review: { captureId } },
+      });
+      assert.partialDeepStrictEqual(review.structuredContent, {
+        result: {
+          version: selection.version,
+          evidenceIds: selection.ids,
+          requiresSelection: false,
+          reading: null,
+        },
+      });
+    }
+    const request = {
+      requestId: crypto.randomUUID(),
+      version: selection.version,
+      evidenceIds: selection.ids,
+      predecessor: null,
+    };
+    const recognise = async () => client.callTool({ name: "cellar.recognise", arguments: request });
+    const result = await recognise();
+    assert.ok(result.isError !== true, JSON.stringify(result.content));
+    const reading = z
+      .object({ readingId: z.uuid(), result: z.unknown() })
+      .parse(result.structuredContent);
+    assert.partialDeepStrictEqual(result.structuredContent, {
+      captureId,
+      result: { reading: { id: reading.readingId, status: "ready", inputs: selection.ids } },
+    });
+    assert.equal(calls.mock.callCount(), reviewFirst ? 3 : 2);
+    t.diagnostic(`${calls.mock.callCount()} MCP calls, ${prepared.mock.callCount()} D1 prepares`);
+    const replay = await recognise();
+    assert.partialDeepStrictEqual(replay.structuredContent, { captureId, ...reading });
+    for (const incomplete of [
+      { version: selection.version, evidenceIds },
+      { version: front.selection.version, evidenceIds: front.selection.ids },
+    ]) {
+      const rejected = await client.callTool({
+        name: "cellar.recognise",
+        arguments: { ...request, ...incomplete, requestId: crypto.randomUUID() },
+      });
+      assert.equal(rejected.isError, true);
+      assert.match(JSON.stringify(rejected.content), /stale/u);
+    }
+    assert.deepEqual(attempts, [pngs.map((png) => "data:image/png;base64," + png)]);
+  });
+}
+
 await test("MCP resumes and saves 32 different identities with exact UUIDs", async (t) => {
   const { ctx } = fixture(t);
   const writer = ctx;
@@ -697,23 +830,7 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
     captureId,
     actions: [add(32)],
   });
-  const server = cellarServer(
-    { ...writer, run: async () => assert.fail("Unexpected program") },
-    "open",
-    {
-      ...ctx,
-      origin: "http://localhost",
-      workflow: undefined,
-    },
-  );
-  const client = new Client({ name: "test", version: "1" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  t.after(async () => {
-    await client.close();
-    await server.close();
-  });
-  await server.connect(a);
-  await client.connect(b);
+  const client = await mediaClient(t, ctx);
   async function read(args: Record<string, unknown>) {
     const result = await client.callTool({ name: "cellar.read", arguments: args });
     assert.ok(result.isError !== true, JSON.stringify(result.content));
