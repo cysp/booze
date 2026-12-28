@@ -113,9 +113,10 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
   assert.equal(result.reading?.choices?.[0]?.repeat, undefined);
 });
 
-for (const [label, views, comparison] of [
-  ["one label", ["Reserve\nProducer\nRed 2020"], "wine"],
-  ["a front and back", ["Reserve\nProducer", "Red\n20\n20"], undefined],
+for (const [label, views, comparison, region] of [
+  ["one label", ["Reserve\nProducer\nRed 2020"], "wine", 1],
+  ["a back then front", ["Bottled on site", "Reserve\nProducer\nRed 2020"], "wine", 2],
+  ["a front and back", ["Reserve\nProducer", "Red\n20\n20"], undefined, 1],
 ] as const) {
   await test(`MCP separates the vintage from ${label} but compares only a product on one view`, async (t) => {
     const { ctx, raw } = fixture(t);
@@ -156,6 +157,7 @@ for (const [label, views, comparison] of [
     const { result } = await captureReview(ctx, { captureId });
     assert.ok("reading" in result && result.reading && "choices" in result.reading);
     assert.equal(result.reading.choices?.[0]?.compare?.id, comparison);
+    assert.equal(result.reading.choices?.[0]?.region?.image_index, region);
     assert.equal(result.reading.choices?.[0]?.repeat, undefined);
     assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: "2020" });
   });

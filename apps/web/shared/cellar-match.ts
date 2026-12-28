@@ -70,6 +70,10 @@ function labelStrengths(label: Label) {
   return strengths;
 }
 
+function differentBottles(label: Label) {
+  return label.raw_text_by_image.length > 1 && label.bottle_same_across_images === false;
+}
+
 function observed(subject: Subject, label: Label) {
   // View notes describe the photograph. Unresolved identity risks belong
   // to the subject or, when they affect all subjects, the whole reading.
@@ -86,7 +90,7 @@ function observed(subject: Subject, label: Label) {
     vintage: vintage?.notes.length === 0 ? (vintage.value ?? "") : "",
     uncertain:
       uncertain ||
-      (label.raw_text_by_image.length > 1 && label.bottle_same_across_images === false) ||
+      differentBottles(label) ||
       strengths.size > 1 ||
       [alcoholPercent, vintage, brandName].some(
         (field) => field !== undefined && field.value !== null && field.notes.length > 0,
@@ -95,15 +99,20 @@ function observed(subject: Subject, label: Label) {
 }
 
 const volumes = /\b(\d+(?:[.,]\d+)?)\s*(ml|cl|l)\b/giu;
-function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottleVolumeMl"]) {
+function printedVolume(
+  views: Label["raw_text_by_image"],
+  field: NonNullable<Label["fields"]>["bottleVolumeMl"],
+) {
   const ml = field?.value?.trim().replace(/\s*ml$/iu, "") ?? "";
   if (field?.notes.length !== 0 || !/^[1-9]\d*$/u.test(ml) || !Number.isSafeInteger(Number(ml)))
     return null;
   let printed = false;
-  for (const [, amount, unit] of text.matchAll(volumes)) {
-    const scale = unit?.toLowerCase() === "ml" ? 1 : unit?.toLowerCase() === "cl" ? 10 : 1000;
-    if (Number(amount?.replace(",", ".")) * scale !== Number(ml)) return null;
-    printed = true;
+  for (const view of views) {
+    for (const [, amount, unit] of view.text.matchAll(volumes)) {
+      const scale = unit?.toLowerCase() === "ml" ? 1 : unit?.toLowerCase() === "cl" ? 10 : 1000;
+      if (Number(amount?.replace(",", ".")) * scale !== Number(ml)) return null;
+      printed = true;
+    }
   }
   return printed ? Number(ml) : null;
 }
@@ -114,7 +123,7 @@ function vintageLines(text: string) {
     .replaceAll(/^(1\d|20)\r?\n(\d{2})$/gmu, "$1$2")
     .replaceAll(volumes, " ")
     .replaceAll(/\b\d{4}\s*(?:m|metres?|meters?)\b/giu, " ")
-    .replaceAll(/\b(?:est\.?|established|NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+\d{4}\b/giu, " ")
+    .replaceAll(/\b(?:est\.?|established|born|NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+\d{4}\b/giu, " ")
     .split(/\r?\n/u)
     .map((line) =>
       wording(line)
@@ -123,6 +132,7 @@ function vintageLines(text: string) {
     );
 }
 
+const vintageTokens = /\b(?:1\d{3}|20\d{2}|NV)\b/giu;
 function printedVintage(
   views: Label["raw_text_by_image"],
   sources: Label["raw_text_by_image"],
@@ -134,7 +144,7 @@ function printedVintage(
   for (const view of views) {
     const printed = vintageLines(view.text);
     // An uncited view can contradict the vintage but cannot supply it.
-    const years = printed.join(" ").match(/\b(?:1\d{3}|20\d{2}|NV)\b/gu);
+    const years = printed.join(" ").match(vintageTokens);
     if (!years) continue;
     if (years.some((token) => token !== year)) return false;
     if (sources.includes(view)) lines.push(...printed);
@@ -190,14 +200,12 @@ export function labelSuggestion(
     observed(subject, label).uncertain
   )
     return undefined;
-  const views = label.raw_text_by_image;
   const name = subject.name.trim();
-  const text = views.map((v) => v.text).join("\n");
   const subjectName = wording(name);
   const cited = citedViews(subject, label);
   const verbatim = cited.some((view) => contains(wording(view.text), subjectName));
   const release = datedName(name, label, cited, verbatim);
-  const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
+  const volumeMl = printedVolume(label.raw_text_by_image, label.fields.bottleVolumeMl);
   if (volumeMl === null) return release ?? undefined;
   return verbatim ? { name, ...release, volumeMl } : { ...release, volumeMl };
 }
@@ -365,14 +373,26 @@ const none: Guidance = { repeat: undefined, field: undefined, options: [] };
 function comparison(
   lead: Beverage,
   catalogue: readonly Beverage[],
+  name: string,
+  label: Label,
   vintage: string,
   corrected: boolean,
 ): Guidance {
   const search = title(lead);
+  const year = lead.details?.vintage;
+  if (year !== undefined) {
+    // The subject and print can rule out a vintage. A number already in
+    // the catalogue title (including the maker or edition) is explained.
+    const known = wording(search);
+    const conflicts = (text: string) =>
+      (vintageLines(text).join(" ").match(vintageTokens) ?? []).some(
+        (token) => !contains(known, token.toLowerCase()),
+      );
+    if (conflicts(name) || label.raw_text_by_image.some((r) => conflicts(r.text))) return none;
+  }
   const matches = searchFor(search);
   // A year in a maker's name may not be a release search term.
   if (!matches(lead)) return { ...none, search: releaseName(lead) };
-  const year = lead.details?.vintage;
   if (
     corrected ||
     (year !== undefined && vintage !== String(year)) ||
@@ -393,28 +413,21 @@ export function guidance(
   const cited = citedViews(subject, label);
   if (!name || cited.length === 0) return none;
   const facts = observed(subject, label);
+  if (!facts.mixed && differentBottles(label)) return none;
   const matches = facts.mixed ? contains : containsInOrder;
   const possible = candidates(name, facts, catalogue);
   const [only] = possible;
   if (only && possible.length === 1) {
     const product = wording(only.name);
-    if (!matches(name, product) || !cited.some((r) => matches(wording(r.text), product)))
-      return none;
-    // A year in the subject can rule out a lead, never establish a vintage.
-    const year = only.details?.vintage?.toString().toLowerCase();
-    if (
-      year !== undefined &&
-      name
-        .split(" ")
-        .some(
-          (word) =>
-            /^(?:1\d{3}|20\d{2}|nv)$/u.test(word) && word !== year && !contains(product, word),
-        )
-    )
-      return none;
+    if (!matches(name, product)) return none;
+    const printed = cited.find((r) => matches(wording(r.text), product));
+    if (!printed) return none;
     const view = corrected ? null : supportingView(name, cited, label, only, facts);
     return view === null
-      ? comparison(only, catalogue, facts.vintage, corrected)
+      ? {
+          ...comparison(only, catalogue, name, label, facts.vintage, corrected),
+          supportingView: printed.image_index,
+        }
       : { ...none, repeat: only, supportingView: view };
   }
   if (corrected || !cited.some((r) => contains(wording(r.text), name))) return none;

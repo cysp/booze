@@ -30,6 +30,16 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
   expect(
     labelSuggestion({
       ...label,
+      bottle_same_across_images: true,
+      raw_text_by_image: [
+        { ...view, text: subject.name + "\n750" },
+        { image_index: 2, text: "mL", notes: [] },
+      ],
+    })?.volumeMl,
+  ).toBeUndefined();
+  expect(
+    labelSuggestion({
+      ...label,
       raw_text_by_image: [{ ...view, text: view.text + "\n375 ml / lot 2" }],
     })?.volumeMl,
   ).toBeUndefined();
@@ -130,6 +140,7 @@ test("address, establishment and measurement numbers neither supply nor contradi
     "Mascot NSW\n20\n20",
     "Est.\n20\n20",
     "Established\n2020",
+    "Born 2020",
     "Altitude 2020\nmetres",
     "20\n20\nm",
     "Est. 1851",
@@ -465,6 +476,28 @@ test("a conflicting printed year vetoes a comparison even when the structured vi
   };
   expect(guidance(subject, reading, [wine]).compare).toBeUndefined();
 });
+test.each([
+  ["another bottle", ["Farm Red", "Other 2020"], false],
+  ["a conflicting printed year", ["Farm Red 2021"], true],
+  ["a contradictory second view", ["Farm Red 2020", "20\n21"], true],
+] as const)("a structured year cannot override %s", (_, views, same) => {
+  const subject = { name: "Farm Red", regions: [region], uncertainties: [] };
+  const label = {
+    warnings: [],
+    subjects: [subject],
+    bottle_same_across_images: same,
+    fields: { vintage: { value: "2020", notes: [] } },
+    raw_text_by_image: views.map((text, i) => ({ image_index: i + 1, text, notes: [] })),
+  };
+  const result = guidance(subject, label, [wine]);
+  expect(result.repeat).toBeUndefined();
+  expect(result.compare).toBeUndefined();
+});
+test("an explicitly recorded numeric brand is not a conflicting vintage", () => {
+  const release = { ...wine, details: { ...wine.details, brand: "1889" } };
+  const name = "1889 Farm Red 2020";
+  expect(choose(name, [name], [release])).toBe("wine");
+});
 test("a comparison cannot rearrange or reuse product words to create a rival", () => {
   const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
   const label = {
@@ -636,6 +669,7 @@ test("extra release wording keeps a comparison candidate without naming an Add",
     "Farm Red\nBlack Label\n2020",
     "Farm Red 2020\nBlack Label",
     "Reserve Farm Red 2020",
+    "Farm Red 2020\nThe founder was born 1731.",
   ]) {
     const result = guidance(
       subject,
