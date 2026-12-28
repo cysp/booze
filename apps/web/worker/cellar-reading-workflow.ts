@@ -36,13 +36,18 @@ export class CellarReadingWorkflow extends WorkflowEntrypoint<Env, { readingId: 
       return { db, scope, bucket: this.env.IMAGE_BUCKET, images: this.env.IMAGES };
     };
     try {
-      return await step.do("read retained labels", async () => {
-        try {
-          return await publishReading(await context(), event.instanceId, this.read);
-        } catch {
-          throw new Error("Could not read retained labels");
-        }
-      });
+      // A failed step can already have sent the photos, even if publication failed.
+      return await step.do(
+        "read retained labels",
+        { retries: { limit: 0, delay: 0 } },
+        async () => {
+          try {
+            return await publishReading(await context(), event.instanceId, this.read);
+          } catch {
+            throw new Error("Could not read retained labels");
+          }
+        },
+      );
     } catch {
       await step.do("record unsuccessful reading", async () => {
         await failReading(await context(), event.instanceId);

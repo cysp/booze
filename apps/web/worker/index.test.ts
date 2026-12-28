@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import type { WorkflowStep } from "cloudflare:workers";
+import type { WorkflowStep, WorkflowStepConfig } from "cloudflare:workers";
 import { files, fixture, skipReading } from "./cellar-media-support.ts";
 import { lookupId } from "../shared/cellar-capture.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
-import { requestReading } from "./cellar-reading.ts";
+import { requestReading, reviewReading } from "./cellar-reading.ts";
 import { maintenanceKey } from "./maintenance.ts";
 import type { CellarBindings } from "./index.ts";
 
@@ -264,6 +264,54 @@ await test("scheduled expiry recovers after lookup object deletion and a failed 
   assert.equal(started.length, 1);
 });
 
+async function runReading(
+  env: ConstructorParameters<typeof CellarReadingWorkflow>[1],
+  readingId: string,
+) {
+  type Action = () => Promise<unknown>;
+  // Exercise the first automatic retry of a failed step unless it opts out.
+  // oxlint-disable typescript/no-unsafe-type-assertion -- Only the env and WorkflowStep.do are used.
+  const workflow = new CellarReadingWorkflow({} as ExecutionContext, env);
+  const step = {
+    async do(_name: string, config: WorkflowStepConfig | Action, action?: Action) {
+      const run = typeof config === "function" ? config : action;
+      assert.ok(run);
+      try {
+        return await run();
+      } catch (error) {
+        if (typeof config !== "function" && config.retries?.limit === 0) throw error;
+        return run();
+      }
+    },
+  } as unknown as WorkflowStep;
+  // oxlint-enable typescript/no-unsafe-type-assertion
+  return workflow.run(
+    { instanceId: readingId, payload: { readingId }, timestamp: new Date(), workflowName: "trial" },
+    step,
+  );
+}
+
+await test("a provider outage marks the reading failed without resending the photos", async (t) => {
+  const { ctx, env } = fixture(t);
+  const { selection } = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", {
+    ...skipReading,
+    mode: "read",
+  });
+  const { readingId } = selection;
+  assert.ok(readingId !== null);
+  const reader = { ...env, CF_AIG_TOKEN: "fixture", AI_GATEWAY_URL: "https://ocr.invalid" };
+  const gateway = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 503 }),
+  );
+  assert.equal(await runReading(reader, readingId), false);
+  assert.equal(gateway.mock.callCount(), 1);
+  assert.equal((await reviewReading(ctx, readingId)).failed, true);
+  assert.equal(await runReading(reader, readingId), false);
+  assert.equal(gateway.mock.callCount(), 1);
+});
+
 await test("closure stops token verification, scheduled reconciliation and reading failure writes across retries", async (t) => {
   const { ctx, env, read } = fixture(t);
   const started: string[] = [];
@@ -298,24 +346,7 @@ await test("closure stops token verification, scheduled reconciliation and readi
   await worker.scheduled(tick, bindings);
   await worker.scheduled(tick, bindings);
   assert.deepEqual(started, [readingId]);
-  // oxlint-disable typescript/no-unsafe-type-assertion -- Only the env and two-argument do method are used.
-  const workflow = new CellarReadingWorkflow({} as ExecutionContext, env);
-  const step = {
-    async do(_name: string, run: () => Promise<unknown>) {
-      return run();
-    },
-  } as unknown as WorkflowStep;
-  // oxlint-enable typescript/no-unsafe-type-assertion
-  const run = async () =>
-    workflow.run(
-      {
-        instanceId: readingId,
-        payload: { readingId },
-        timestamp: new Date(),
-        workflowName: "trial",
-      },
-      step,
-    );
+  const run = async () => runReading(env, readingId);
   await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
   await assert.rejects(run(), /maintenance/iu);
   await verifyOnly(ctx.bucket);
