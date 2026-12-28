@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chromium, expect, webkit, type Page } from "@playwright/test";
+import { chromium, expect, webkit, type Page, type Request } from "@playwright/test";
 import { z } from "zod";
 import { createRequire } from "node:module";
 import type engineType from "axe-core";
@@ -607,7 +607,6 @@ async function interrupted(
   const lookupId = z.object({ id: z.uuid() }).parse(lookup).id;
   const linked = await page.context().newPage();
   await linked.goto("/?captureId=" + lookupId);
-  await button(linked, "Open linked review").click();
   await expect(button(linked, "Keep these photos")).toBeVisible();
   await expect(button(linked, "Search stock")).toBeVisible();
   await expect(button(linked, "Use for addition")).toBeVisible();
@@ -685,7 +684,6 @@ async function delayed(
   await expect(page.locator(".status")).toContainText("Could not confirm");
   const saved = recorded();
   assert.equal(saved.length, before + 1);
-  await page.reload();
   await page.route(
     "**/media?readingId=*",
     async (route) => {
@@ -693,9 +691,18 @@ async function delayed(
     },
     { times: 1 },
   );
-  await button(page, "Retry recognition").click();
+  // The exact review recovers the committed launch without another POST.
+  const launches: string[] = [];
+  const observe = (request: Request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/cellar/media"))
+      launches.push(request.url());
+  };
+  page.on("request", observe);
+  await page.reload();
   await button(page, "Reconnect to reading").click();
   await expect(button(page, "Choose existing")).toBeVisible();
+  page.off("request", observe);
+  assert.deepEqual(launches, []);
   assert.deepEqual(recorded(), saved);
   await button(page, "Stock").click();
   await button(page, "Add bottles").click();
@@ -1034,10 +1041,15 @@ async function draftSizes(
     );
   const other = await page.context().newPage();
   await other.goto("/?captureId=" + capture);
-  await button(other, "Review addition").click();
   await other.getByLabel("Retake").setInputFiles(label);
   await keepPhotos(other);
   const winning = await other.getByAltText("Label view 1").getAttribute("src");
+  // Also advance the stock revision. The first tab must still recover
+  // its competing upload without resending the superseded selection.
+  await button(other, "Locations").click();
+  await other.getByLabel("New location").fill("Sideboard");
+  await button(other, "Create location").click();
+  await expect(button(other, "Rename Sideboard")).toBeVisible();
   await other.close();
   await page.getByLabel("Quantity").fill("4");
   await page.getByLabel("Retake").setInputFiles(label);
@@ -1055,8 +1067,21 @@ async function draftSizes(
     data: { photoId, action: "removeWithReadings", readingIds: [] },
   });
   assert.equal(removal.status(), 200);
+  // Losing the review after a definitive conflict must not resend the files.
+  let transfers = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.headers()["x-cellar-plan"] !== undefined)
+      transfers += 1;
+  });
+  await page.route("**/media?captureId=*", async (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await page.getByLabel("Add without reading").setInputFiles(label);
+  await expect(button(page, "Refresh photos")).toBeEnabled();
+  await page.reload();
+  await button(page, "Refresh photos").click();
   await expect(button(page, "Replace with my photos")).toBeVisible();
+  assert.equal(transfers, 1);
   await expect(button(page, "Append my photos")).toHaveCount(0);
   await page.reload();
   await button(page, "Replace with my photos").click();
@@ -1080,7 +1105,6 @@ async function draftSizes(
   // A retake on another client leaves the stock revision unchanged.
   const second = await page.context().newPage();
   await second.goto("/?captureId=" + capture);
-  await button(second, "Review addition").click();
   await expect(second.getByLabel("Quantity")).toHaveValue("1");
   await second.getByLabel("Retake").setInputFiles(label);
   await keepPhotos(second);
@@ -1221,6 +1245,7 @@ async function mixedShelf(page: Page, rows: Rows) {
   await expect(size).toHaveValue("");
   await expect(quantity).toHaveValue("1");
   await expect(identity.getByRole("option", { name: "Shelf red" })).toBeAttached();
+  const ready = performance.now();
   const after = inventory();
   assert.equal(operations(), initial + 1);
   const additions = after.filter((row) => !before.some((old) => old.id === row.id));
@@ -1254,6 +1279,7 @@ async function mixedShelf(page: Page, rows: Rows) {
       JSON.stringify({
         entryMs: Math.round(save - start),
         saveMs: Math.round(acknowledged - save),
+        nextEntryAfterReceiptMs: Math.round(ready - acknowledged),
         newBottles: 6,
         identified: chosen.length,
       }) +
