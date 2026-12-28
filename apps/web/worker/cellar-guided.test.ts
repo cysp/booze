@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { cleanup, fixture, files, pngs, skipReading } from "./cellar-media-support.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 import { submitDraft, fresh, group, snapshot } from "../src/cellar-intake.ts";
+import { createdIds } from "./d1-support.ts";
 import { writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
 import { browserWorkspace } from "./cellar-reader.ts";
@@ -28,7 +29,10 @@ await test("two owner-entered releases guide the next front without seeding an i
   const request = submitDraft(draft, workspace);
   const ack = await writeChange(writer, request);
   assert.deepEqual(await writeChange(writer, request), ack);
-  assert.equal(ack.created.filter((c) => c.type === "bottle").length, 6);
+  assert.deepEqual(
+    ack.results.map((result) => ("created" in result ? result.created.length : 0)),
+    [1, 3, 1, 3],
+  );
   assert.deepEqual(
     raw
       .prepare(
@@ -330,7 +334,7 @@ await test("temporary replay cannot recreate a lookup after cleanup", async (t) 
   assert.equal(storage.objects.size, 0);
 });
 
-import { cellarWrite } from "../shared/cellar-change.ts";
+import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
 
 function identify(ids: string[]) {
   return {
@@ -346,22 +350,23 @@ function add(quantity: number) {
 }
 await test("the first scan can identify existing stock alone or with additions and closes Add even after expiry", async (t) => {
   const { ctx, raw } = fixture(t);
-  let revision = "r1";
+  let revision: string | null = "change";
   for (const [index, id] of ["two", "four"].entries()) {
     const { captureId } = await stagePhotos(ctx, lookupId(), files, null, "find", skipReading);
-    const original = {
+    const original: CellarChange = {
       requestId: crypto.randomUUID(),
       expectedRevision: revision,
       captureId,
       actions: [identify([id]), ...(index ? [add(2)] : [])],
     };
     const ack = await writeChange(ctx, original);
-    assert.deepEqual(ack.updated, [{ index: 0, members: [0] }]);
-    assert.equal(ack.created.length, index * 2);
+    const added = createdIds(ack);
+    assert.deepEqual(ack.results, [{ updated: [0] }, ...(index ? [{ created: added }] : [])]);
+    assert.equal(added.length, index * 2);
     const winner = {
-      operationId: ack.operationId,
+      operationId: ack.revision,
       createdCount: index * 2,
-      bottleIds: [id, ...ack.created.map((b) => b.id)],
+      bottleIds: [id, ...added],
     };
     const later = await writeChange(
       { ...ctx, client: "mcp" },
@@ -386,7 +391,7 @@ await test("the first scan can identify existing stock alone or with additions a
     );
     assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
       result: {
-        operationId: ack.operationId,
+        operationId: ack.revision,
         bottles: winner.bottleIds.map((target) => ({ id: target })),
         evidenceIds: [],
       },
@@ -416,13 +421,13 @@ await test("Identify changes only explicit outstanding IDs and never repeats the
   );
   const request = {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [add(6)],
   };
   const ack = await writeChange(ctx, request);
-  const ids = ack.created.map((c) => c.id);
-  const assign = async (selection: string[], expectedRevision: string) =>
+  const ids = createdIds(ack);
+  const assign = async (selection: string[], expectedRevision: string | null) =>
     writeChange(ctx, {
       requestId: crypto.randomUUID(),
       expectedRevision,
@@ -431,7 +436,7 @@ await test("Identify changes only explicit outstanding IDs and never repeats the
     });
   await assert.rejects(assign([...ids, ...ids], ack.revision), /duplicate/u);
   const five = await assign(ids.slice(0, 5), ack.revision);
-  assert.deepEqual(five.updated, [{ index: 0, members: [0, 1, 2, 3, 4] }]);
+  assert.deepEqual(five.results, [{ updated: [0, 1, 2, 3, 4] }]);
   await assert.rejects(assign(ids, five.revision), /stale/u);
   const remaining = (await captureReview(ctx, { captureId })).result;
   assert.ok("bottles" in remaining);
@@ -440,7 +445,7 @@ await test("Identify changes only explicit outstanding IDs and never repeats the
     ids.slice(5),
   );
   const last = await assign(ids.slice(5), five.revision);
-  assert.equal(last.changed, 1);
+  assert.deepEqual(last.results, [{ updated: [0] }]);
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id is not null").get()?.[
       "n"
@@ -486,7 +491,7 @@ await test("a lost dispatch recovers once; a later reading invalidates citations
   assert.partialDeepStrictEqual(await wait, { result: { reading: { status: "ready", id } } });
   const cited = cellarWrite.parse({
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [
       {
@@ -521,13 +526,13 @@ await test("a lost dispatch recovers once; a later reading invalidates citations
     0,
   );
   const count = { ...cited, requestId: crypto.randomUUID(), actions: [add(6)] };
-  assert.equal((await writeChange(writer, count)).created.length, 6);
+  assert.equal(createdIds(await writeChange(writer, count)).length, 6);
 });
 
 await test("different sizes share one explicit release and both saves fit all 32 expanded actions", async (t) => {
   const { ctx, raw } = fixture(t);
   const writer = ctx;
-  let revision = "r1";
+  let revision: string | null = "change";
   for (const existing of [false, true]) {
     const { captureId } = await stagePhotos(
       ctx,
@@ -559,7 +564,7 @@ await test("different sizes share one explicit release and both saves fit all 32
             },
           ],
     });
-    assert.equal(ack.created.length, 32);
+    assert.equal(createdIds(ack).length, 32);
     revision = ack.revision;
   }
   const sizes = raw
@@ -817,7 +822,7 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
   );
   const catalogue = await writeChange(writer, {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     actions: Array.from({ length: 32 }, (_, i) => ({
       kind: "create",
       type: "beverage",
@@ -830,6 +835,8 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
     captureId,
     actions: [add(32)],
   });
+  const bottleIds = createdIds(stock);
+  const beverageIds = createdIds(catalogue);
   const client = await mediaClient(t, ctx);
   async function read(args: Record<string, unknown>) {
     const result = await client.callTool({ name: "cellar.read", arguments: args });
@@ -839,30 +846,32 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
   }
   assert.partialDeepStrictEqual(await read({ review: { captureId } }), {
     result: {
-      bottles: stock.created.map(({ id }) => ({ id })),
+      bottles: bottleIds.map((id) => ({ id })),
     },
   });
   const change = {
     requestId: crypto.randomUUID(),
     expectedRevision: stock.revision,
     captureId,
-    actions: stock.created.map(({ id }, i) => ({
+    actions: bottleIds.map((id, i) => ({
       ...identify([id]),
-      fields: { expectedBeverageId: null, beverageId: catalogue.created[i]?.id },
+      fields: { expectedBeverageId: null, beverageId: beverageIds[i] },
     })),
   };
   const ack = await client.callTool({ name: "cellar.write", arguments: change });
   assert.ok(ack.isError !== true, JSON.stringify(ack.content));
-  assert.partialDeepStrictEqual(ack.structuredContent, {
-    updated: stock.created.map((_, index) => ({ index, members: [0] })),
+  const { revision } = z.object({ revision: z.uuid() }).parse(ack.structuredContent);
+  assert.deepEqual(ack.structuredContent, {
+    revision,
+    results: bottleIds.map(() => ({ updated: [0] })),
   });
   assert.partialDeepStrictEqual(await read({ review: { captureId } }), {
     result: {
-      bottles: stock.created.map(({ id }, i) => ({ id, beverageId: catalogue.created[i]?.id })),
+      bottles: bottleIds.map((id, i) => ({ id, beverageId: beverageIds[i] })),
     },
   });
   const extra = await writeChange(ctx, {
-    expectedRevision: "r4",
+    expectedRevision: revision,
     requestId: crypto.randomUUID(),
     actions: [
       {
@@ -872,7 +881,7 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
       },
     ],
   });
-  assert.equal(extra.changed, 1);
+  assert.equal(createdIds(extra).length, 1);
   const long = await client.callTool({ name: "cellar.read", arguments: { review: { captureId } } });
   assert.equal(long.isError, true);
   const text = JSON.stringify(long.content);
@@ -896,7 +905,7 @@ await test("manual identity binds only the reviewed selection at commit", async 
   const change = (version?: string) =>
     cellarWrite.parse({
       requestId: crypto.randomUUID(),
-      expectedRevision: "r1",
+      expectedRevision: "change",
       captureId,
       actions: [{ ...add(6), selectionVersion: version, fields: { beverageId: "wine" } }],
     });
@@ -907,7 +916,7 @@ await test("manual identity binds only the reviewed selection at commit", async 
   });
   await assert.rejects(writeChange(writer, original), /stale/u);
   const freshChoice = change(retake.evidenceIds[0]);
-  assert.equal((await writeChange(writer, freshChoice)).created.length, 6);
+  assert.equal(createdIds(await writeChange(writer, freshChoice)).length, 6);
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id is not null").get()?.[
       "n"
@@ -931,7 +940,7 @@ await test("removing an input invalidates its manual choice but leaves independe
   const addition = (selectionVersion?: string) =>
     cellarWrite.parse({
       requestId: crypto.randomUUID(),
-      expectedRevision: "r1",
+      expectedRevision: "change",
       captureId,
       actions: [{ ...add(1), selectionVersion, fields: { beverageId: "wine" } }],
     });
@@ -947,7 +956,7 @@ await test("removing an input invalidates its manual choice but leaves independe
   await assert.rejects(writeChange(writer, addition(version)), /stale/u);
   race.mock.restore();
   await assert.rejects(writeChange(writer, addition(version)), /stale/u);
-  assert.equal((await writeChange(writer, addition())).created.length, 1);
+  assert.equal(createdIds(await writeChange(writer, addition())).length, 1);
 });
 
 await test("a claimed capture can replace all removed photos without reviving or reading them", async (t) => {
@@ -962,7 +971,7 @@ await test("a claimed capture can replace all removed photos without reviving or
   );
   await writeChange(ctx, {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [add(2)],
   });
@@ -1056,7 +1065,7 @@ await test("a correction keeps the label and note but withdraws the suggested ID
   const text = "Actually 2021";
   await writeChange(ctx, {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [add(6), { kind: "create", type: "note", fields: { text, evidence: { captureId } } }],
   });

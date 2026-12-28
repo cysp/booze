@@ -56,7 +56,7 @@ export function bottleClaim(
   const fields = readingId === undefined ? {} : { beverageId: "wine", readingId };
   return cellarWrite.parse({
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [{ kind: "create", type: "bottle", fields }],
   });

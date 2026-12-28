@@ -13,11 +13,11 @@ const inspect = `({evidence,readings})=>({
 })`;
 // A fresh client knows only that it wants the last change and its submission.
 const recover = `({operations,evidence,currentStock,pastStock})=>{
- const {id,revision,affected}=operations.at(-1);
+ const {id,affected}=operations.at(-1);
  const target=affected.find(a=>a.type==="bottle").id;
  const photo=evidence.find(p=>p.bottleIds.includes(target));
  const stock=new Map([...currentStock,...pastStock].map(b=>[b.id,b]));
- return {operation:{id,revision,affected},captureId:photo.captureId,bottles:photo.bottleIds.map(id=>{
+ return {operation:{id,affected},captureId:photo.captureId,bottles:photo.bottleIds.map(id=>{
    const {beverageId,status}=stock.get(id);
    return {id,beverageId,status};
  })};
@@ -55,8 +55,9 @@ export async function exerciseMedia(
   await expect(page.getByText(/Year obscured/u)).toBeVisible();
   assert.equal(transfers, 1);
   const review = await call("cellar.read", { review: { captureId: upload.captureId } });
-  const { result: selection } = z
+  const { revision: beforeClaim, result: selection } = z
     .object({
+      revision: z.uuid(),
       result: z.object({
         temporary: z.literal(true),
         version: z.uuid(),
@@ -114,7 +115,7 @@ export async function exerciseMedia(
   );
   const { revision, result } = z
     .object({
-      revision: z.literal("r11"),
+      revision: z.uuid(),
       result: z.object({
         evidence: z
           .array(
@@ -141,6 +142,10 @@ export async function exerciseMedia(
     .parse(snapshot.structuredContent);
   const [{ id: readingId, captureId, evidenceIds }] = result.readings;
   assert.equal(captureId, upload.captureId);
+  assert.notEqual(revision, beforeClaim);
+  assert.deepEqual(rows("select id from cellar_operations where capture_id='" + captureId + "'"), [
+    { id: revision },
+  ]);
   assert.equal(readingId, selection.reading.id);
   assert.deepEqual(evidenceIds, selection.evidenceIds);
   assert.deepEqual(
@@ -191,7 +196,7 @@ export async function exerciseMedia(
   const loser = await call("cellar.write", {
     captureId,
     requestId: crypto.randomUUID(),
-    expectedRevision: "r10",
+    expectedRevision: beforeClaim,
     actions: [{ kind: "create", type: "bottle", fields: {} }],
   });
   assert.equal(loser.isError, true);
@@ -200,7 +205,7 @@ export async function exerciseMedia(
     z
       .object({
         error: z.literal("captureClaimed"),
-        winner: z.object({ bottleIds: z.array(z.uuid()) }),
+        winner: z.object({ operationId: z.literal(revision), bottleIds: z.array(z.uuid()) }),
       })
       .parse(JSON.parse(error.text)).winner.bottleIds,
     stock,
@@ -231,7 +236,12 @@ export async function exerciseMedia(
   const mismatch = await call("cellar.write", identify(crypto.randomUUID()));
   assert.equal(mismatch.isError, true);
   const write = identify(selection.version);
-  const committed = () => rows("select id from cellar_operations where revision>=12");
+  const committed = () =>
+    rows(
+      "select id from cellar_operations where revision > (select revision from cellar_operations where id='" +
+        revision +
+        "')",
+    );
   assert.deepEqual(committed(), []);
 
   // Withhold the reply from recovery. A retry could repair a missing write.
@@ -245,13 +255,12 @@ export async function exerciseMedia(
     code: recover,
   });
   const recovered = z
-    .object({ revision: z.literal("r12"), result: z.unknown() })
+    .object({ revision: z.literal(operationId), result: z.unknown() })
     .parse(resumed.structuredContent);
   assert.deepEqual(recovered.result, {
     captureId,
     operation: {
       id: operationId,
-      revision: "r12",
       affected: [
         { type: "beverage", id: beverageId },
         ...stock.slice(0, 2).map((id) => ({ type: "bottle", id })),
@@ -267,11 +276,8 @@ export async function exerciseMedia(
   assert.deepEqual(retry, original);
   assert.deepEqual(committed(), [{ id: operationId }]);
   assert.deepEqual(retry.structuredContent, {
-    operationId,
-    revision: "r12",
-    changed: 3,
-    created: [{ index: 0, type: "beverage", id: beverageId }],
-    updated: [{ index: 1, members: [0, 1] }],
+    revision: operationId,
+    results: [{ created: [beverageId] }, { updated: [0, 1] }],
   });
   assert.deepEqual(
     rows(
@@ -323,7 +329,7 @@ export async function exerciseMedia(
       .parse(image.content[0]);
     assert.equal(nativeImage.data, pngs[1 - i]);
   }
-  assert.deepEqual(rows("select count(*) n from cellar_operations where revision>12"), [{ n: 0 }]);
+  assert.deepEqual(committed(), [{ id: operationId }]);
   const [{ id: garage }] = z
     .tuple([z.object({ id: z.uuid() })])
     .parse(rows("select id from cellar_locations where name='Garage'"));
