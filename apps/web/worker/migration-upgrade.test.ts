@@ -55,10 +55,12 @@ function verifyUpgrade(
   {
     seed = "",
     retainedRows = "",
+    expectedRows = retainedRows,
     expectedFailure,
   }: {
     readonly seed?: string;
     readonly retainedRows?: string;
+    readonly expectedRows?: string;
     readonly expectedFailure?: RegExp;
   } = {},
 ) {
@@ -85,7 +87,7 @@ function verifyUpgrade(
       using db = new DatabaseSync(databaseFile(existing));
       db.exec(seed);
     }
-    const before = inspect(existing, retainedRows);
+    const before = inspect(existing, expectedRows);
     const accepted = Object.keys(base).toSorted();
     assert.deepEqual(
       before.ledger.map((row) => row["name"]),
@@ -93,7 +95,7 @@ function verifyUpgrade(
     );
     if (expectedFailure !== undefined) {
       assert.throws(() => migrateLocal(existing, candidateDir), expectedFailure);
-      assert.deepEqual(inspect(existing, retainedRows), before);
+      assert.deepEqual(inspect(existing, expectedRows), before);
       return;
     }
     applyRelease([accepted, files], (args) => localD1(existing, args), localId, candidateDir);
@@ -149,7 +151,7 @@ void it("upgrades the accepted target history on populated local D1 without repl
   const base = Object.fromEntries(
     names.map((name) => [name.slice(migrationPath.length), git("show", `${sha}:${name}`)]),
   );
-  verifyUpgrade(base, "application", populatedCellar());
+  verifyUpgrade(base, "application", populatedCellar(base));
 });
 
 function readCandidateMigrations(): MigrationFiles {
@@ -163,10 +165,62 @@ function readCandidateMigrations(): MigrationFiles {
 
 // Seed the accepted schema before the release gate runs. The live cellar and
 // its historical supplement must both survive future migrations.
-function populatedCellar() {
+function populatedCellar(base: MigrationFiles) {
   const current = readFileSync(new URL("../test/cellar.sql", import.meta.url), "utf8");
+  // On subsequent releases seed the same known values and require their retention.
+  const migrated = Object.hasOwn(base, "20261228092651_effective_removal/migration.sql");
+  const removal = `CASE
+    WHEN site_id='personal' AND id='again' THEN '{"outcome":"sale","occurredOn":"2026-08-04"}'
+    WHEN site_id='other' AND id='again' THEN '{"outcome":"breakage"}'
+    WHEN id='historical' THEN '{"outcome":"consumed"}'
+  END`;
   return {
     seed: `${current}
+      INSERT INTO cellar_bottles (site_id,id,status,details_json,purchase_json) VALUES
+        ('personal','again','removed','{"arrivedOn":"2026-01-01"}','{"seller":"PRIVATE"}'),
+        ('other','again','removed',NULL,NULL),
+        ('personal','historical','consumed',NULL,NULL),
+        ('personal','unknown','consumed',NULL,NULL),
+        ('personal','restored','inStock',NULL,NULL),
+        ('personal','void','void',NULL,NULL),
+        ('personal','ambiguous','removed',NULL,NULL),
+        ('personal','repeated','removed',NULL,NULL),
+        ('personal','bad-date','removed',NULL,NULL),
+        ('personal','mismatch','removed',NULL,NULL),
+        ('personal','gap','removed',NULL,NULL),
+        ('personal','conflict','removed','{"arrivedOn":"2026-09-01"}',NULL);
+      ${migrated ? `UPDATE cellar_bottles SET removal_json = ${removal};` : ""}
+      INSERT INTO cellar_operations (site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json) VALUES
+        ('personal','first','person','http','first','PRIVATE',1,2,'[
+          {"type":"bottle","id":"again","before":{"status":"inStock"},"after":{"status":"removed"},"removal":{"outcome":"gift","occurredOn":"2026-02-02"}},
+          {"type":"bottle","id":"historical","before":null,"after":{"status":"consumed"},"removal":{"outcome":"consumed"}},
+          {"type":"bottle","id":"unknown","before":null,"after":{"status":"consumed"}},
+          {"type":"bottle","id":"restored","before":{"status":"inStock"},"after":{"status":"consumed"},"removal":{"outcome":"consumed"}},
+          {"type":"bottle","id":"repeated","before":null,"after":{"status":"removed"},"removal":{"outcome":"gift"}},
+          {"type":"bottle","id":"void","before":null,"after":{"status":"removed"},"removal":{"outcome":"sale"}},
+          {"type":"bottle","id":"gap","before":null,"after":{"status":"removed"},"removal":{"outcome":"loss"}}
+        ]'),
+        ('personal','undo','person','http','undo','PRIVATE',2,3,'[
+          {"type":"bottle","id":"again","before":{"status":"removed"},"after":{"status":"inStock"},"restore":{"corrects":"first","reason":"PRIVATE"}},
+          {"type":"bottle","id":"restored","before":{"status":"consumed"},"after":{"status":"inStock"},"restore":{"corrects":"first"}},
+          {"type":"bottle","id":"gap","before":{"status":"removed"},"after":{"status":"inStock"},"restore":{"corrects":"first"}}
+        ]'),
+        ('personal','second','person','mcp','second','PRIVATE',3,4,'[
+          {"type":"bottle","id":"again","before":{"status":"inStock"},"after":{"status":"removed"},"removal":{"outcome":"sale","occurredOn":"2026-08-04"}},
+          {"type":"bottle","id":"ambiguous","before":null,"after":{"status":"removed"},"removal":{"outcome":"loss"}},
+          {"type":"bottle","id":"ambiguous","before":null,"after":{"status":"removed"},"removal":{"outcome":"gift"}},
+          {"type":"bottle","id":"repeated","before":{"status":"inStock"},"after":{"status":"removed"},"removal":{"outcome":"sale"}},
+          {"type":"bottle","id":"bad-date","before":null,"after":{"status":"removed"},"removal":{"outcome":"gift","occurredOn":"2026-02-31"}},
+          {"type":"bottle","id":"mismatch","before":null,"after":{"status":"removed"},"removal":{"outcome":"consumed"}},
+          {"type":"bottle","id":"gap","before":{"status":"inStock"},"after":{"status":"removed"}},
+          {"type":"bottle","id":"conflict","before":null,"after":{"status":"removed"},"removal":{"outcome":"gift","occurredOn":"2026-08-04"}}
+        ]'),
+        ('personal','edit','person','http','edit','PRIVATE',4,5,'[
+          {"type":"bottle","id":"again","before":{"status":"removed","purchase":null},"after":{"status":"removed","purchase":{"seller":"PRIVATE"}}}
+        ]'),
+        ('other','first','foreign','http','first','PRIVATE',1,2,'[
+          {"type":"bottle","id":"again","before":null,"after":{"status":"removed"},"removal":{"outcome":"breakage"}}
+        ]');
       INSERT INTO cellar_evidence (site_id,id,source,capture_id,request_fingerprint,ordinal,sequence,details_json,upload_id)
         VALUES ('personal','pending','photo','upload','reserved',0,1,'{"size":1234}', 'multipart');
       INSERT INTO users (id, clerk_user_id) VALUES ('migration-user', 'migration-clerk');
@@ -212,12 +266,18 @@ function populatedCellar() {
           'legacy/review-error.json', 'application/json', 678, '2026-09-02T00:00:00Z');
       INSERT INTO label_extractions (id, bottle_id, wine_vintage_id, capture_id, capture_run_id, extracted_fields_json)
         VALUES ('evidence', 'bottle-known', 'known', 'legacy-imported', 'legacy-import-run', '{"label":"RIKARD 2022 SHIRAZ"}');`,
-    retainedRows: `SELECT * FROM users ORDER BY id;
+    retainedRows: retainedCellarRows(),
+    expectedRows: retainedCellarRows(migrated ? "" : `, ${removal} AS removal_json`),
+  };
+}
+
+function retainedCellarRows(extraBottleColumns = "") {
+  return `SELECT * FROM users ORDER BY id;
       SELECT * FROM sites ORDER BY id;
       SELECT * FROM site_memberships ORDER BY site_id, user_id;
       SELECT * FROM cellar_locations ORDER BY site_id, id;
       SELECT * FROM cellar_beverages ORDER BY site_id, id;
-      SELECT * FROM cellar_bottles ORDER BY site_id, id;
+      SELECT *${extraBottleColumns} FROM cellar_bottles ORDER BY site_id, id;
       SELECT * FROM cellar_annotations ORDER BY site_id, id;
       SELECT * FROM cellar_annotation_targets ORDER BY site_id, annotation_id, ordinal;
       SELECT * FROM cellar_evidence ORDER BY site_id, id;
@@ -231,8 +291,7 @@ function populatedCellar() {
       SELECT * FROM image_assets ORDER BY id;
       SELECT * FROM bottle_capture_images ORDER BY capture_id, sort_order;
       SELECT * FROM bottle_capture_runs ORDER BY id;
-      SELECT * FROM bottle_captures ORDER BY id;`,
-  };
+      SELECT * FROM bottle_captures ORDER BY id;`;
 }
 
 void it("rejects removed, renamed, and edited accepted migrations", () => {
