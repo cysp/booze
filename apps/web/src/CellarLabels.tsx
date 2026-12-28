@@ -364,7 +364,7 @@ export function CellarLabels({
       <>
         {disconnected && <button onClick={reconnect}>Reconnect to reading</button>}
         {reading?.current === false && (
-          <p role="alert">Another reading replaced this one. Open Photos to review it.</p>
+          <p role="alert">The photos or reading changed. Review latest choices before saving.</p>
         )}
         {reading?.failed === true && (
           <p role="alert">Reading failed. The photos are still available.</p>

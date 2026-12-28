@@ -469,7 +469,9 @@ export type Session = z.infer<typeof saved>;
 export function restore(workspace: Workspace, key: string): Session {
   const raw = sessionStorage.getItem(key);
   if (raw !== null) return saved.parse(JSON.parse(raw));
-  const previous = sessionStorage.getItem("booze:cellar:1:" + workspace.scope);
+  const previous =
+    sessionStorage.getItem("booze:cellar:2:" + workspace.scope) ??
+    sessionStorage.getItem("booze:cellar:1:" + workspace.scope);
   return {
     draft: fresh(),
     revision: workspace.revision,
@@ -478,7 +480,7 @@ export function restore(workspace: Workspace, key: string): Session {
       : {
           outcome: {
             message:
-              "This tab has data from an earlier version. Check Stock before repeating any changes.",
+              "This tab has data from an earlier version. Check Stock before repeating any changes. If a save was interrupted, check its history first.",
             ids: [],
           },
         }),
