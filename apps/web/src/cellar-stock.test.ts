@@ -19,9 +19,9 @@ function bottle(id: string, fields: Partial<Bottle> = {}): Bottle {
 }
 const data: Workspace["data"] = {
   beverages: [
-    { id: "release", name: "Red", details: { vintage: 2021 }, bottleIds: [] },
-    { id: "lookalike", name: "Red", details: { vintage: 2021 }, bottleIds: [] },
-    { id: "sparkling", name: "Fizz", details: { vintage: "NV" }, bottleIds: [] },
+    { id: "release", name: "Red", details: { vintage: 2021 } },
+    { id: "lookalike", name: "Red", details: { vintage: 2021 } },
+    { id: "sparkling", name: "Fizz", details: { vintage: "NV" } },
   ],
   bottles: [
     bottle("one", { opened: true, reserved: true }),
@@ -123,7 +123,6 @@ test("only current estimates for the right subject can describe a group", () => 
 const wine = (brand: string): Beverage => ({
   id: brand,
   name: "White",
-  bottleIds: [],
   details: { brand },
 });
 test("uses catalogue spelling for display without rewriting source labels", () => {
@@ -156,21 +155,19 @@ test("uses catalogue spelling for display without rewriting source labels", () =
 test("orders by producer then release, retaining a vintage just once", () => {
   const producer = { role: "producer", name: "First Estate" };
   const beverages: Beverage[] = [
-    { id: "a", name: "Ale", details: { brand: "Second Estate" }, bottleIds: [] },
+    { id: "a", name: "Ale", details: { brand: "Second Estate" } },
     {
       id: "b",
       name: "Reserve",
       details: { brand: "West", parties: [producer], vintage: 2022 },
-      bottleIds: [],
     },
     {
       id: "c",
       name: "Reserve 2020",
       details: { parties: [producer], vintage: 2020 },
-      bottleIds: [],
     },
-    { id: "d", name: "Blanc", details: { parties: [producer], vintage: "NV" }, bottleIds: [] },
-    { id: "e", name: "Port", details: null, bottleIds: [] },
+    { id: "d", name: "Blanc", details: { parties: [producer], vintage: "NV" } },
+    { id: "e", name: "Port", details: null },
   ];
   const bottles = beverages.map(({ id }) => bottle(id, { beverageId: id }));
   const { groups } = stock({ ...data, beverages, bottles }, initialFilters);
@@ -188,7 +185,6 @@ test("finds terms in any order on one bottle, restricting years to releases and 
     {
       id: "release",
       name: "Rosé",
-      bottleIds: [],
       details: {
         brand: "L'Étoile",
         origin: "Rhône",
@@ -196,7 +192,7 @@ test("finds terms in any order on one bottle, restricting years to releases and 
         vintage: 2021,
       },
     },
-    { id: "other", name: "Pinot Noir 2020", bottleIds: [], details: null },
+    { id: "other", name: "Pinot Noir 2020", details: null },
   ];
   const bottles = [
     bottle("bottle_951", { locationId: "bar", position: "Front", details: { lot: "ABC" } }),
@@ -244,7 +240,6 @@ test("literal status words match release names independently of the physical ava
       id: "release",
       name: "Reserved Unreserved Opened Rosé",
       details: { vintage: 2021 },
-      bottleIds: [],
     },
   ];
   const bottles = [
@@ -271,4 +266,57 @@ test("literal status words match release names independently of the physical ava
     );
     expect(selected.groups.flatMap((g) => g.bottles.map((b) => b.id))).toEqual([id]);
   }
+});
+
+test("finds producers and composition independently, with explicit numbers distinct from vintages", () => {
+  const beverages: Beverage[] = [
+    {
+      id: "release",
+      name: "Bianco",
+      details: {
+        parties: [{ role: "producer", name: "Cascina" }],
+        vintage: 2021,
+        identifiers: [
+          { scheme: "sku", scope: "release", value: "FARM-RED" },
+          { scheme: "sku", scope: "product", value: "4321" },
+        ],
+      },
+    },
+    { id: "grape", name: "White", details: { composition: [{ variety: "Arneis" }] } },
+    { id: "unknown", name: "Unknown", details: null },
+  ];
+  const bottles = [
+    bottle("one", {
+      bottleNumber: "No 17",
+      details: { identifiers: [{ scheme: "serial", scope: "instance", value: "SERIAL-A" }] },
+    }),
+    bottle("two", { beverageId: "grape", bottleNumber: "17" }),
+    bottle("three", { beverageId: "unknown", bottleNumber: "#17" }),
+    bottle("four", { beverageId: null, bottleNumber: "2021" }),
+    bottle("five", {
+      beverageId: null,
+      details: {
+        identifiers: [
+          { scheme: "serial", scope: "instance", value: "1983" },
+          { scheme: "serial", scope: "instance", value: "#42" },
+        ],
+      },
+    }),
+  ];
+  function search(query: string) {
+    return stock({ ...data, beverages, bottles }, { ...initialFilters, query })
+      .groups.flatMap((group) => group.bottles.map((b) => b.id))
+      .toSorted();
+  }
+  expect(search("Cascina")).toEqual(["one"]);
+  expect(search("arneis")).toEqual(["two"]);
+  expect(search("2021")).toEqual(["one"]);
+  expect(search("#2021")).toEqual(["four"]);
+  expect(search("4321")).toEqual(["one"]);
+  expect(search("1983")).toEqual(["five"]);
+  expect(search("#1983")).toEqual(["five"]);
+  expect(search("No. 42")).toEqual(["five"]);
+  expect(search("serial-a FARM-RED")).toEqual(["one"]);
+  for (const mark of ["17", "#17", "No. 17", "No 17"])
+    expect(search(mark)).toEqual(["one", "three", "two"]);
 });

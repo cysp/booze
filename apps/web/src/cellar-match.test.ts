@@ -178,7 +178,7 @@ test("size can stand alone when the title was rearranged, but must agree with ev
   expect(suggestion("750")).toBeUndefined();
 });
 const region = { image_index: 1, x: 10, y: 10, width: 65, height: 70 };
-const wine = { id: "wine", name: "Farm Red", bottleIds: [], details: { vintage: 2020 } };
+const wine = { id: "wine", name: "Farm Red", details: { vintage: 2020 } };
 test("descriptions and missing optional facts do not hide a supported release", () => {
   const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
   const view = {
@@ -287,7 +287,7 @@ test("an exact display name alone cannot authorize a repeat offer", () => {
   ).toBeUndefined();
 });
 test("a partial name shared with another edition is not enough", () => {
-  const ordinary = { name: "Harbour Gin", id: "plain", details: null, bottleIds: [] };
+  const ordinary = { name: "Harbour Gin", id: "plain", details: null };
   expect(
     choose(
       "Harbour Gin",
@@ -567,11 +567,7 @@ test("a rearranged year cannot be borrowed from another subject on the same view
 
 test("a duplicate designation alone does not qualify a plain name for a repeat offer", () => {
   expect(
-    choose(
-      "Rosé",
-      ["Rosé"],
-      [{ id: "rose", name: "Rosé", details: { designation: "Rosé" }, bottleIds: [] }],
-    ),
+    choose("Rosé", ["Rosé"], [{ id: "rose", name: "Rosé", details: { designation: "Rosé" } }]),
   ).toBeUndefined();
 });
 

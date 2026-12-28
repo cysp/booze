@@ -1,7 +1,6 @@
 import {
   initialFilters,
   locationFilter,
-  locationNames,
   locationLabel,
   stock,
   vintage,
@@ -12,7 +11,7 @@ import { CellarIcon } from "./CellarIcon.tsx";
 import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { CellarAction } from "../shared/cellar-change.ts";
-import { api, media, type Cellar } from "./useCellar.ts";
+import { api, media, reviewsQuery, useWorkspaceView, type Cellar } from "./useCellar.ts";
 import {
   distinguish,
   markings,
@@ -77,11 +76,11 @@ export function Places({
 }): React.ReactElement {
   const { data, revision } = cellar.workspace;
   const [editing, edit] = useState<string>();
-  const labels = locationNames(data.locations);
-  const counts = new Map<string | null, number>();
-  for (const b of data.bottles) {
-    if (b.status === "inStock") counts.set(b.locationId, (counts.get(b.locationId) ?? 0) + 1);
-  }
+  const { locations: labels, locationCounts: counts } = stock(
+    data,
+    initialFilters,
+    cellar.catalogue,
+  );
   const places = [
     ...data.locations.toSorted((a, b) => a.name.localeCompare(b.name)),
     { id: null, name: "Unplaced" },
@@ -149,6 +148,7 @@ const statusLabel = {
   consumed: "Consumed",
 };
 const entries = z.object({
+  revision: z.string(),
   entries: z.array(
     z.object({
       imported: z.boolean().optional(),
@@ -205,8 +205,18 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
   async function load() {
     try {
       const { request } = cellar;
-      const response = await request(api + "?bottleId=" + encodeURIComponent(id));
-      setRows(entries.parse(await response.json()).entries);
+      const response = await request(api + "?bottleId=" + encodeURIComponent(id), {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("History unavailable");
+      const history = entries.parse(await response.json());
+      if (history.revision !== cellar.workspace.revision) {
+        setRows(undefined);
+        await cellar.refresh();
+        cellar.setMessage("Cellar changed. Review this bottle before viewing history.");
+        return;
+      }
+      setRows(history.entries);
     } catch {
       cellar.setMessage("History unavailable. Try again.");
     }
@@ -374,7 +384,12 @@ function BottleSheet({
   close,
   description,
   windows,
-}: BottleProps & { description: string; windows: string[] }) {
+  photos,
+}: BottleProps & {
+  description: string;
+  windows: string[];
+  photos: ReturnType<typeof useWorkspaceView>;
+}) {
   const sheet = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [action, choose] = useState<Action | null>(null);
@@ -472,7 +487,7 @@ function BottleSheet({
                 </button>
               </>
             )}
-            <BottlePhotos data={cellar.workspace.data} bottles={[b]} />
+            <BottlePhotos view={photos} bottles={[b]} />
             <History cellar={cellar} id={b.id} />
             <details>
               <summary>Technical details</summary>
@@ -484,7 +499,22 @@ function BottleSheet({
     </dialog>
   );
 }
-function BottlePhotos({ data, bottles }: { data: Workspace["data"]; bottles: Bottle[] }) {
+function BottlePhotos({
+  view,
+  bottles,
+}: {
+  view: ReturnType<typeof useWorkspaceView>;
+  bottles: Bottle[];
+}) {
+  const { data } = view;
+  if (!data)
+    return view.failed ? (
+      <p role="alert">
+        Photos unavailable. <button onClick={view.retry}>Retry photos</button>
+      </p>
+    ) : (
+      <p role="status">Checking bottle photos…</p>
+    );
   const ids = new Set(bottles.map((b) => b.id));
   const photos = data.evidence.filter(
     (p) => !p.withdrawn && p.removal === null && p.bottleIds.some((id) => ids.has(id)),
@@ -657,25 +687,55 @@ function BottlePicker({
   );
 }
 
+function useStockView(cellar: Cellar, filters: Filters) {
+  const [exact, setExact] = useState(false);
+  const query = exact
+    ? "exactId=" + encodeURIComponent(filters.query)
+    : filters.availability === "all" || filters.availability === "past"
+      ? "availability=" + filters.availability
+      : undefined;
+  const view = useWorkspaceView(cellar, query);
+  const ready = query === undefined || view.data !== undefined;
+  const data = view.data ?? cellar.workspace.data;
+  const term = filters.query;
+  return {
+    data,
+    ready,
+    canLookup: term !== "" && !exact && !data.bottles.some((b) => b.id === term),
+    status: view.failed ? "Stock unavailable" : "Loading stock…",
+    setExact,
+    failed: view.failed,
+  };
+}
+
+function stockTotal(count: number, inStock: number, availability: string) {
+  return availability === "all"
+    ? inStock + " in stock · " + (count - inStock) + " past"
+    : count + (count === 1 ? " bottle" : " bottles");
+}
+
 export function Stock({
   cellar,
   start,
   filters,
   setFilters,
 }: { filters: Filters; setFilters: (next: Filters) => void } & Props): React.ReactElement {
-  const { data, revision } = cellar.workspace;
+  const { revision } = cellar.workspace;
+  const { data, ready, status, failed, canLookup, setExact } = useStockView(cellar, filters);
   const [expanded, expand] = useState<{ id: string; selected: boolean } | null>(null);
+  const photos = useWorkspaceView(cellar, expanded ? "photos=1" : undefined);
   const [limit, setLimit] = useState(30);
   const countFilters = [filters.vintage, filters.location, filters.availability].filter(
     Boolean,
   ).length;
   const [showFilters, show] = useState(!!(filters.vintage || filters.availability));
-  const { groups, count, windows, locations } = stock(data, filters, cellar.catalogue);
+  const { groups, count, inStock, windows, locations } = stock(data, filters, cellar.catalogue);
   const scopedPlace = locationLabel(filters.location, locations);
   const candidate = cellar.catalogue.get(filters.beverageId);
   function change(patch: Partial<Filters>) {
     expand(null);
     setLimit(30);
+    setExact(false);
     setFilters({ ...filters, ...patch });
   }
   const searching = filters.query !== "" || countFilters > 0 || !!filters.beverageId;
@@ -718,9 +778,19 @@ export function Stock({
           </button>
         </div>
       )}
+      {canLookup && (
+        <button
+          onClick={() => {
+            change({ ...initialFilters, query: filters.query });
+            setExact(true);
+          }}
+        >
+          Look up exact bottle ID
+        </button>
+      )}
       <div className="stock-total">
         <h2 aria-live="polite">
-          {count} {count === 1 ? "bottle" : "bottles"}
+          {ready ? stockTotal(count, inStock, filters.availability) : status}
           {scopedPlace !== undefined && " · " + scopedPlace}
         </h2>
         {searching && (
@@ -733,72 +803,86 @@ export function Stock({
           </button>
         )}
       </div>
-      {count === 0 ? (
-        <p className="stock-empty">
-          {searching
-            ? "No bottles match. Try a different search or clear the filters."
-            : "No bottles in stock. Choose Add bottles to get started."}
+      {failed && (
+        <p role="alert">
+          Could not load this selection.{" "}
+          <button
+            onClick={() => {
+              void cellar.refresh();
+            }}
+          >
+            Refresh cellar
+          </button>
         </p>
-      ) : (
-        <div className="stock-list">
-          <div className="stock-columns" aria-hidden="true">
-            <span>Beverage</span>
-            <span>Location</span>
-            <span>Notes</span>
-            <span>Qty</span>
-          </div>
-          {groups.slice(0, limit).map((row) => {
-            const [first] = row.bottles;
-            if (!first) return null;
-            const active = row.bottles.find((b) => b.id === expanded?.id);
-            const single = row.bottles.length === 1;
-            const places = active ? bottlePlaces(row) : [];
-            const chosen = expanded?.selected === true ? active : undefined;
-            const place = places.find((p) => p.id === chosen?.locationId);
-            const choice = place?.choices.find((c) => c.id === chosen?.id);
-            return (
-              <div key={row.key} className="stock-row">
-                <button
-                  className="stock-summary"
-                  aria-haspopup={single ? "dialog" : undefined}
-                  aria-expanded={single ? undefined : !!active}
-                  onClick={() => {
-                    expand(active ? null : { id: first.id, selected: single });
-                  }}
-                >
-                  <GroupSummary row={row} first={first} />
-                </button>
-                {active && !single && (
-                  <div className="stock-detail">
-                    <BottlePicker
-                      places={places}
-                      select={(id) => {
-                        expand({ id, selected: true });
+      )}
+      {ready &&
+        (count === 0 ? (
+          <p className="stock-empty">
+            {searching
+              ? "No bottles match. Try a different search or clear the filters."
+              : "No bottles in stock. Choose Add bottles to get started."}
+          </p>
+        ) : (
+          <div className="stock-list">
+            <div className="stock-columns" aria-hidden="true">
+              <span>Beverage</span>
+              <span>Location</span>
+              <span>Notes</span>
+              <span>Qty</span>
+            </div>
+            {groups.slice(0, limit).map((row) => {
+              const [first] = row.bottles;
+              if (!first) return null;
+              const active = row.bottles.find((b) => b.id === expanded?.id);
+              const single = row.bottles.length === 1;
+              const places = active ? bottlePlaces(row) : [];
+              const chosen = expanded?.selected === true ? active : undefined;
+              const place = places.find((p) => p.id === chosen?.locationId);
+              const choice = place?.choices.find((c) => c.id === chosen?.id);
+              return (
+                <div key={row.key} className="stock-row">
+                  <button
+                    className="stock-summary"
+                    aria-haspopup={single ? "dialog" : undefined}
+                    aria-expanded={single ? undefined : !!active}
+                    onClick={() => {
+                      expand(active ? null : { id: first.id, selected: single });
+                    }}
+                  >
+                    <GroupSummary row={row} first={first} />
+                  </button>
+                  {active && !single && (
+                    <div className="stock-detail">
+                      <BottlePicker
+                        places={places}
+                        select={(id) => {
+                          expand({ id, selected: true });
+                        }}
+                      />
+                      {!chosen && <BottlePhotos view={photos} bottles={row.bottles} />}
+                    </div>
+                  )}
+                  {chosen && place && choice && (
+                    <BottleSheet
+                      key={JSON.stringify([chosen.id, revision])}
+                      cellar={cellar}
+                      b={chosen}
+                      start={start}
+                      locations={locations}
+                      description={place.name + " · " + choice.text}
+                      photos={photos}
+                      windows={windows(chosen)}
+                      close={() => {
+                        expand(single ? null : { id: chosen.id, selected: false });
                       }}
                     />
-                    {!chosen && <BottlePhotos data={data} bottles={row.bottles} />}
-                  </div>
-                )}
-                {chosen && place && choice && (
-                  <BottleSheet
-                    key={JSON.stringify([chosen.id, revision])}
-                    cellar={cellar}
-                    b={chosen}
-                    start={start}
-                    locations={locations}
-                    description={place.name + " · " + choice.text}
-                    windows={windows(chosen)}
-                    close={() => {
-                      expand(single ? null : { id: chosen.id, selected: false });
-                    }}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {limit < groups.length && (
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      {ready && limit < groups.length && (
         <button
           className="more-stock"
           onClick={() => {
@@ -913,13 +997,14 @@ export function Reviews({
   const targets = recordedBottles(data);
   const unknowns = data.bottles.some((b) => b.status === "inStock" && b.beverageId === null);
   const [filter, setFilter] = useState(linked);
-  const { resume, notice, blocked } = useResume(cellar, start);
+  const { resume, notice, blocked } = useResume(cellar, start, reviewsQuery);
   const submissions = Map.groupBy(data.evidence, (photo) => photo.captureId);
+  if (cellar.busy) return <p role="status">Loading reviews…</p>;
   return (
     <div className="panel">
       <button
         onClick={() => {
-          void cellar.refresh();
+          void cellar.refresh(reviewsQuery);
         }}
       >
         Refresh reviews

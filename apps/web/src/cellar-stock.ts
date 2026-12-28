@@ -99,7 +99,7 @@ export function locationNames(locations: Data["locations"]): Map<string, string>
 }
 
 function stockFilter(bottles: Bottle[], filters: Filters) {
-  const query = filters.query.trim();
+  const query = filters.query;
   const exact = query ? bottles.find((b) => b.id === query) : undefined;
   const matches = stockSearch(query);
   return (b: Bottle, beverage: Beverage | undefined, place: string) => {
@@ -120,6 +120,8 @@ export function stock(
   groups: StockGroup[];
   locations: Map<string, string>;
   count: number;
+  inStock: number;
+  locationCounts: Map<string | null, number>;
   windows: (b: Bottle) => string[];
 } {
   const beverages = new Map(data.beverages.map((v) => [v.id, v]));
@@ -127,7 +129,9 @@ export function stock(
   const groups = new Map<string, StockGroup>();
   const windows = windowIndex(data.assessments);
   const matches = stockFilter(data.bottles, filters);
+  const locationCounts = new Map<string | null, number>();
   let count = 0;
+  let inStock = 0;
   for (const b of data.bottles) {
     const beverage = beverages.get(b.beverageId ?? "");
     const place = locations.get(b.locationId ?? "") ?? "Unplaced";
@@ -159,6 +163,10 @@ export function stock(
     if (b.opened === true) row.opened += 1;
     groups.set(key, row);
     count += 1;
+    if (b.status === "inStock") {
+      inStock += 1;
+      locationCounts.set(b.locationId, (locationCounts.get(b.locationId) ?? 0) + 1);
+    }
   }
   return {
     locations,
@@ -166,6 +174,8 @@ export function stock(
       (a, b) => a.sortBy.localeCompare(b.sortBy) || a.name.localeCompare(b.name),
     ),
     count,
+    inStock,
+    locationCounts,
     windows,
   };
 }
