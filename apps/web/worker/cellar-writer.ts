@@ -8,9 +8,9 @@ import {
   cellarOperations as log,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { additionFingerprint, canonicalAdditionInput } from "../shared/addition-operation.ts";
+import { additionFingerprint } from "../shared/addition-operation.ts";
 import { maximumActions, type CellarChange, type WriteReceipt } from "../shared/cellar-change.ts";
 
 import {
@@ -42,7 +42,7 @@ const receiptEffects = z.array(
     index: z.int().nonnegative(),
     captureId: z.string().optional(),
     member: z.int().nonnegative().optional(),
-    detach: z.array(z.string()).optional(),
+    indirect: z.boolean().optional(),
     type: z.enum(["bottle", "beverage", "location", "annotation"]),
     id: z.string(),
     before: z.record(z.string(), z.unknown()).nullable(),
@@ -57,7 +57,7 @@ function receipt(
     action.kind === "create" ? { created: [] } : { updated: [] },
   );
   for (const effect of effects) {
-    if (effect.detach) continue;
+    if (effect.indirect === true) continue;
     const result = results[effect.index];
     if (!result) throw new Error("Invalid receipt");
     if ("created" in result) result.created.push(effect.id);
@@ -125,15 +125,24 @@ async function claimFor({ db, scope }: WriterContext, captureId: string, adding:
   });
 }
 
+function checkMutationLimit(effects: Effect[]) {
+  const links = effects.filter(
+    (e) =>
+      e.type === "annotation" &&
+      ("indirect" in e || (e.before === null && e.after.subjects.length > 0)),
+  );
+  if (effects.length + links.length > maximumActions) throw limitError("mutations");
+}
+
 async function prepare({ db, scope }: WriterContext, request: CellarChange) {
   const { actions, captureId } = request;
   validateActions(actions);
-  const facts = await changeFacts(db, scope, actions, request.expectedRevision);
-  const effects = calculateEffects(actions, facts.inventory);
+  const inventory = await changeFacts(db, scope, actions, request.expectedRevision);
+  const effects = calculateEffects(actions, inventory);
   let version;
   let used = false;
   for (const effect of effects) {
-    if (effect.type !== "bottle") continue;
+    if (effect.type !== "bottle" || effect.indirect) continue;
     const action = actions[effect.index];
     if (action?.type !== "bottle") throw new ChangeError("invalid", effect.index);
     const assignment =
@@ -153,12 +162,7 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
     }
   }
   if (captureId !== undefined && !used) throw new ChangeError("invalid");
-  const links = effects.filter(
-    (e) =>
-      e.type === "annotation" &&
-      (e.after === null || (e.before === null && e.after.subjects.length > 0)),
-  );
-  if (effects.length + links.length > maximumActions) throw limitError("mutations");
+  checkMutationLimit(effects);
   const guard = await mediaGuard(db, scope, effects, captureId, version);
   return { effects, guard };
 }
@@ -172,7 +176,7 @@ function resolve(effects: Effect[]): Effect<string>[] {
     return assigned;
   }
   return effects.map((effect) => {
-    if ("detach" in effect) return effect;
+    if (effect.type === "annotation" && "indirect" in effect) return effect;
     if (effect.before === null) ids.set(effect.index, crypto.randomUUID());
     const id = existing(effect.id);
     if (effect.type === "annotation")
@@ -185,92 +189,56 @@ function resolve(effects: Effect[]): Effect<string>[] {
         },
       };
     if (effect.type !== "bottle") return { ...effect, id };
-    const { locationId, beverageId } = effect.after;
+    const { locationId, beverageId, ...facts } = effect.after;
     return {
       ...effect,
       id,
       after: {
-        ...effect.after,
-        beverageId: beverageId === null ? null : existing(beverageId),
-        locationId: locationId === null ? null : existing(locationId),
+        ...facts,
+        ...(beverageId !== undefined && {
+          beverageId: beverageId === null ? null : existing(beverageId),
+        }),
+        ...(locationId !== undefined && {
+          locationId: locationId === null ? null : existing(locationId),
+        }),
       },
     };
   });
 }
 
-type BottleEffect = Extract<Effect<string>, { type: "bottle" }>;
-type Facts = BottleEffect["after"];
-type Persisted =
-  | Exclude<Effect<string>, BottleEffect>
-  | (Omit<BottleEffect, "before" | "after"> & {
-      before: Partial<Facts> | null;
-      after: Partial<Facts>;
-    });
-
-function changedFields<T extends object>(from: T, to: T, lifecycle: boolean) {
-  const before: Partial<T> = {};
-  const after: Partial<T> = {};
-  for (const key in to) {
-    if (
-      (lifecycle && ["status", "locationId", "position", "reservedFor", "removal"].includes(key)) ||
-      (from[key] !== to[key] &&
-        canonicalAdditionInput(from[key]) !== canonicalAdditionInput(to[key]))
-    ) {
-      before[key] = from[key];
-      after[key] = to[key];
-    }
-  }
-  return { before, after };
-}
-
-// Keep the full transition context for reversal. Other updates need only
-// the changed columns, including implicit changes such as clearing position.
-function persisted(effect: Effect<string>): Persisted {
-  if (effect.type !== "bottle" || effect.before === null) return effect;
-  const lifecycle = effect.restore ?? effect.void ?? effect.removal;
-  const { before, after } = changedFields(effect.before, effect.after, lifecycle !== undefined);
-  return { ...effect, before, after };
-}
-
 function mutations(
   db: BoozeDatabase,
   scope: PersonalCellar,
-  effect: Persisted,
+  effect: Effect<string>,
 ): ReturnType<typeof cellarPermissionGuard>[] {
   const { siteId, userId } = scope;
   if (effect.type !== "annotation") return [mutation(db, siteId, effect)];
   const { id } = effect;
-  if ("detach" in effect) {
-    const unlink = db
+  const { after } = effect;
+  let record;
+  if ("indirect" in effect) {
+    record = db
       .delete(cellarAnnotationTargets)
       .where(
         and(
           eq(cellarAnnotationTargets.siteId, siteId),
           eq(cellarAnnotationTargets.annotationId, id),
-          inArray(cellarAnnotationTargets.beverageId, effect.detach),
         ),
       );
-    if (effect.after) return [unlink];
-    return [
-      unlink,
-      db
-        .delete(cellarAnnotations)
-        .where(and(eq(cellarAnnotations.siteId, siteId), eq(cellarAnnotations.id, id))),
-    ];
+  } else {
+    const bodyJson = JSON.stringify(effect.after.body);
+    if (effect.before !== null)
+      return [
+        db
+          .update(cellarAnnotations)
+          .set({ bodyJson, withdrawnAt: after.current ? null : sql`CURRENT_TIMESTAMP` })
+          .where(and(eq(cellarAnnotations.siteId, siteId), eq(cellarAnnotations.id, id))),
+      ];
+    record = db
+      .insert(cellarAnnotations)
+      .values({ siteId, id, kind: after.kind, author: userId, bodyJson });
+    if (after.subjects.length === 0) return [record];
   }
-  const { after } = effect;
-  const bodyJson = JSON.stringify(after.body);
-  if (effect.before !== null)
-    return [
-      db
-        .update(cellarAnnotations)
-        .set({ bodyJson, withdrawnAt: after.current ? null : sql`CURRENT_TIMESTAMP` })
-        .where(and(eq(cellarAnnotations.siteId, siteId), eq(cellarAnnotations.id, id))),
-    ];
-  const record = db
-    .insert(cellarAnnotations)
-    .values({ siteId, id, kind: after.kind, author: userId, bodyJson });
-  if (after.subjects.length === 0) return [record];
   const links = db.insert(cellarAnnotationTargets).values(
     after.subjects.map((s, ordinal) => ({
       siteId,
@@ -287,7 +255,7 @@ function mutations(
 function mutation(
   db: BoozeDatabase,
   siteId: string,
-  effect: Exclude<Persisted, { type: "annotation" }>,
+  effect: Exclude<Effect<string>, { type: "annotation" }>,
 ) {
   const { id } = effect;
   if (effect.type === "location")
@@ -351,7 +319,7 @@ async function commit(
   claim: string | null,
 ) {
   const { siteId, userId } = scope;
-  const effects = resolve(planned).map((effect) => persisted(effect));
+  const effects = resolve(planned);
   const id = crypto.randomUUID();
   const result = receipt(request, id, effects);
   bound(result, maximumResultBytes, "receiptBytes");

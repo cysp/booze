@@ -56,18 +56,9 @@ await test("rejects invalid authority, links, unavailable targets and repeated e
   assert.deepEqual(plan([same]), []);
 });
 
-await test("moves clear positions, preserve reservations and compare exact effects without revealing reasons", async () => {
+await test("moves record the changed location and cleared position, omitting unchanged reservations", async () => {
   const actions = z.array(cellarAction).parse([rack, move, add]);
   const effects = calculateEffects(actions, inventory);
-  const common = {
-    beverageId: null,
-    volumeMl: null,
-    details: null,
-    purchase: null,
-    removal: null,
-    bottleNumber: null,
-    status: "inStock",
-  };
   assert.deepEqual(effects[1], {
     selection: "identified",
     index: 1,
@@ -75,7 +66,7 @@ await test("moves clear positions, preserve reservations and compare exact effec
     type: "bottle",
     id: "one",
     protected: true,
-    before: { ...common, locationId: "garage", position: "left", reservedFor: "dinner" },
-    after: { ...common, locationId: { created: 0 }, position: null, reservedFor: "dinner" },
+    before: { locationId: "garage", position: "left" },
+    after: { locationId: { created: 0 }, position: null },
   });
 });

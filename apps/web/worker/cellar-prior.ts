@@ -4,6 +4,7 @@ import type { BoozeDatabase } from "@chikachow/booze-db";
 import { z } from "zod";
 import { inPersonalCellar, type PersonalCellar } from "./api/auth.ts";
 import { maximumActions, removal, type CellarAction } from "../shared/cellar-change.ts";
+import { dataset, type Dataset } from "../shared/cellar.ts";
 import { cellarReader } from "./cellar-reader.ts";
 import {
   subjectsOf,
@@ -79,35 +80,30 @@ export async function changeFacts(
   scope: PersonalCellar,
   actions: CellarAction[],
   revision: string | null,
-): Promise<{ inventory: Inventory; asOf: string }> {
+): Promise<Inventory> {
   const prior = await priorDecisions(db, scope, actions);
   const { targets, destinations, beverages, annotations } = references(actions);
-  const deleting = actions.flatMap((a) =>
-    a.type === "beverage" && a.kind === "update" && "delete" in a.fields ? [a.id] : [],
-  );
-  if (deleting.length > 0) {
-    // The public beverage projection omits void bottles. Every assignment
-    // still has a foreign key, as do withdrawn annotation subjects.
-    // Unlink a shared note once, regardless of how many targets it loses.
-    const links = await db.all<{ note: string | null; assigned: string | null }>(sql`
-      select distinct t.annotation_id note, case when exists(
-        select 1 from cellar_bottles b where b.site_id=v.site_id and b.beverage_id=v.id
-      ) then v.id end assigned from cellar_beverages v
-      left join cellar_annotation_targets t on t.site_id=v.site_id and t.beverage_id=v.id
-      where ${inPersonalCellar(scope, sql`v.site_id`)}
-      and v.id in (select value from json_each(${JSON.stringify(deleting)}))
-      limit ${maximumActions + 1}`);
-    if (links.length > maximumActions) throw limitError("annotationLinks");
-    for (const link of links) {
-      if (link.assigned !== null)
-        throw new ChangeError(
-          "invalid",
-          actions.findIndex(
-            (a) => a.kind === "update" && a.type === "beverage" && a.id === link.assigned,
-          ),
-        );
-      if (link.note !== null) annotations.push(link.note);
-    }
+  const sources = actions.flatMap((a) => {
+    if (a.type !== "beverage" || a.kind !== "update") return [];
+    if ("ids" in a) return a.ids;
+    return "delete" in a.fields ? [a.id] : [];
+  });
+  if (sources.length > 0) {
+    const merging = actions.some((a) => a.type === "beverage" && "ids" in a);
+    const ids = JSON.stringify(sources);
+    // Include void assignments and withdrawn annotations. Each shared
+    // annotation is rewritten once, preserving its complete target order.
+    const links = await db.all<{ kind: string; id: string }>(sql`
+      select 'bottle' kind,b.id from cellar_bottles b where ${inPersonalCellar(scope, sql`b.site_id`)}
+      and b.beverage_id in (select value from json_each(${ids}))
+      union all
+      select distinct 'annotation',t.annotation_id from cellar_annotation_targets t
+      where ${inPersonalCellar(scope, sql`t.site_id`)}
+      and t.beverage_id in (select value from json_each(${ids}))
+      limit ${merging ? maximumActions + 1 : 1}`);
+    if (!merging && links.length > 0) throw new ChangeError("invalid");
+    if (links.length + sources.length > maximumActions) throw limitError("mutations");
+    for (const link of links) (link.kind === "bottle" ? targets : annotations).push(link.id);
   }
   for (const decision of prior)
     if (typeof decision.before?.locationId === "string")
@@ -115,35 +111,25 @@ export async function changeFacts(
   const purchases = actions.flatMap((a) =>
     a.kind === "update" && a.type === "bottle" && a.fields.purchase !== undefined ? a.ids : [],
   );
-  const facts = await cellarReader(db, scope, {
+  const restrictions: Partial<Record<Dataset, string[]>> = {
     bottles: targets,
     annotations,
     reservations: targets,
     purchases,
     locations: destinations,
     beverages,
-  })([
-    "bottles",
-    "reservations",
-    "locations",
-    "beverages",
-    "annotations",
-    ...(purchases.length > 0 ? ["purchases" as const] : []),
-  ]);
+  };
+  const names = dataset.options.filter((name) => (restrictions[name]?.length ?? 0) > 0);
+  const facts = await cellarReader(db, scope, restrictions)(names);
   if (facts.revision !== revision) throw new ChangeError("stale");
-  const { bottles, locations, reservations } = facts.data;
-  if (!bottles || !locations || !reservations) throw new ChangeError("unavailable");
   return {
-    asOf: facts.asOf,
-    inventory: {
-      bottles,
-      locations,
-      reservations,
-      prior,
-      annotations: facts.data.annotations ?? [],
-      beverages: facts.data.beverages ?? [],
-      purchases: facts.data.purchases ?? [],
-    },
+    bottles: facts.data.bottles ?? [],
+    locations: facts.data.locations ?? [],
+    reservations: facts.data.reservations ?? [],
+    prior,
+    annotations: facts.data.annotations ?? [],
+    beverages: facts.data.beverages ?? [],
+    purchases: facts.data.purchases ?? [],
   };
 }
 
@@ -155,7 +141,10 @@ function references(actions: CellarAction[]) {
   for (const a of actions) {
     if (a.kind === "update") {
       if (a.type === "bottle") targets.push(...a.ids);
-      if (a.type === "beverage") beverages.push(a.id);
+      if (a.type === "beverage") {
+        if ("ids" in a) beverages.push(...a.ids, a.fields.mergeInto);
+        else beverages.push(a.id);
+      }
       if (a.type === "location") destinations.push(a.id);
     }
     if (a.type === "note" || a.type === "observation" || a.type === "assessment") {
@@ -196,7 +185,7 @@ export async function mediaGuard(
     }
     if (
       e.type === "annotation" &&
-      !("detach" in e) &&
+      !("indirect" in e) &&
       e.before === null &&
       "evidence" in e.after.body &&
       e.after.body.evidence

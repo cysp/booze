@@ -87,6 +87,7 @@ await test("editing either date checks the resulting pair, including partial cor
   assert.equal(operation?.changes.length, 1);
   assert.deepEqual(operation?.changes[0]?.before, { removal: gift });
   assert.deepEqual(operation?.changes[0]?.after, { removal: changed });
+  assert.partialDeepStrictEqual(operation?.changes[0], { editRemoval: {} });
   assert.doesNotMatch(JSON.stringify(operation), /PRIVATE/u);
   await save(edit([id], { editRemoval: { occurredOn: null } }));
   assert.deepEqual(row(id), { ...original, removal: { outcome: "sale" } });
@@ -109,6 +110,39 @@ await test("editing either date checks the resulting pair, including partial cor
     arrival: "2026-01-10",
     removal: null,
   });
+});
+
+await test("restating a gift while correcting volume records only the volume change", async (t) => {
+  const { save, read, sql } = await fixture(t);
+  const gift = { outcome: "gift", occurredOn: "2026-01-07" };
+  const registration = await save(create({ removal: gift }));
+  const [id] = createdIds(registration);
+  assert.ok(id !== undefined);
+  const editRemoval = { ...gift, corrects: registration.revision, reason: "PRIVATE reason" };
+  await assert.rejects(save(edit([id], { editRemoval: { ...gift, corrects: "obsolete" } })), {
+    message: "invalid",
+  });
+  assert.deepEqual(await save(edit([id], { editRemoval })), {
+    revision: registration.revision,
+    results: [{ updated: [] }],
+  });
+  const update = await save(
+    edit([id], { editRemoval, netContent: { value: 750, unitCode: "MLT" } }),
+  );
+  const operation = (await read(["operations"], update.revision ?? "")).data.operations?.[0];
+  assert.deepEqual(operation?.changes, [
+    {
+      type: "bottle",
+      id,
+      selection: "identified",
+      before: { volumeMl: null },
+      after: { volumeMl: 750 },
+    },
+  ]);
+  const audit = sql
+    .prepare("select effects_json from cellar_operations where id=?")
+    .get(update.revision);
+  assert.doesNotMatch(String(audit?.["effects_json"]), /editRemoval|PRIVATE/u);
 });
 
 await test("a void preserves a numbered, annotated departure for two distinct reversals", async (t) => {

@@ -72,21 +72,23 @@ type AnnotationChange<T> = Change<T, "annotation", Annotation<string>, Annotatio
   corrects?: string;
   reason?: string | undefined;
 };
-type DetachedNote = {
+type SubjectList = Omit<Annotation<string>, "body">;
+type Retarget = {
   type: "annotation";
-  id: string;
   index: number;
-  before: Omit<Extract<StoredAnnotation, { kind: "note" }>, "id">;
-  after: Annotation<string> | null;
-  detach: string[];
-  evidence?: z.infer<typeof annotationBody.note>["evidence"];
+  id: string;
+  indirect: true;
+  before: SubjectList;
+  after: SubjectList;
 };
-export type Effect<T = Local> =
+type Merge = Extract<CellarAction, { type: "beverage"; ids: string[] }>;
+type ActionEffect<T, BottleBefore, BottleAfter> =
   | AnnotationChange<T>
-  | DetachedNote
+  | Retarget
   | Change<T, "location", { name: string }>
-  | Change<T, "beverage", Beverage, Beverage | null>
-  | (Change<T, "bottle", Bottle<string>, Bottle<T>> & {
+  | (Change<T, "beverage", Beverage, Beverage | null> & { mergeInto?: string; member?: number })
+  | (Change<T, "bottle", BottleBefore, BottleAfter> & {
+      indirect?: true;
       member?: number;
       captureId?: string;
       readingId?: string;
@@ -98,6 +100,8 @@ export type Effect<T = Local> =
       editRemoval?: z.infer<typeof correction>;
       void?: z.infer<typeof correction>;
     });
+type Evaluated = ActionEffect<Local, Bottle<string>, Bottle<Local>>;
+export type Effect<T = Local> = ActionEffect<T, Partial<Bottle<string>>, Partial<Bottle<T>>>;
 export type Prior = {
   operation: string;
   type: string;
@@ -121,6 +125,8 @@ export function limitError(limit: string, index?: number): ChangeError {
 }
 
 export function validateActions(actions: CellarAction[]): void {
+  if (actions.some((a) => "delete" in a.fields) && !actions.every((a) => "delete" in a.fields))
+    throw new ChangeError("invalid");
   let total = 0;
   for (const [index, action] of actions.entries()) {
     const count = actionSize(action);
@@ -142,7 +148,7 @@ function requireRecord<T>(value: T | undefined, index: number): T {
 }
 
 type StockAction = Extract<CellarAction, { type: "bottle" }>;
-type StockChange = Extract<Effect, { type: "bottle" }>;
+type StockChange = Extract<Evaluated, { type: "bottle" }>;
 const empty: Bottle<string> = {
   locationId: null,
   beverageId: null,
@@ -390,11 +396,11 @@ function stockEffect(
 }
 
 function beverageEffect(
-  action: Extract<CellarAction, { type: "beverage" }>,
+  action: Exclude<Extract<CellarAction, { type: "beverage" }>, Merge>,
   index: number,
   id: Local,
   inventory: Inventory,
-): Effect {
+): Evaluated {
   const existing =
     action.kind === "update"
       ? requireRecord(
@@ -501,61 +507,81 @@ function reviseAnnotation(
   return { ...change, after: { ...before, body: { ...body, text: fields.text } } };
 }
 
-// A cleanup is reviewed against already-reconciled records. Never turn a
-// single-subject note into a cellar-wide note by removing its last link.
-function cleanupTargets(actions: CellarAction[]) {
-  const deletions = new Map<string, number>();
-  const discard = new Map<string, string>();
-  const detachments = new Map<string, Set<string>>();
-  for (const [index, action] of actions.entries()) {
-    if (action.type !== "beverage" || action.kind !== "update" || !("delete" in action.fields))
+// A merge owns its entire set of relinks. The only other permissible
+// change is an explicit correction to the surviving description.
+function mergeEffects(
+  action: Merge,
+  index: number,
+  actions: CellarAction[],
+  inventory: Inventory,
+): Evaluated[] {
+  const { mergeInto } = action.fields;
+  const sources = new Set(action.ids);
+  if (sources.size !== action.ids.length || sources.has(mergeInto))
+    throw new ChangeError("duplicate", index);
+  for (const other of actions) {
+    if (other === action) continue;
+    if (
+      other.type !== "beverage" ||
+      !("id" in other) ||
+      other.id !== mergeInto ||
+      "delete" in other.fields
+    )
       throw new ChangeError("invalid", index);
-    deletions.set(action.id, index);
-    const requested = action.fields.detachNoteIds ?? [];
-    const targets = new Set(requested);
-    if (targets.size !== requested.length) throw new ChangeError("duplicate", index);
-    detachments.set(action.id, targets);
-    for (const note of action.fields.discardNoteIds ?? []) {
-      if (discard.has(note)) throw new ChangeError("duplicate", index);
-      discard.set(note, action.id);
-    }
   }
-  return { deletions, discard, detachments };
-}
-function cleanupNotes(actions: CellarAction[], inventory: Inventory): Effect[] {
-  const { deletions, discard, detachments } = cleanupTargets(actions);
-  const changes: DetachedNote[] = [];
-  for (const row of inventory.annotations ?? []) {
-    const detach = row.subjects.flatMap((s) =>
-      s.type === "beverage" && deletions.has(s.id) ? [s.id] : [],
-    );
-    const first = detach[0];
-    if (first === undefined) continue;
-    const index = requireRecord(deletions.get(first), 0);
-    if (row.kind !== "note" || row.body.instruction) throw new ChangeError("invalid", index);
-    const { id, ...before } = row;
-    const remaining = row.subjects.filter((s) => s.type !== "beverage" || !deletions.has(s.id));
-    if (remaining.length === 0) {
-      if (discard.get(id) !== first || row.subjects.length !== 1)
-        throw new ChangeError("invalid", index);
-      discard.delete(id);
-    } else
-      for (const target of detach)
-        if (detachments.get(target)?.delete(id) !== true)
-          throw new ChangeError("invalid", deletions.get(target));
+  const catalogue = inventory.beverages ?? [];
+  requireRecord(
+    catalogue.find((b) => b.id === mergeInto),
+    index,
+  );
+  const changes: Evaluated[] = [];
+  for (const row of inventory.bottles) {
+    const before = currentBottle(row, inventory, index);
+    changes.push({
+      type: "bottle",
+      index,
+      id: row.id,
+      indirect: true,
+      protected: !row.eligibleForAllocation,
+      before,
+      after: { ...before, beverageId: mergeInto },
+    });
+  }
+  for (const { id, kind, current, subjects } of inventory.annotations ?? []) {
+    const before = { kind, current, subjects };
+    const seen = new Set<string>();
+    const ordered = subjects
+      .map((s) => (s.type === "beverage" && sources.has(s.id) ? { ...s, id: mergeInto } : s))
+      .filter((s) => {
+        const key = s.type + "/" + s.id;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
     changes.push({
       type: "annotation",
       index,
       id,
+      indirect: true,
       before,
-      detach,
-      ...(row.body.evidence && { evidence: row.body.evidence }),
-      after: remaining.length === 0 ? null : { ...before, subjects: remaining },
+      after: { ...before, subjects: ordered },
     });
   }
-  for (const target of discard.values()) throw new ChangeError("invalid", deletions.get(target));
-  for (const [target, ids] of detachments)
-    if (ids.size > 0) throw new ChangeError("invalid", deletions.get(target));
+  for (const [member, id] of action.ids.entries()) {
+    const { name, details } = requireRecord(
+      catalogue.find((b) => b.id === id),
+      index,
+    );
+    changes.push({
+      type: "beverage",
+      index,
+      id,
+      member,
+      mergeInto,
+      before: { name, details },
+      after: null,
+    });
+  }
   return changes;
 }
 
@@ -565,7 +591,7 @@ function stockEffects(
   actions: CellarAction[],
   inventory: Inventory,
   updated: Set<string>,
-): Effect[] {
+): Evaluated[] {
   function checked(member: number) {
     const change = stockEffect(action, index, inventory, member);
     const { locationId, beverageId } = change.after;
@@ -592,18 +618,53 @@ function stockEffects(
   });
 }
 
-export function calculateEffects(actions: CellarAction[], inventory: Inventory): Effect[] {
-  return evaluateActions(actions, inventory).filter(
-    (e) =>
-      e.before === null || canonicalAdditionInput(e.before) !== canonicalAdditionInput(e.after),
-  );
+// Keep the full transition context for reversal, including unchanged placement.
+function changedFields<After extends object, Before extends After>(
+  from: Before,
+  to: After,
+  lifecycle: boolean,
+) {
+  const before: Partial<Before> = {};
+  const after: Partial<After> = {};
+  for (const key in to) {
+    if (
+      (lifecycle && ["status", "locationId", "position", "reservedFor", "removal"].includes(key)) ||
+      (from[key] !== to[key] &&
+        canonicalAdditionInput(from[key]) !== canonicalAdditionInput(to[key]))
+    ) {
+      before[key] = from[key];
+      after[key] = to[key];
+    }
+  }
+  return { before, after };
 }
-function evaluateActions(actions: CellarAction[], inventory: Inventory): Effect[] {
+
+function effectiveChange(effect: Evaluated): Effect | undefined {
+  if (effect.before === null) return effect;
+  if (effect.type !== "bottle")
+    return canonicalAdditionInput(effect.before) === canonicalAdditionInput(effect.after)
+      ? undefined
+      : effect;
+  const lifecycle = effect.restore ?? effect.void ?? effect.removal;
+  const change = {
+    ...effect,
+    ...changedFields(effect.before, effect.after, lifecycle !== undefined),
+  };
+  if (Object.keys(change.after).length === 0) return undefined;
+  if (change.after.removal === undefined) delete change.editRemoval;
+  return change;
+}
+
+export function calculateEffects(actions: CellarAction[], inventory: Inventory): Effect[] {
   const updated = new Set<string>();
-  const effects: Effect[] = [];
+  const effects: Evaluated[] = [];
   for (const [index, action] of actions.entries()) {
     if (action.type === "bottle") {
       effects.push(...stockEffects(action, index, actions, inventory, updated));
+      continue;
+    }
+    if ("ids" in action) {
+      effects.push(...mergeEffects(action, index, actions, inventory));
       continue;
     }
     const id = action.kind === "update" ? action.id : { created: index };
@@ -615,7 +676,7 @@ function evaluateActions(actions: CellarAction[], inventory: Inventory): Effect[
       if (updated.has(key)) throw new ChangeError("duplicate", index);
       updated.add(key);
     }
-    let effect: Effect;
+    let effect: Evaluated;
     if (action.type === "location") {
       const existing =
         action.kind === "update"
@@ -640,20 +701,19 @@ function evaluateActions(actions: CellarAction[], inventory: Inventory): Effect[
           : reviseAnnotation(action, index, inventory);
     effects.push(effect);
   }
-  if (effects.some((e) => e.after === null))
-    return [...cleanupNotes(actions, inventory), ...effects];
+
   checkAnnotationTargets(inventory.bottles, effects);
-  return effects;
+  return effects.flatMap((effect) => effectiveChange(effect) ?? []);
 }
 
 // A simultaneous void or restoration counts in either action order.
-function checkAnnotationTargets(bottles: Inventory["bottles"], effects: Effect[]) {
+function checkAnnotationTargets(bottles: Inventory["bottles"], effects: Evaluated[]) {
   const status = new Map(bottles.map((b) => [b.id, b.status]));
   for (const effect of effects)
     if (effect.type === "bottle" && typeof effect.id === "string")
       status.set(effect.id, effect.after.status);
   for (const effect of effects) {
-    if (effect.type !== "annotation" || "detach" in effect || effect.before !== null) continue;
+    if (effect.type !== "annotation" || effect.before !== null) continue;
     for (const { type, id } of effect.after.subjects)
       if (type === "bottle" && typeof id === "string" && status.get(id) === "void")
         throw new ChangeError("invalid", effect.index);
