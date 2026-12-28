@@ -86,13 +86,27 @@ export function cellarRoutes(
         if (!input.success) throw new ChangeError("invalid");
         return context.json(await writeChange(writer, input.data));
       }
-      const read = cellarReader(db, scope, undefined, "browser");
       if (context.req.query("workspace") === "1") {
-        const workspace = await browserWorkspace(read, scope);
+        const availability = context.req.query("availability") ?? "current";
+        const exactId = context.req.query("exactId");
+        if (
+          (availability !== "current" && availability !== "past" && availability !== "all") ||
+          exactId === ""
+        )
+          throw new ChangeError("invalid");
+        const workspace = await browserWorkspace(
+          db,
+          scope,
+          exactId === undefined ? availability : { exactId },
+          context.req.query("photos") === "1",
+        );
         return context.json(mode === "verify" ? { ...workspace, readOnly: true } : workspace);
       }
       const bottleId = context.req.query("bottleId");
-      if (bottleId !== undefined) return context.json(await browserHistory(read, bottleId));
+      if (bottleId !== undefined)
+        return context.json(
+          await browserHistory(cellarReader(db, scope, undefined, { browser: true }), bottleId),
+        );
       return context.json(await cellarReader(db, scope)(["bottles", "locations", "beverages"]));
     })
     .all("/api/*", () =>

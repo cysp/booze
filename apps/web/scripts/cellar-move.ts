@@ -16,13 +16,13 @@ import { exerciseMedia } from "../test/cellar-media-trial.ts";
 import { seedScale, exerciseScale } from "../test/cellar-scale-trial.ts";
 import { checkDiscovery, mcpCall } from "../test/mcp.ts";
 
-const selectStock = `({locations,bottles})=>{
+const selectStock = `({locations,currentStock:bottles})=>{
   const garage=locations.find(l=>l.name==="Garage").id;
   const stock=bottles.filter(b=>b.locationId===garage && b.status==="inStock" && !b.reserved);
   return {all:stock.map(b=>b.id),interchangeable:stock.filter(b=>b.eligibleForAllocation).map(b=>b.id)};
 }`;
 // Recover the last change without supplying the original request or any IDs.
-const latest = `({operations,locations,bottles})=>{
+const latest = `({operations,locations,currentStock:bottles})=>{
   const operation=operations.at(-1);
   const location=locations.find(l=>l.id===operation.affected.find(a=>a.type==="location").id);
   return {operation,location,atLocation:bottles.filter(b=>b.locationId===location.id).map(b=>b.id)};
@@ -65,7 +65,7 @@ const catalogue = [
     },
   },
 ];
-const resume = `({beverages,bottles,assessments})=>({
+const resume = `({beverages,currentStock:bottles,assessments})=>({
  stock:bottles.filter(b=>b.beverageId===beverages.find(v=>v.name==="DASSAI 23").id)
   .map(b=>[b.volumeMl,b.eligibleForAllocation]).sort((a,b)=>a[0]-b[0]),
  windows:assessments.map(a=>a.drinkingWindow)
@@ -350,7 +350,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     assert.ok(numbered !== undefined);
     const move = async () => {
       const selection = await call("cellar.read", {
-        datasets: ["locations", "bottles"],
+        datasets: ["locations", "currentStock"],
         code: selectStock,
       });
       const { revision, result } = z
@@ -409,7 +409,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     const beforeRetry = rows("SELECT id FROM cellar_operations WHERE revision=5");
     assert.equal(beforeRetry.length, 1);
     const history = await call("cellar.read", {
-      datasets: ["operations", "locations", "bottles"],
+      datasets: ["operations", "locations", "currentStock"],
       code: latest,
     });
     const { result } = z
@@ -542,7 +542,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     const linked = receipt.parse(recorded.structuredContent);
     assert.equal(linked.created.length, 5);
     const resumed = await call("cellar.read", {
-      datasets: ["bottles", "beverages", "assessments"],
+      datasets: ["currentStock", "beverages", "assessments"],
       code: resume,
     });
     assert.deepEqual(z.object({ result: z.unknown() }).parse(resumed.structuredContent).result, {
@@ -615,7 +615,7 @@ try {
     if (browserOnly) {
       const { exerciseBrowser } = await import("../test/cellar-browser-trial.ts");
       await exerciseBrowser(port, owner, rows, withoutReader);
-    } else if (scale) await exerciseScale(port, owner);
+    } else if (scale) await exerciseScale(port, owner, await worker.getD1Database("DB"));
     else if (isolation) {
       const { checkIsolation } = await import("../test/isolation.ts");
       await checkIsolation(port, owner);

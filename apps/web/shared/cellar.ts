@@ -64,9 +64,7 @@ export const cellarDatasets = z.object({
     }),
   ),
   annotations: annotationRows(annotationBody.note),
-  beverages: z.array(
-    z.object({ id, name: z.string(), details: beverageDetails.nullable(), bottleIds: z.array(id) }),
-  ),
+  beverages: z.array(z.object({ id, name: z.string(), details: beverageDetails.nullable() })),
   purchases: z.array(z.object({ id, purchase })),
   locations: z.array(z.object({ id, name: z.string() })),
   bottles: z.array(
@@ -121,10 +119,18 @@ export const cellarDatasets = z.object({
       "An assessment must have one subject",
     ),
 });
-// Historical protection flags are internal. Reads expose only the note text and its evidence.
-export const programDatasets = { ...cellarDatasets.shape, annotations: annotationRows(note) };
+// Archives and exact lookups span all bottle states. Programs request stock by lifecycle.
 export const dataset = cellarDatasets.keyof();
-export type Dataset = z.infer<typeof dataset>;
 export type CellarData = z.infer<typeof cellarDatasets>;
-export const selectedDatasets = cellarDatasets.partial();
+const stock = {
+  currentStock: cellarDatasets.shape.bottles,
+  pastStock: cellarDatasets.shape.bottles,
+};
+const program = cellarDatasets
+  .omit({ bottles: true })
+  .extend({ ...stock, annotations: annotationRows(note) });
+export const programDataset = program.keyof();
+export const programDatasets = program.shape;
+export const selectedDatasets = cellarDatasets.extend(stock).partial();
 export type SelectedDatasets = z.infer<typeof selectedDatasets>;
+export type Dataset = keyof SelectedDatasets;

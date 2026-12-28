@@ -201,7 +201,7 @@ export async function exportOwner(
     revision: snapshot.revision,
     asOf: snapshot.asOf,
     dataSha256: sha(json),
-    coverage: snapshot.coverage,
+    coverage: Object.fromEntries(dataset.options.map((name) => [name, data[name].length])),
     readings: data.readings.map((r) => r.id),
     removed: data.evidence.filter((p) => p.removal === "removed").map((p) => p.id),
     files,

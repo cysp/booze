@@ -24,6 +24,15 @@ function fixture(t: TestContext) {
       { headers: { "x-dev-user": user } },
       env,
     );
+  const workspace = async (query = "") => {
+    const response = await app.request(
+      "http://localhost/api/cellar?workspace=1" + query,
+      { headers: { "x-dev-user": "Alice" } },
+      env,
+    );
+    assert.equal(response.status, 200);
+    return z.object({ data: selectedDatasets }).parse(await response.json()).data;
+  };
   const rpc = async (method: string, params: object, user = "Alice") =>
     app.request(
       "http://localhost/mcp",
@@ -70,7 +79,7 @@ function fixture(t: TestContext) {
       },
       env,
     );
-  return { db, env, browser, mcp, call, post, rpc };
+  return { db, env, browser, workspace, mcp, call, post, rpc };
 }
 
 await test("browser and MCP see the same authorised stock, revision and privacy boundary", async (t) => {
@@ -85,7 +94,7 @@ await test("browser and MCP see the same authorised stock, revision and privacy 
     .object({
       data: selectedDatasets,
       revision: z.literal("r1"),
-      coverage: z.object({ locations: z.literal(3), bottles: z.literal(5) }),
+      asOf: z.iso.datetime(),
     })
     .parse(JSON.parse(text));
   assert.deepEqual(
@@ -103,21 +112,19 @@ await test("browser and MCP see the same authorised stock, revision and privacy 
     ["Garage rack A", "Empty rack", "Garage"],
   );
   const result = await call({
-    datasets: ["bottles", "locations", "operations", "assessments"],
+    datasets: ["currentStock", "locations", "operations", "assessments"],
     code: "data => data",
   });
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|foreign|no-op|reservedFor/u);
   assert.equal(result.content[0]?.text, JSON.stringify(result.structuredContent));
   const envelope = z
-    .object({
+    .strictObject({
       revision: z.literal("r1"),
       asOf: z.iso.datetime(),
-      coverage: z.unknown(),
       result: selectedDatasets,
     })
     .parse(result.structuredContent);
-  assert.deepEqual(envelope.coverage, { locations: 3, bottles: 5, operations: 1, assessments: 1 });
-  assert.deepEqual(envelope.result.bottles, inventory.data.bottles);
+  assert.deepEqual(envelope.result.currentStock, inventory.data.bottles);
   assert.deepEqual(envelope.result.locations, inventory.data.locations);
   assert.deepEqual(envelope.result.assessments, [
     {
@@ -135,7 +142,7 @@ await test("browser and MCP see the same authorised stock, revision and privacy 
   });
 });
 
-await test("exact ID bypasses large selections, preserves coverage and never reveals foreign records or empty receipts", async (t) => {
+await test("exact ID bypasses large selections and never reveals foreign records or empty receipts", async (t) => {
   const { db, call, browser, env } = fixture(t);
   for (const [dataset, id] of [
     ["bottles", "foreign"],
@@ -165,16 +172,164 @@ await test("exact ID bypasses large selections, preserves coverage and never rev
       .bottles.length,
     4105,
   );
-  const limited = await call({ datasets: ["bottles"], code: "data => data" });
+  const limited = await call({ datasets: ["currentStock"], code: "data => data" });
   assert.deepEqual(limited, {
     isError: true,
     content: [{ type: "text", text: '{"error":"limit","limit":"datasetRows"}' }],
   });
   const one = await call({ dataset: "bottles", id: "one" });
-  const found = z
-    .object({ coverage: z.unknown(), result: z.object({ id: z.literal("one") }) })
-    .parse(one.structuredContent);
-  assert.deepEqual(found.coverage, { bottles: 4105 });
+  z.strictObject({
+    revision: z.literal("r1"),
+    asOf: z.iso.datetime(),
+    result: z.object({ id: z.literal("one") }),
+  }).parse(one.structuredContent);
+});
+
+await test("workspace selects active windows for the requested bottles and keeps the full catalogue", async (t) => {
+  const { workspace, call, db } = fixture(t);
+  db.exec(`
+    INSERT INTO cellar_beverages(site_id,id,name) VALUES ('personal','sold','Sold out');
+    INSERT INTO cellar_bottles(site_id,id,status,beverage_id) VALUES
+      ('personal','gone','consumed','sold'), ('personal','gift','removed',null), ('personal','oops','void',null);
+    INSERT INTO cellar_annotations(site_id,id,author,kind,body_json,withdrawn_at) VALUES
+      ('personal','current','A','assessment','{"drinkingWindow":{"fromYear":2024}}',NULL),
+      ('personal','past','A','assessment','{"drinkingWindow":{"fromYear":2023}}',NULL),
+      ('personal','release','A','assessment','{"drinkingWindow":{"fromYear":2022}}',NULL),
+      ('personal','withdrawn','A','assessment','{"drinkingWindow":{"fromYear":2021}}',CURRENT_TIMESTAMP),
+      ('personal','no-window','A','assessment','{"text":"PRIVATE"}',NULL),
+      ('personal','void','A','assessment','{"drinkingWindow":{"fromYear":2020}}',NULL);
+    INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,bottle_id,beverage_id) VALUES
+      ('personal','current',0,'one',null), ('personal','past',0,'gift',null), ('personal','release',0,null,'sold'),
+      ('personal','withdrawn',0,'one',null), ('personal','no-window',0,'one',null), ('personal','void',0,'oops',null);
+  `);
+  const current = await workspace();
+  assert.deepEqual(Object.keys(current).toSorted(), [
+    "assessments",
+    "beverages",
+    "bottles",
+    "locations",
+  ]);
+  assert.deepEqual(
+    current.beverages?.map((b) => b.id),
+    ["sold", "wine"],
+  );
+  assert.deepEqual(
+    current.bottles?.map((b) => b.id),
+    ["five", "four", "one", "three", "two"],
+  );
+  assert.deepEqual(
+    current.assessments?.map((a) => a.id),
+    ["current", "window"],
+  );
+  const past = await workspace("&availability=past");
+  assert.deepEqual(
+    past.bottles?.map((b) => b.id),
+    ["gift", "gone"],
+  );
+  assert.deepEqual(
+    past.assessments?.map((a) => a.id),
+    ["past", "release"],
+  );
+  const both = await workspace("&availability=all&photos=1");
+  assert.deepEqual(
+    both.bottles?.map((b) => b.id),
+    ["five", "four", "gift", "gone", "one", "three", "two"],
+  );
+  assert.deepEqual(
+    both.assessments?.map((a) => a.id),
+    ["current", "past", "release", "window"],
+  );
+  assert.deepEqual(both.annotations, []);
+  assert.deepEqual(both.readings, []);
+  assert.deepEqual(both.evidence, []);
+  const result = await call({ datasets: ["assessments"], code: "data => data" });
+  const general = z.object({ result: selectedDatasets }).parse(result.structuredContent).result;
+  assert.deepEqual(
+    general.assessments?.map((a) => a.id),
+    ["current", "no-window", "past", "release", "window", "withdrawn"],
+  );
+
+  // A malformed unrelated row would prevent recovery if we loaded every past bottle.
+  db.exec(`UPDATE cellar_bottles SET details_json='{"lot":23}' WHERE id='gift'`);
+  const exact = await workspace("&exactId=oops");
+  assert.deepEqual(
+    exact.bottles?.map((b) => [b.id, b.status]),
+    [["oops", "void"]],
+  );
+  assert.deepEqual(
+    exact.assessments?.map((a) => a.id),
+    ["void"],
+  );
+  assert.deepEqual((await workspace("&exactId=foreign")).bottles, []);
+  assert.deepEqual(await workspace(), current);
+  assert.equal((await call({ datasets: ["pastStock"], code: "data => data" })).isError, true);
+});
+
+await test("ordinary reads hide void subjects while exact recovery and editing preserve every ordered link", async (t) => {
+  const { db, call, post } = fixture(t);
+  const subjects = [
+    { type: "bottle", id: "one" },
+    { type: "bottle", id: "three" },
+    { type: "location", id: "garage" },
+  ];
+  const response = await post({
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r1",
+    actions: [
+      { kind: "create", type: "note", fields: { text: "shared", subjects } },
+      { kind: "create", type: "note", fields: { text: "hidden", subject: subjects[1] } },
+      { kind: "create", type: "note", fields: { text: "cellar" } },
+    ],
+  });
+  assert.equal(response.status, 200);
+  const { created, operationId } = z
+    .object({ created: z.array(z.object({ id: z.uuid() })), operationId: z.uuid() })
+    .parse(await response.json());
+  const shared = created[0]?.id;
+  const cellar = created[2]?.id;
+  assert.ok(shared !== undefined && cellar !== undefined);
+  // Model a retained void with a purchase, an observation and two note references.
+  db.exec(
+    `UPDATE cellar_bottles SET status='void', purchase_json='{"seller":"hidden"}' WHERE id='three'`,
+  );
+  const normal = await call({ datasets: ["annotations", "purchases"], code: "data => data" });
+  const data = z.object({ result: selectedDatasets }).parse(normal.structuredContent).result;
+  assert.deepEqual(data.purchases, []);
+  assert.deepEqual(
+    data.annotations?.map((a) => a.id).toSorted(),
+    [shared, cellar, "old", "window"].toSorted(),
+  );
+  assert.deepEqual(data.annotations?.find((a) => a.id === shared)?.subjects, [
+    subjects[0],
+    subjects[2],
+  ]);
+  assert.deepEqual(data.annotations?.find((a) => a.id === cellar)?.subjects, []);
+  assert.partialDeepStrictEqual(
+    (await call({ dataset: "purchases", id: "three" })).structuredContent,
+    { result: { purchase: { seller: "hidden" } } },
+  );
+  assert.partialDeepStrictEqual(
+    (await call({ dataset: "annotations", id: "opening" })).structuredContent,
+    { result: { subjects: [subjects[1]] } },
+  );
+  const edit = await post({
+    requestId: crypto.randomUUID(),
+    expectedRevision: "r2",
+    actions: [
+      {
+        kind: "update",
+        type: "note",
+        id: shared,
+        fields: { text: "corrected", corrects: operationId },
+      },
+    ],
+  });
+  assert.equal(edit.status, 200);
+  const exact = await call({ dataset: "annotations", id: shared });
+  const note = z
+    .object({ result: z.object({ subjects: z.unknown(), body: z.unknown() }) })
+    .parse(exact.structuredContent);
+  assert.deepEqual(note.result, { subjects, body: { text: "corrected" } });
 });
 
 await test("both routes reject a second identity and a cached reader loses authority on membership change", async (t) => {
@@ -222,7 +377,7 @@ await test("oversized direct records and oversized datasets fail explicitly befo
   }
 });
 
-await test("missing and ambiguous assessment targets cannot silently alter coverage", async (t) => {
+await test("missing and ambiguous assessment targets must fail the read", async (t) => {
   const { db, call } = fixture(t);
   const args = { datasets: ["assessments"], code: "data => data" };
   db.exec(
@@ -405,7 +560,6 @@ await test("only the authorised owner discovers actions and read-only queries", 
   for (const tool of tools) assert.equal(tool.inputSchema["additionalProperties"], false);
   assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {
     revision: "r1",
-    coverage: {},
     result: null,
   });
   const read = tools.find((tool) => tool.name === "cellar.read");
@@ -421,7 +575,7 @@ await test("a release is shared across sizes while package details and private p
  UPDATE cellar_bottles SET beverage_id='wine',volume_ml=CASE id WHEN 'one' THEN 720 ELSE 180 END,
  details_json='{"lot":"L23"}',purchase_json='{"unitPrice":{"value":"31.00","currency":"AUD"},"seller":"PRIVATE shop"}'
  WHERE site_id='personal' AND id IN ('one','two');`);
-  const normal = await call({ datasets: ["beverages", "bottles"], code: "data => data" });
+  const normal = await call({ datasets: ["beverages", "currentStock"], code: "data => data" });
   assert.doesNotMatch(JSON.stringify(normal), /PRIVATE|31\.00/u);
   assert.doesNotMatch(await (await browser()).text(), /PRIVATE|31\.00/u);
   const { result } = z.object({ result: selectedDatasets }).parse(normal.structuredContent);
@@ -429,12 +583,13 @@ await test("a release is shared across sizes while package details and private p
     {
       id: "wine",
       name: "DASSAI 23",
-      bottleIds: ["one", "two"],
       details: { designation: "Junmai Daiginjo", vintage: "NV" },
     },
   ]);
   assert.deepEqual(
-    result.bottles?.filter((b) => b.beverageId === "wine").map((b) => [b.volumeMl, b.details?.lot]),
+    result.currentStock
+      ?.filter((b) => b.beverageId === "wine")
+      .map((b) => [b.volumeMl, b.details?.lot]),
     [
       [720, "L23"],
       [180, "L23"],

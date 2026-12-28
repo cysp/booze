@@ -8,7 +8,7 @@ import { entityIdSchema as id } from "../../shared/entity-id.ts";
 
 import { writeReceipt, cellarWrite } from "../../shared/cellar-change.ts";
 import { ChangeError, writeChange, type WriterContext } from "../cellar-writer.ts";
-import { programDatasets, dataset } from "../../shared/cellar.ts";
+import { programDatasets, programDataset, dataset } from "../../shared/cellar.ts";
 
 import {
   cellarReader,
@@ -72,7 +72,10 @@ function readSchema(withMedia = false) {
         .meta({ uniqueItems: true }),
       dataset,
       id,
-      datasets: z.array(dataset).refine(unique, "Duplicate dataset").meta({ uniqueItems: true }),
+      datasets: z
+        .array(programDataset)
+        .refine(unique, "Duplicate dataset")
+        .meta({ uniqueItems: true }),
       meta: z.literal(true),
       ...(withMedia ? { review: reviewQuery } : {}),
       code: z.string().regex(/\S/u),
@@ -288,8 +291,8 @@ export function registerCellarTools(
     "cellar.read",
     {
       description:
-        'Use one form per call. Bottle rows use volumeMl (number or null) and status (e.g. "inStock"). Types: {"schema":["bottles"]}. Exact ID: {"dataset":"locations","id":"..."}. Query: {"datasets":["bottles"],"code":"({bottles}) => bottles.length"}. The JavaScript function receives one object of selected arrays. Return compact JSON without undefined values. Coverage counts all authorised rows per selected dataset. Datasets: ' +
-        dataset.options.join(", ") +
+        'Use one form per call. Bottle rows use volumeMl (number or null) and status (e.g. "inStock"). Types: {"schema":["currentStock"]}. Exact ID across statuses including void: {"dataset":"bottles","id":"..."}. Query: {"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}. The JavaScript function receives one object of selected arrays. Return compact JSON without undefined values. Use pastStock for consumed and removed. Join on beverageId. Inputs are complete or fail explicitly. Datasets: ' +
+        programDataset.options.join(", ") +
         ". Use {meta:true} for the current revision alone. Select annotations, purchases and reservations only when needed. A complete empty result is valid." +
         (writer && media
           ? " Resume photos via review:{captureId,waitFor?} or review:{uploadId}. Reuse pending and ready readings."
@@ -304,7 +307,7 @@ export function registerCellarTools(
       outputSchema: z.strictObject({
         revision: z.string().min(1),
         asOf: z.iso.datetime(),
-        coverage: z.partialRecord(dataset, z.int().nonnegative()),
+
         result: z.json(),
       }),
     },
@@ -320,7 +323,7 @@ export function registerCellarTools(
             : "Cellar read failed.";
         return { isError: true, content: [{ type: "text", text }] };
       }
-      const { data, coverage } = snapshot;
+      const { data } = snapshot;
       let result: unknown;
       if (input.meta) result = null;
       else if (input.schema) {
@@ -343,7 +346,7 @@ export function registerCellarTools(
         } catch (error) {
           const text =
             error instanceof ProgramLimit
-              ? JSON.stringify({ error: "limit", limit: error.message, coverage })
+              ? JSON.stringify({ error: "limit", limit: error.message })
               : "Program failed.";
           return { isError: true, content: [{ type: "text", text }] };
         }
@@ -352,7 +355,7 @@ export function registerCellarTools(
       const structuredContent = {
         revision: snapshot.revision,
         asOf: snapshot.asOf,
-        coverage,
+
         result,
       };
       const text = JSON.stringify(structuredContent);
