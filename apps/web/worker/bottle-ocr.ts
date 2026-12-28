@@ -27,7 +27,7 @@ const modelRequestTimeoutMs = 120_000;
 export const defaultBottleExtractorConfig = {
   model: "google/gemini-3.5-flash-lite",
   maxTokens: 6000,
-  promptVersion: "cellar-labels-v2",
+  promptVersion: "cellar-labels-v3",
 } as const;
 export type BottleExtractorStepResult = {
   readonly extractorId: string;
@@ -72,8 +72,8 @@ export const extractorResultSchema = z.object({
     alcoholPercent: textEvidenceFieldSchema,
     bottleVolumeMl: textEvidenceFieldSchema,
     addressQualification: textEvidenceFieldSchema,
-    barcode: textEvidenceFieldSchema,
-    lotCode: textEvidenceFieldSchema,
+    barcode: textEvidenceFieldSchema.optional(),
+    lotCode: textEvidenceFieldSchema.optional(),
     description: textEvidenceFieldSchema,
     drinkingAdvice: textEvidenceFieldSchema,
   }),
@@ -84,9 +84,12 @@ function extractionWith(subject: typeof labelSubject) {
   return extractorResultSchema.extend({ subjects: z.array(subject).max(32) });
 }
 export const cellarExtraction = extractionWith(labelSubject);
-const modelExtraction = extractionWith(modelLabelSubject);
+// Kept readings can contain legacy structured codes. New readings
+// preserve the printed text without requesting a second representation.
+const requestedFields = extractorResultSchema.shape.fields.omit({ barcode: true, lotCode: true });
+const modelExtraction = extractionWith(modelLabelSubject).extend({ fields: requestedFields });
 function responseFormat() {
-  const providerSchema = z.toJSONSchema(cellarExtraction, {
+  const providerSchema = z.toJSONSchema(cellarExtraction.extend({ fields: requestedFields }), {
     target: "draft-07",
     // Gemini rejects the combined array bounds before inference. Keep them
     // in the local parser, including those on nested evidence and regions.
