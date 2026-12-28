@@ -549,8 +549,8 @@ await test("mixed subjects never count stock and a correction stays with its ori
   assert.ok(typeof stored === "string");
   assert.doesNotMatch(stored, /PRIVATE|rawResponse|data:image/u);
   assert.partialDeepStrictEqual(JSON.parse(stored), {
-    model: "google/gemini-3.8-flash",
-    extractorId: "google-gemini-3.8-flash/cellar-v1",
+    model: "google/gemini-3.5-flash-lite",
+    extractorId: "google-gemini-3.5-flash-lite/cellar-v1",
     promptVersion: "cellar-labels-v2",
     schemaVersion: "cellar-v1",
     evidenceIds: upload.evidenceIds,
