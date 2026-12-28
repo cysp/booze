@@ -441,6 +441,62 @@ const update = (id: string, fields: object) => ({
   ids: [id],
   fields,
 });
+
+await test("reversing a legacy void recovers only the departure recorded on that registration", async (t) => {
+  const a = fixture(t);
+  const gift = { outcome: "gift", occurredOn: "2026-04-22" };
+  const removed = { status: "removed", locationId: null, position: null, reservedFor: null };
+  const consumed = { ...removed, status: "consumed" };
+  // Old registrations carry the removal on the effect, never on the state
+  // copied into the subsequent void. An imported registration can lack it.
+  const registered = [
+    { id: "gift", after: removed, removal: gift },
+    { id: "unknown", after: removed },
+    { id: "tasting", after: consumed, removal: { outcome: "consumed" } },
+    { id: "mismatch", after: consumed, removal: gift },
+  ].map((e, index) => ({ ...e, index, type: "bottle", before: null }));
+  const ids = registered.map((e) => e.id);
+  const voided = registered.map(({ id, index, after }) => ({
+    id,
+    index,
+    type: "bottle",
+    before: after,
+    after: { ...after, status: "void" },
+    void: { corrects: "registration", reason: "PRIVATE duplicate" },
+  }));
+  const record = a.raw.prepare(`insert into cellar_operations
+    (site_id,id,user_id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json)
+    values ('s',?,'u','http',?,'legacy',?,?,?)`);
+  record.run("registration", "a", 0, 1, JSON.stringify(registered));
+  record.run("voided", "b", 1, 2, JSON.stringify(voided));
+  for (const id of ids)
+    a.raw.prepare("insert into cellar_bottles(site_id,id,status) values('s',?,'void')").run(id);
+  await writeChange(
+    a.ctx,
+    cellarWrite.parse({
+      requestId: crypto.randomUUID(),
+      expectedRevision: "voided",
+      actions: [
+        { kind: "update", type: "bottle", ids, fields: { restore: { corrects: "voided" } } },
+      ],
+    }),
+  );
+  const copy = readExport(await frozenExport(t, a));
+  assert.deepEqual(
+    copy.data.bottles.map((b) => [b.id, b.status, b.removal]),
+    [
+      ["gift", "removed", gift],
+      ["mismatch", "consumed", null],
+      ["tasting", "consumed", { outcome: "consumed" }],
+      ["unknown", "removed", null],
+    ],
+  );
+  assert.deepEqual(
+    copy.effects.slice(0, 2).map((e) => e.changes),
+    [registered, voided],
+  );
+});
+
 await test("an owner export resolves deleted catalogue IDs through history and keeps the original photo and reviews", async (t) => {
   const a = await imported(t);
   const reading = (await a.read(["readings"])).data.readings?.[0];

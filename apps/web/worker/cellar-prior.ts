@@ -46,12 +46,11 @@ async function priorDecisions(
     operation: string;
     prior: string | null;
     status: string;
-
     type: string;
   }>(sql`
  with changes as (
  select o.id operation,json_extract(e.value,'$.type') type,json_extract(e.value,'$.id') id,json_extract(e.value,'$.before') prior,
- json_extract(e.value,'$.after.status') status,
+ json_extract(e.value,'$.after.status') status,o.revision,e.value->>'$.void.corrects' registration,
  row_number() over (partition by json_extract(e.value,'$.type'),json_extract(e.value,'$.id') order by o.revision desc) ordinal
  from cellar_operations o,json_each(o.effects_json) e
  left join cellar_bottles b on b.site_id=o.site_id and b.id=e.value->>'id'
@@ -65,7 +64,21 @@ async function priorDecisions(
    else e.value->>'$.after.status' in ('consumed','removed')
      and (json_type(e.value,'$.before')='null' or e.value->>'$.before.status'='inStock')
  end)
- select operation,id,type,prior,status from changes where ordinal=1`);
+ select operation,id,type,status,
+ -- Older voids pinned the original registration. For an initially past
+ -- bottle only that effect held the departure, not the void's before-state.
+ case when registration is not null and status='void'
+   and prior->>'status' in ('consumed','removed') and json_type(prior,'$.removal') is null
+ then (
+   select case when count(*)=1 and json_type(e.value,'$.before')='null'
+     and e.value->>'$.after.status'=c.prior->>'status'
+     and ((c.prior->>'status'='consumed' and e.value->>'$.removal.outcome'='consumed')
+       or (c.prior->>'status'='removed' and e.value->>'$.removal.outcome' in ('gift','sale','loss','breakage')))
+     then json_set(c.prior,'$.removal',e.value->'removal') else c.prior end
+   from cellar_operations o,json_each(o.effects_json) e
+   where o.site_id=${scope.siteId} and o.id=c.registration and o.revision<c.revision
+     and e.value->>'type'='bottle' and e.value->>'id'=c.id
+ ) else prior end prior from changes c where ordinal=1`);
   return rows.map((r) => ({
     id: r.id,
     operation: r.operation,
