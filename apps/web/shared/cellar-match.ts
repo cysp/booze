@@ -1,10 +1,6 @@
+import { type Beverage, releaseName, title } from "./cellar-catalogue.ts";
 import type { CellarData } from "./cellar.ts";
-type Beverage = Pick<CellarData["beverages"][number], "id" | "name" | "details">;
-export function catalogueTitle(v: Pick<Beverage, "name" | "details">): string {
-  return [v.name, v.details?.vintage, v.details?.edition, v.details?.designation]
-    .filter((x) => x !== undefined)
-    .join(" · ");
-}
+import { searchFor } from "./cellar-search.ts";
 
 type Subject = { name: string; regions: { image_index: number }[]; uncertainties: string[] };
 export type Label = {
@@ -197,9 +193,9 @@ export function labelSuggestion(
   const views = label.raw_text_by_image;
   const name = subject.name.trim();
   const text = views.map((v) => v.text).join("\n");
-  const title = wording(name);
+  const subjectName = wording(name);
   const cited = citedViews(subject, label);
-  const verbatim = cited.some((view) => contains(wording(view.text), title));
+  const verbatim = cited.some((view) => contains(wording(view.text), subjectName));
   const release = datedName(name, label, cited, verbatim);
   const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
   if (volumeMl === null) return release ?? undefined;
@@ -357,11 +353,35 @@ function supportingView(
 export type Guidance = {
   supportingView?: number;
   compare?: Beverage;
+  search?: string;
   repeat: Beverage | undefined;
   field: "designation" | "edition" | "vintage" | undefined;
   options: { id: string; value: string }[];
 };
 const none: Guidance = { repeat: undefined, field: undefined, options: [] };
+
+// A specific comparison must survive the same search the owner would see.
+// Search can withhold a proposed ID, never supply one or establish a repeat.
+function comparison(
+  lead: Beverage,
+  catalogue: readonly Beverage[],
+  vintage: string,
+  corrected: boolean,
+): Guidance {
+  const search = title(lead);
+  const matches = searchFor(search);
+  // A year in a maker's name may not be a release search term.
+  if (!matches(lead)) return { ...none, search: releaseName(lead) };
+  const year = lead.details?.vintage;
+  if (
+    corrected ||
+    (year !== undefined && vintage !== String(year)) ||
+    catalogue.some((other) => other.id !== lead.id && matches(other))
+  )
+    return { ...none, search };
+  return { ...none, search, compare: lead };
+}
+
 export function guidance(
   subject: Subject,
   label: Label,
@@ -392,10 +412,9 @@ export function guidance(
         )
     )
       return none;
-    // A correction leaves the printed comparison available for manual review.
     const view = corrected ? null : supportingView(name, cited, label, only, facts);
     return view === null
-      ? { ...none, compare: only }
+      ? comparison(only, catalogue, facts.vintage, corrected)
       : { ...none, repeat: only, supportingView: view };
   }
   if (corrected || !cited.some((r) => contains(wording(r.text), name))) return none;

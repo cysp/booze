@@ -1,4 +1,7 @@
-import { catalogueTitle, title, type Beverage, type Bottle } from "./cellar-intake.ts";
+import { catalogueTitle, title, type Beverage } from "./cellar-catalogue.ts";
+import type { CellarData } from "./cellar.ts";
+
+type Bottle = CellarData["bottles"][number];
 
 // Search is for discovery only. Label recognition must keep its exact wording checks.
 function fold(text: string) {

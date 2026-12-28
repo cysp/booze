@@ -160,6 +160,56 @@ for (const [label, views, comparison] of [
     assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: "2020" });
   });
 }
+await test("MCP withholds a generic comparison when the same search finds another release", async (t) => {
+  const { ctx, raw } = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    null,
+    "retain",
+    first,
+  );
+  const id = selection.readingId;
+  assert.ok(id !== null);
+  const name = "Valley Chardonnay 2020";
+  raw
+    .prepare("update cellar_beverages set name='Chardonnay',details_json=? where id='wine'")
+    .run(JSON.stringify({ vintage: 2020 }));
+  await publishReading(ctx, id, async () => ({
+    model: "fixture",
+    extractorId: "test",
+    result: {
+      ...labelExtractionFixture(),
+      raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+      subjects: [
+        {
+          name,
+          uncertainties: [],
+          regions: [{ image_index: 1, x: 0, y: 0, width: 80, height: 90 }],
+        },
+      ],
+    },
+  }));
+  async function readChoice() {
+    const { result } = await captureReview(ctx, { captureId });
+    assert.ok("reading" in result && result.reading && "choices" in result.reading);
+    assert.equal(result.reading.catalogueComplete, true);
+    assert.equal(result.reading.choices?.[0]?.repeat, undefined);
+    return result.reading.choices?.[0];
+  }
+  assert.equal((await readChoice())?.compare?.id, "wine");
+  // This more specific release has no remaining stock.
+  raw
+    .prepare(
+      "insert into cellar_beverages(site_id,id,name,details_json) values('personal','reserve','Valley Chardonnay Reserve',?)",
+    )
+    .run(JSON.stringify({ vintage: 2020 }));
+  const choice = await readChoice();
+  assert.equal(choice?.compare, undefined);
+  assert.equal(choice?.name, name);
+});
+
 await test("a managed reading must match the ordered selection before dispatch or review", async (t) => {
   const { ctx, raw, read } = fixture(t);
   const { captureId, selection, evidenceIds } = await stagePhotos(
@@ -858,7 +908,7 @@ await test("waiting checks the deadline once, returns compact pending status and
   });
 });
 
-await test("a correction suppresses the named shortcut when the review reopens", async (t) => {
+await test("a correction keeps the label and note but withdraws the suggested ID when the review reopens", async (t) => {
   const { ctx, raw } = fixture(t);
   const { captureId, selection } = await stagePhotos(
     ctx,
@@ -894,7 +944,8 @@ await test("a correction suppresses the named shortcut when the review reopens",
   const { result } = await captureReview(ctx, { captureId });
   assert.ok("reading" in result && result.reading && "choices" in result.reading);
   assert.equal(result.reading.choices?.[0]?.repeat, undefined);
-  assert.equal(result.reading.choices?.[0]?.compare?.id, "wine");
+  assert.equal(result.reading.choices?.[0]?.compare, undefined);
+  assert.equal(result.reading.choices?.[0]?.name, name);
   assert.equal(result.reading.suggestion, undefined);
   assert.partialDeepStrictEqual(result, { corrections: [{ text }] });
   assert.equal("instructions" in result, false);

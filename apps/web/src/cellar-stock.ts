@@ -1,5 +1,5 @@
 import { type Beverage, type Bottle, type Workspace, catalogueDisplay } from "./cellar-intake.ts";
-import { stockSearch } from "./cellar-search.ts";
+import { stockSearch } from "../shared/cellar-search.ts";
 
 type Data = Workspace["data"];
 export const initialFilters = {

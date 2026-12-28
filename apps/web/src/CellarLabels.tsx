@@ -1,16 +1,10 @@
 import { lookupId, MAX_CAPTURE_FILES, MAX_PHOTO_BYTES } from "../shared/cellar-capture.ts";
-import { searchFor } from "./cellar-search.ts";
+import { searchFor } from "../shared/cellar-search.ts";
 import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import {
-  group,
-  releaseName,
-  manualSelection,
-  withoutPhotos,
-  type Allocation,
-} from "./cellar-intake.ts";
+import { group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
@@ -256,13 +250,12 @@ type LabelReview = ReturnType<typeof useReading> & {
   result: Review["result"];
   notes: CaptureNote[];
   suggestion: ReturnType<typeof labelSuggestion>;
-  choices: (ReturnType<typeof guidance> & { search: string })[];
+  choices: ReturnType<typeof guidance>[];
 };
 export function useLabelReview(cellar: Cellar): LabelReview {
   const status = useReading(cellar);
   const { reading } = status;
   const result = reading?.current === true ? reading.result : undefined;
-  const { catalogue } = cellar;
   const { beverages, annotations } = cellar.workspace.data;
   const { captureId, find, groups } = cellar.draft;
   const notes = useMemo(
@@ -286,33 +279,12 @@ export function useLabelReview(cellar: Cellar): LabelReview {
       settled
         ? []
         : (result?.subjects?.map((s) => {
-            const { compare, ...choice } = guidance(s, result, beverages, corrected);
-            const entry = compare && catalogue.get(compare.id);
-            if (entry) {
-              // Keep the maker when searchable. A display suffix or a year in a
-              // maker's name may not be a release search term.
-              const matches = searchFor(entry.title);
-              const search = matches(entry.v) ? entry.title : releaseName(entry.v);
-              if (find) return { ...choice, compare, search };
-              // A generic label like Chardonnay can point at several catalogue entries.
-              // Never single one out if its vintage is missing from the reading.
-              const year = entry.v.details?.vintage;
-              const vintage = result.fields?.vintage;
-              if (
-                !corrected &&
-                (year === undefined ||
-                  (vintage?.value === String(year) && vintage.notes.length === 0)) &&
-                search === entry.title &&
-                !beverages.some((v) => v.id !== entry.v.id && matches(v))
-              )
-                return { ...choice, compare, search: "" };
-              return { ...choice, search };
-            }
-            if (choice.repeat) return { ...choice, search: "" };
+            const choice = guidance(s, result, beverages, corrected);
+            if (choice.repeat || choice.search !== undefined || find) return choice;
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, result, beverages, catalogue, corrected, find],
+    [settled, result, beverages, corrected, find],
   );
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),
@@ -491,7 +463,7 @@ export function CellarLabels({
                     name: suggestedName ?? s.name,
                     vintage,
                     beverage,
-                    search,
+                    search: compare ? "" : search,
                     source: { readingId: reading.readingId, region },
                   });
                 };
