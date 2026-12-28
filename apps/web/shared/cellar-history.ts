@@ -48,6 +48,7 @@ const historicalChange = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("beverage"),
     id,
+    mergeInto: id.optional(),
     before: beverage.nullable(),
     after: beverage.nullable(),
     bottleIds: z.array(id).optional(),

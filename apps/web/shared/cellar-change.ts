@@ -94,12 +94,14 @@ export const cellarAction = z.union([
         .partial()
         .extend({ details: edits(beverageDetails) })
         .refine(nonempty),
-      z.strictObject({
-        delete: z.literal(true),
-        discardNoteIds: z.array(id).max(maximumActions).optional(),
-        detachNoteIds: z.array(id).max(maximumActions).optional(),
-      }),
+      z.strictObject({ delete: z.literal(true) }),
     ]),
+  }),
+  z.strictObject({
+    kind: z.literal("update"),
+    type: z.literal("beverage"),
+    ids: z.array(id).min(1),
+    fields: z.strictObject({ mergeInto: id }),
   }),
   z.strictObject({
     ...update,
@@ -152,8 +154,8 @@ export type CellarAction = z.infer<typeof cellarAction>;
 export type CellarChange = z.infer<typeof cellarWrite>;
 
 export function actionSize(action: CellarAction): number {
-  if (action.type !== "bottle") return 1;
-  return action.kind === "create" ? (action.quantity ?? 1) : action.ids.length;
+  if ("ids" in action) return action.ids.length;
+  return action.type === "bottle" ? (action.quantity ?? 1) : 1;
 }
 
 export const writeReceipt = z.strictObject({

@@ -480,8 +480,8 @@ await test("an owner export resolves deleted catalogue IDs through history and k
       {
         kind: "update",
         type: "beverage",
-        id: "v",
-        fields: { delete: true, discardNoteIds: [note] },
+        ids: ["v"],
+        fields: { mergeInto: wine },
       },
     ],
   });
@@ -497,19 +497,14 @@ await test("an owner export resolves deleted catalogue IDs through history and k
   assert.equal(data.bottles.find((b) => b.id === "2")?.beverageId, wine);
   assert.deepEqual(data.evidence[0]?.bottleIds, ["2"]);
   assert.ok(!data.beverages.some((v) => v.id === "v"));
-  assert.ok(!data.annotations.some((n) => n.id === note));
-  const discarded = data.operations.at(-1)?.changes.find((c) => c.id === note);
-  assert.ok(discarded?.type === "annotation" && discarded.evidence);
-  assert.partialDeepStrictEqual(discarded, { evidence, after: null });
+  const kept = data.annotations.find((n) => n.id === note);
+  assert.deepEqual(kept, { ...source, subjects: [{ type: "beverage", id: wine }] });
   assert.doesNotMatch(JSON.stringify(data.operations), /PRIVATE extraction/u);
-  assert.partialDeepStrictEqual(
-    effects.at(-1)?.changes.find((c) => c.id === note),
-    { before: { author: source.author, recordedAt: source.recordedAt } },
-  );
   assert.match(JSON.stringify(effects), /PRIVATE extraction/u);
 
-  // Even a correctly checksummed archive must resolve the discarded note's citation.
-  discarded.evidence.readingId = crypto.randomUUID();
+  // Even a correctly checksummed archive must resolve the kept note's citation.
+  assert.ok(kept?.kind === "note" && kept.body.evidence);
+  kept.body.evidence.readingId = crypto.randomUUID();
   const json = JSON.stringify(bundle);
   const file = path.join(out, "manifest.json");
   const info = manifest.parse(JSON.parse(readFileSync(file, "utf8")));
