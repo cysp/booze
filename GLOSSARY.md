@@ -6,7 +6,7 @@ The owner records physical stock and the evidence used to identify it.
 
 **Beverage** is the shared identity of a drink, including any distinguishing release, vintage or edition.
 
-**Bottle** is an individual physical item of stock. Its **beverage** can be unknown.
+**Bottle** is an individual physical item of stock. Its **beverage** can be unknown. A move, opening or temporary absence preserves its ID. Reacquisition after a genuine departure gets a new ID.
 
 **Capture** is one submission of evidence about a **bottle** or group of **bottles**. Further angles and retakes can belong to the same submission.
 

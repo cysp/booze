@@ -1,6 +1,6 @@
 # Guided intake in Booze and Codex
 
-[Terminology](../GLOSSARY.md) · [MCP tools](cellar-mcp-design.md#mcp-tools) · [Next implementation plan](cellar-implementation-plan.md#13-six-cellar-journeys)
+[Terminology](../GLOSSARY.md) · [MCP tools](cellar-mcp-design.md#mcp-tools) · [Six cellar journeys](cellar-implementation-plan.md#13-six-cellar-journeys)
 
 Start with one label. Use what the owner has already supplied. Ask for the one fact or angle that could change the decision. The owner can answer in words, choose a catalogue entry, add unidentified stock or stop. Authority to identify a drink alone leaves inventory unchanged.
 
@@ -8,13 +8,13 @@ Start with one label. Use what the owner has already supplied. Ask for the one f
 
 The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in the catalogue. Glare covers the year. Ask “Is it 2020, 2021 or another year?” If useful, suggest tilting the label to show the name and year together. Preserve the count and destination. Once the release is clear, skip further questions.
 
-- In the browser, set quantity and location while the label is being read. Answer the question above the photo controls or use a supported named Add action. After saving, the receipt and the next camera action appear together. The next addition carries forward only the location.
-- In chat, visible facts can settle the choice without sending a file to Booze. If the owner has already authorised the exact addition, use one [write](cellar-mcp-design.md#one-write-and-its-recovery). Here `farm-red-2020`, `garage` and `r7` stand for the IDs and revision inspected.
+- In the browser, set quantity and location while the label is being read. Enter the vintage inline and choose a release. A suggested match fills the same editor as a manual choice. After saving, the receipt and the next camera action appear together. The next addition carries forward only the location.
+- In chat, visible facts can settle the choice without sending a file to Booze. If the owner has already authorised the exact addition, use one [write](cellar-mcp-design.md#one-write-and-its-recovery). Here `farm-red-2020`, `garage` and `change-7` stand for the IDs and revision inspected.
 
 ```json
 {
   "requestId": "ba39cbe6-0919-4314-a45f-81bcfab7bee6",
-  "expectedRevision": "r7",
+  "expectedRevision": "change-7",
   "actions": [
     {
       "kind": "create",
@@ -26,25 +26,27 @@ The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in t
 }
 ```
 
-Report the six created bottle IDs as one addition. For a known beverage, size and location, the [browser receipt](../apps/web/src/cellar-receipt.ts) computes before and after counts from the complete workspace at the submitted revision. Show the release and location when known, even without a size. Omit totals when size or the matching stock snapshot is unavailable. Refresh for the next view as needed. A refresh failure never warrants a second addition.
+Show **Added 6 · Garage** from the [receipt](../apps/web/src/cellar-receipt.ts). **View bottles** filters Stock to those six IDs. Keep them for a follow-up such as “Those six cost $30 each.” Report the addition without calculating a new cellar total. If refresh fails, show that the save succeeded and offer a refresh. Never repeat a confirmed addition.
+
+For a mixed shelf, start in Garage, describe four half bottles, then choose another beverage for two full bottles in Fridge. Select two already recorded unknowns under their intended choice. Preserve their placements. Save once and show **Added 6 · Identified 2** with separate links. The next entry starts in Garage. There is no promised total. If the owner says “I see six” and four are recorded, clarify whether six is a count or an addition before changing stock.
 
 ### Comparing explicit facts
 
 The [shared comparison](../apps/web/shared/cellar-match.ts) serves the browser and MCP review. Literal stock search can supply leads. For identity compare the complete catalogue, including sold-out releases. A known, explicitly chosen ID bypasses matching.
 
 - Keep names, accents, punctuation, numbers and distinguishing wording. Missing vintage differs from explicit NV. Compare designation, edition and vintage. A number embedded in a name cannot establish a year.
-- A possible release needs the product words in order in the subject name and on one cited view. A producer or region can separate those words on a single bottle. A conflicting year in the subject can rule out a release. A named Add requires the product phrase intact in both the subject and the cited view. A designation already present in the product name adds no independent evidence.
+- A possible release needs the product words in order in the subject name and on one cited view. A producer or region can separate those words on a single bottle. A conflicting year in the subject can rule out a release. A supported repeat requires the product phrase intact in both the subject and the cited view. A designation already present in the product name adds no independent evidence.
 - The browser and MCP can point to one possible release when its catalogue title finds only that release, the reading confirms any recorded vintage and there is no correction. A conflicting year in the printed text rules out the comparison, except for numbers already explained by the catalogue title. Cite the view that shows the product. The browser offers **Use this beverage** and **Describe as new**. Each fills the draft. Add or Identify saves it. In MCP, `compare` gives the agent a lead to check against the label and catalogue.
 - Corrections, broader results and search-only matches leave the choice open. The browser can offer **Compare catalogue** with a filtered list. MCP withholds the comparison ID. An absent ID does not establish that the drink is new.
-- Offer a short choice only when one missing fact distinguishes every plausible release of the same product. After the first view, offer a specific angle as an alternative to answering. Keep further views optional and stop prompting after a correction.
+- Show distinguishing facts for the active choice. When the year is missing and the candidates give different known years, offer a vintage field and a specific angle. Limit side-by-side descriptions to three releases. With more candidates, still ask for a year if every candidate has a known vintage and they differ. MCP signals this with `askForVintage`. Typing filters the candidates locally, even when the printed wording includes an unrecorded producer. Editing the search text takes precedence. Keep further views optional. Stop suggesting identities while the owner describes a new beverage.
 - A named repeat requires positive support, no material contradiction and no credible alternative. Check unexplained wording on every view. A back label saying “Black Label” can require comparison even if only one Chardonnay appears. Explicit conflicting strengths rule out a match. Matching ABV alone cannot establish one.
 - Keep each subject's regions and uncertainty together. Whole-label details cannot be assigned across several subjects. A region's `image_index` is one-based in the reading's ordered inputs. Coordinates are percentages from the upper left. Booze clips model estimates crossing the right or bottom edge before storing them. A citation must match the stored region.
 - Record unresolved identity doubts on the affected subject and reserve warnings for the whole reading. Descriptions of photos and notes about missing values do not veto a match. Doubt about a reported brand, vintage or strength blocks both a named repeat and a new-release suggestion. Doubt about volume withholds only the size hint. Do not combine views marked as different bottles into one suggestion.
-- A warning, correction, ambiguous qualifier or incomplete rival can suppress the named shortcut. If `reading.catalogueComplete` is false, offer manual search and avoid conclusions about uniqueness or absence. An absent flag gives no coverage assurance.
+- A warning, correction, ambiguous qualifier or incomplete rival can prevent a repeat suggestion. If `reading.catalogueComplete` is false, offer manual search and avoid conclusions about uniqueness or absence. Check the catalogue separately if the flag is absent.
 
 For a single clear subject, a new beverage draft can combine wording from cited views explicitly identified as the same bottle. The reader must report the vintage or NV explicitly and the print must support it. A stacked year can occupy two consecutive lines of two digits each on one photo. A year embedded in the proposed product name needs a standalone printed year. Uncited views can contradict a vintage but cannot supply missing wording. Ignore measurements, explicit birth and establishment dates and postcodes following Australian state or territory abbreviations, including across line breaks. Consider four-digit years through 2099.
 
-Browser and MCP use the same suggestion. Choosing a new beverage after comparison keeps the label's description and supported vintage. An unambiguous printed volume can be a hint by itself, even when the title cannot be corroborated. The owner controls the size, so a retake cannot silently leave an old reading’s size in the form.
+Browser and MCP use the same suggestion. Choosing a new beverage after comparison keeps the label's description and supported vintage. With a single clear subject and one new row, offer a positive printed size in mL. Both 75 cL and 0.75 L give 750 mL. A split preserves the size and its source. A changed reading requires checking only dependent values. A manually entered size belongs to the owner.
 
 A reading suggests identities. Only the owner can establish that six bottles share one identity. In a mixed case choose each group deliberately. An unanswered choice remains unanswered. Selecting **Unidentified** explicitly leaves the beverage unknown. An extra angle never increases the count.
 
@@ -52,7 +54,9 @@ A reading suggests identities. Only the owner can establish that six bottles sha
 
 **Browser.** [The tab](../apps/web/src/useCellar.ts) keeps owner-scoped edits and interrupted uploads. Keep quantity, placement and manual selection editable. Resolve an outstanding upload before saving. [Label status](../apps/web/src/CellarLabels.tsx) checks one request at a time, pauses while hidden and resumes on return. At five seconds the owner can keep entering details or finish unidentified. Reconnect checks status. A late reading cannot replace a manual choice or take over the next draft.
 
-**Codex.** Disclose that an external reading sends the selected views to Gemini through Cloudflare AI Gateway and OpenRouter. Obtain authority before requesting it. Check `cellar.read` with `review: { captureId }` first. Reuse pending and ready results. If `requiresSelection` is true or the version is missing, use the browser. If a reading is needed and configured, call `cellar.recognise` with a fresh `requestId`, current `version`, exact ordered `evidenceIds` and `predecessor` set to the last reading ID or null. Retry identical input after a lost response. Only a failed attempt warrants a fresh retry on unchanged views.
+**Codex.** Obtain separate authority for transfer, external recognition through Cloudflare AI Gateway and OpenRouter to Gemini, retention and stock changes. A single clear request can cover several. After a fresh, complete import with `selection.readingId` null, go directly to authorised `cellar.recognise` with a fresh UUID `requestId`, the returned `captureId`, `version: selection.version`, `evidenceIds: selection.ids` in order and `predecessor: null`. A typed answer requires no further recognition.
+
+On resume, incomplete publication or uncertainty, check `cellar.read` with `review: { captureId }` or [recover by upload ID](#direct-transfer-from-codex). Reuse pending and ready results. If `requiresSelection` is true or the version is missing, use the browser. Retry identical input after a lost response. A deliberate retry after failure uses a fresh request ID and the failed reading as predecessor.
 
 [Foreground review](../apps/web/worker/cellar-review.ts) returns a ready answer immediately. Recognition and `cellar.read` with `review: { captureId, waitFor: readingId }` check the expected attempt for up to five seconds, subject to cancellation. Checks are spaced up to 1,200 ms apart. Unchanged polls skip catalogue comparison. At the deadline a pending result supplies the capture and reading IDs. Resume with those IDs. A timeout never starts another reading. If the review exceeds the result budget, use the authenticated browser `reviewUrl`.
 
@@ -77,7 +81,7 @@ The [upload handler](../apps/web/worker/cellar-media.ts) reserves the ordered ba
 
 When a known Add includes keeping photos, check the catalogue and location together, import the chosen photos together and save from the successful receipt. Use its `captureId` and set each dependent bottle action’s `selectionVersion` to `selection.version`. Report the write receipt directly. The upload leaves the inspected stock revision unchanged. No intermediate review or subsequent read is needed for this path.
 
-`selection.ids` gives the complete order, while `evidenceIds` lists just the uploaded files. Recovery returns the original publication version even after a later edit. Review the current selection when resuming, changing angles, requesting recognition or resolving a stale rejection.
+`selection.ids` gives the complete order, while `evidenceIds` lists just the uploaded files. Recovery returns the original publication version even after a later edit. Check the current selection when resuming, changing angles or resolving a stale rejection. A fresh receipt already establishes the order for [immediate recognition](#interaction-while-waiting).
 
 [Workflow dispatch](../apps/web/worker/cellar-reading.ts) and [scheduled recovery](../apps/web/worker/index.ts) share a reading ID. Check the selected inputs before dispatch and publication. A superseded reader cannot become current again. A pending reading explicitly kept with its inputs can complete for that earlier selection.
 
@@ -100,11 +104,11 @@ To remove retained media, review the affected readings in the browser and confir
 Reopen the [capture review](../apps/web/worker/cellar-review.ts) by ID. Check any committed operation and bottle IDs first, even if photos have expired. Preserve independent choices. A retake, removed input or changed reading requires review only for a choice relying on it. If evidence disappears, continue manually without another upload. Never redirect identification to a replacement bottle.
 
 - **Add** creates physical IDs. **Identify** updates explicit, disjoint in-stock unknown IDs with `fields.expectedBeverageId: null` and the chosen `beverageId`. Either works without photos. To correct an existing assignment, name the prior beverage.
-- A save can combine both. When using a scan, submit its top-level `captureId`. The first successful Add or Identify closes Add for that capture permanently. A competing Add receives the winning operation, bottle IDs and created count, possibly zero. When the IDs exceed the MCP reply limit, the response gives the operation and counts. Open the scan in Booze for the full list. Later Identify saves can select further unknown IDs. A correction, void or expired photo never reopens Add.
+- A save can combine both. When using a scan, submit its top-level `captureId`. The first successful Add or Identify closes Add for that capture permanently. A competing Add or an Identify overtaken by the first claim receives the winning operation, bottle IDs and created count, possibly zero. When the IDs exceed the MCP reply limit, the response gives the operation and counts. Open the scan in Booze for the full list. Later Identify saves can select further unknown IDs. A correction, void or expired photo never reopens Add.
 - Attach `selectionVersion` only to bottle actions relying on the reviewed views. Include `fields.readingId` and the supporting `fields.region` when used. A typed answer is an owner fact. The [writer](../apps/web/worker/cellar-prior.ts) rechecks dependencies at commit even when the stock revision has stayed the same. Temporary inputs can validate a decision. Only retained evidence can be cited durably.
 
 The browser builds [actions from editing groups](../apps/web/src/cellar-intake.ts). Codex submits the same [write contract](cellar-mcp-design.md#two-action-forms). Recover an uncertain save from the exact request before starting another one.
 
 ## Evidence and limits
 
-The [earlier intake trials](cellar-implementation-plan.md#11-guided-intake) record the native attachment experiment and its scope. The [current verification record](cellar-implementation-plan.md#12-one-cellar-write-path) distinguishes local SDK and browser fixtures from hosted evidence. A fixture reader cannot establish recognition accuracy, latency, physical camera behaviour or client approval prompts.
+The [earlier intake trials](cellar-implementation-plan.md#11-guided-intake) record the native attachment experiment and its scope. The [current verification record](cellar-implementation-plan.md#13g-verification-and-cutover) distinguishes local SDK and browser fixtures from hosted evidence. A fixture reader cannot establish recognition accuracy, latency, physical camera behaviour or client approval prompts.

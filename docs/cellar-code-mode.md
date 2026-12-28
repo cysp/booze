@@ -2,24 +2,32 @@
 
 ## Where the code runs
 
-Only the `datasets` and `code` form of [`cellar.read`](cellar-mcp-design.md#mcp-tools) runs JavaScript. The host sends selected arrays to a fresh Dynamic Worker inside Booze. The caller receives the answer, revision, observation time and coverage. In the [local client comparison](cellar-implementation-plan.md#local-phase-01-evidence), even a 600-bottle projection could exceed the model's visible input. Returning a count keeps the underlying records inside Booze.
+Only requests carrying `code` run JavaScript. [`cellar.read`](cellar-mcp-design.md#what-codex-sees) passes a single object to a fresh Dynamic Worker inside Booze. The caller receives the answer, revision and observation time. In the [local client comparison](cellar-implementation-plan.md#local-phase-01-evidence), even a 600-bottle projection could exceed the model's visible input. Returning a count keeps the underlying records inside Booze.
 
 ### Why separate tools
 
-The [MCP server](../apps/web/worker/mcp/cellar-read.ts) exposes different permissions and effects for reading, writing, importing, viewing, keeping and sending images to a reader. For the [Code Mode pattern](https://developers.cloudflare.com/agents/tools/codemode/#choose-between-code-mode-and-direct-tool-calls), a function can join, group and filter data in one call. Exact lookup, types, revision, photo review and every change use direct calls. The guest has no callable methods. The host verifies access on each request, regardless of [client confirmation](https://developers.openai.com/plugins/plan/tools).
+The [MCP server](../apps/web/worker/mcp/cellar-read.ts) exposes different permissions and effects for reading, writing, importing, viewing, keeping and sending images to a reader. For the [Code Mode pattern](https://developers.cloudflare.com/agents/tools/codemode/#choose-between-code-mode-and-direct-tool-calls), a function can join, group and filter data in one call. Use direct calls for types, revision, photo review and every change. Exact lookup and bottle history run code only when requested. The guest has no callable methods. The host verifies access on each request, regardless of [client confirmation](https://developers.openai.com/plugins/plan/tools).
 
 ### Why name the datasets
 
-The [reader](../apps/web/worker/cellar-reader.ts) checks the owner and reads the revision, time and requested records in [one D1 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch). Explicit names let the host bound the snapshot and independently report coverage. They also keep unrelated private data out of the guest. Separate requests can observe different readings even at the same stock revision.
+The [reader](../apps/web/worker/cellar-reader.ts) checks the owner and reads the revision, time and requested records in [one D1 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch). Explicit names let the host bound the complete input and keep unrelated private data out of the guest. Separate requests can observe different readings even at the same stock revision.
 
-If needed, discover the array types with `{"schema":["bottles"]}`. With `read` bound to the discovered tool, this query counts physical stock, including opened and reserved bottles.
+If needed, discover the array types with `{"schema":["currentStock"]}`. With `read` bound to the discovered tool, this query counts physical stock, including opened and reserved bottles.
 
 ```js
-const query = ({ bottles }) => bottles.filter((b) => b.status === "inStock").length;
-const reply = await read({ datasets: ["bottles"], code: query.toString() });
+const query = ({ currentStock }) => currentStock.length;
+const reply = await read({ datasets: ["currentStock"], code: query.toString() });
 ```
 
-Send a self-contained function. Its local closure stays in the client. Return compact JSON with finite numbers and no `undefined` values. Check for a tool error before interpreting the result. Use the query's own revision and coverage. An [exact lookup](../apps/web/worker/cellar-projection.test.ts) can return one bottle and a total coverage of 4,105 even when a full scan exceeds the row budget.
+Choose the smallest complete input that answers the question.
+
+| Form                                      | Argument to the function                                                                                                                                        |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `datasets: ["currentStock", "pastStock"]` | Both arrays at the same revision. Each lifecycle is selected before applying limits.                                                                            |
+| `dataset: "bottles", id: "b7"`            | `{bottles: [bottle]}` for this ID, even if void. A missing record fails before execution. The same form works with `dataset: "operations"` and an operation ID. |
+| `bottleHistory: "b7"`                     | `{entries}` for one bottle, including relevant shared changes. Unrelated operations do not count towards the input limit.                                       |
+
+Send a self-contained function. Its local closure stays in the client. Return compact JSON with finite numbers and no `undefined` values. Compute any counts you need inside the query. Check for a tool error before interpreting the result. An [exact lookup](../apps/web/worker/cellar-projection.test.ts) can succeed when a full scan exceeds the row budget.
 
 ### From a query to a change
 
@@ -33,13 +41,13 @@ A complete query returning zero can answer the question immediately. If a submit
 
 The [executor](../apps/web/worker/cellar-sandbox.ts) loads a fresh [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/api-reference/) for each program. It sets [`globalOutbound: null`](https://developers.cloudflare.com/dynamic-workers/usage/egress-control/), passes no bindings and requests zero subrequests. Code and data travel separately. It suppresses console output, rejects invalid results and caps the response while streaming. Any selected field can appear in the answer. Select private datasets deliberately and filter them inside the query.
 
-| Resource                                | Limit                           |
-| --------------------------------------- | ------------------------------- |
-| Source                                  | 8 KiB                           |
-| Authorised rows                         | 4,096 per selected dataset      |
-| Validated snapshot                      | 2 MiB total                     |
-| Transport to guest                      | 512 KiB, using gzip when needed |
-| Guest output and structured read result | 8 KiB each                      |
+| Resource                                | Limit                                 |
+| --------------------------------------- | ------------------------------------- |
+| Source                                  | 8 KiB                                 |
+| Rows per input array                    | 4,096                                 |
+| Validated snapshot                      | 2 MiB total, 512 KiB for exact lookup |
+| Transport to guest                      | 512 KiB, using gzip when needed       |
+| Guest output and structured read result | 8 KiB each                            |
 
 The host rate-limits program execution. A limit error leaves the cellar unchanged. Narrow the selection or return a smaller answer. Never infer a zero from a failed query or silently combine partial snapshots.
 
