@@ -306,6 +306,28 @@ test("a catalogue name in the cited label is a lead, even if the subject is not 
   expect(guidance(subject, label, [white, { ...white, id: "copy" }]).compare).toBeUndefined();
 });
 
+test("a dated comparison needs an unambiguous vintage and a unique catalogue result", () => {
+  const subject = { name: "Estate Farm Red", regions: [region], uncertainties: [] };
+  const label = {
+    warnings: [],
+    raw_text_by_image: [{ image_index: 1, text: subject.name, notes: [] }],
+  };
+  const dated = { ...label, fields: { vintage: { value: "2020", notes: [] } } };
+  const other = { ...wine, id: "another", name: "Farm Réd Reserve" };
+  expect(guidance(subject, dated, [wine]).compare).toBe(wine);
+  for (const decision of [
+    guidance(subject, label, [wine]),
+    guidance(subject, dated, [wine, other]),
+    guidance(subject, { ...dated, fields: { vintage: { value: "2020", notes: ["Glare"] } } }, [
+      wine,
+    ]),
+  ]) {
+    expect(decision.repeat).toBeUndefined();
+    expect(decision.compare).toBeUndefined();
+    expect(decision.search).toBe("Farm Red · 2020");
+  }
+});
+
 test("two views of one bottle can support a draft but cannot assemble a catalogue name", () => {
   const subject = {
     name: "Farm by Valley Red 2020",
@@ -469,8 +491,11 @@ test("an interrupted name cannot qualify for a named Add even if the same words 
     raw_text_by_image: [{ image_index: 1, text: "Ridge Farm Red 2020", notes: [] }],
   };
   const choice = guidance(subject, label, [row]);
-  expect(choice.compare).toBe(row);
+  expect(choice.search).toBe("Ridge · Farm Red · 2020");
+  expect(choice.compare).toBeUndefined();
   expect(choice.repeat).toBeUndefined();
+  const dated = { ...label, fields: { vintage: { value: "2020", notes: [] } } };
+  expect(guidance(subject, dated, [row]).compare).toBe(row);
 });
 test("a redundant designation cannot veto independent evidence for the release", () => {
   const row = { ...wine, details: { vintage: 2020, designation: "Red" } };
@@ -628,7 +653,8 @@ test("extra release wording keeps a comparison candidate without naming an Add",
       { warnings: [], raw_text_by_image: [{ image_index: 1, text, notes: [] }] },
       [wine],
     );
-    expect(named.compare?.id).toBe("wine");
+    expect(named.search).toBe("Farm Red · 2020");
+    expect(named.compare).toBeUndefined();
   }
 });
 

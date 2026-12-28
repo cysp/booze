@@ -1,6 +1,6 @@
 import { useResume } from "./useResume.tsx";
 import { maximumActions } from "../shared/cellar-change.ts";
-import { searchFor } from "./cellar-search.ts";
+import { searchFor } from "../shared/cellar-search.ts";
 import { locationNames } from "./cellar-stock.ts";
 import { useMemo } from "react";
 import {

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { makerStyles, title, type Beverage, type Bottle, type Workspace } from "./cellar-intake.ts";
+import { makerStyles, title } from "../shared/cellar-catalogue.ts";
+import type { Beverage, Bottle, Workspace } from "./cellar-intake.ts";
 import { initialFilters, stock } from "./cellar-stock.ts";
 
 function bottle(id: string, fields: Partial<Bottle> = {}): Bottle {

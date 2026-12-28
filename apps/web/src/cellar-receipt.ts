@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { CatalogueDisplay, Session, Workspace, Write } from "./cellar-intake.ts";
-import { catalogueTitle } from "../shared/cellar-match.ts";
+import { catalogueTitle } from "../shared/cellar-catalogue.ts";
 import { locationNames } from "./cellar-stock.ts";
 
 import type { writeReceipt } from "../shared/cellar-change.ts";

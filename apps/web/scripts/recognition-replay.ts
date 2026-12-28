@@ -7,7 +7,7 @@ import path from "node:path";
 import type { z } from "zod";
 import { readExport, manifest, type archive } from "./cellar-transfer/format.ts";
 import { guidance, wording } from "../shared/cellar-match.ts";
-import { catalogueTitle, type Beverage } from "../src/cellar-intake.ts";
+import { catalogueTitle, type Beverage } from "../shared/cellar-catalogue.ts";
 
 type Bundle = z.infer<typeof archive>;
 type Observation = Saved["result"];
@@ -31,7 +31,7 @@ type Check = {
 export type Trial = {
   // Only frozen, independently checked facts. Record the capture IDs from
   // which each fact derives, or [] for an independent non-photo source.
-  catalogue: readonly { beverage: Omit<Beverage, "bottleIds">; derivedFrom: readonly string[] }[];
+  catalogue: readonly { beverage: Beverage; derivedFrom: readonly string[] }[];
   earlier: readonly { reading: string; beverageId: string }[];
   cases: readonly Check[];
 };
@@ -102,7 +102,7 @@ function single(result: Observation) {
 function references(input: Input, trial: Trial, blocked: Set<string>, earliest: number) {
   const catalogue = trial.catalogue
     .filter((v) => !v.derivedFrom.some((id) => blocked.has(id)))
-    .map(({ beverage }) => ({ ...beverage, bottleIds: [] }));
+    .map(({ beverage }) => beverage);
   const extended: Beverage[] = [...catalogue];
   for (const prior of trial.earlier) {
     const r = observation(input, prior.reading);
