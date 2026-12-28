@@ -1,6 +1,7 @@
 // oxlint-disable import/max-dependencies -- Exercise temporary and retained HTTP, MCP and storage paths.
 import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
+import { createdIds } from "./d1-support.ts";
 import { writeChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
@@ -203,7 +204,7 @@ await test("browser and Codex claim a submission once across keys, quantity diff
   const writer = { ...ctx, client: "mcp" as const };
   const browser = bottleClaim(captureId);
   const codex = cellarWrite.parse({
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [{ ...stock, quantity: 2 }, location],
     requestId: crypto.randomUUID(),
@@ -217,10 +218,13 @@ await test("browser and Codex claim a submission once across keys, quantity diff
   assert.equal(won.status, "fulfilled");
   assert.equal(lost.status, "rejected");
   const winner = won.value;
-  const bottleIds = winner.created.filter((e) => e.type === "bottle").map((e) => e.id);
+  const [addition] = winner.results;
+  assert.ok(addition && "created" in addition);
+  const bottleIds = addition.created;
+  assert.equal(bottleIds.length, first.status === "fulfilled" ? 1 : 2);
   const conflict = {
     message: "captureClaimed",
-    winner: { operationId: winner.operationId, bottleIds, createdCount: bottleIds.length },
+    winner: { operationId: winner.revision, bottleIds, createdCount: bottleIds.length },
   };
   assert.ok(lost.reason instanceof Error);
   assert.equal(lost.reason.message, conflict.message);
@@ -251,7 +255,11 @@ await test("browser and Codex claim a submission once across keys, quantity diff
     winner,
   );
   await assert.rejects(
-    writeChange(writer, { ...browser, requestId: crypto.randomUUID(), expectedRevision: "r2" }),
+    writeChange(writer, {
+      ...browser,
+      requestId: crypto.randomUUID(),
+      expectedRevision: winner.revision,
+    }),
     conflict,
   );
   assert.equal(
@@ -275,7 +283,7 @@ await test("a failed final action cannot consume a capture and a settled key pin
   );
   await assert.rejects(writeChange(ctx, request));
   raw.exec("DROP TRIGGER fail_photo");
-  assert.equal((await writeChange(ctx, request)).changed, 1);
+  assert.equal(createdIds(await writeChange(ctx, request)).length, 1);
   await assert.rejects(writeChange(ctx, { ...request, captureId: b.captureId }), {
     message: "retryConflict",
   });
@@ -374,6 +382,11 @@ function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingW
   };
 }
 
+const sixBottleReceipt = z.strictObject({
+  revision: z.uuid(),
+  results: z.tuple([z.strictObject({ created: z.array(z.uuid()).length(6) })]),
+});
+
 await test("retired draft requests cannot mutate stock or notes through HTTP or MCP", async (t) => {
   const { ctx, env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);
@@ -402,7 +415,7 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
     );
   const original = {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     intake: { captureId, proposal },
   };
   const count = () => raw.prepare("select count(*) n from cellar_operations").get()?.["n"];
@@ -427,14 +440,13 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
   assert.equal((await call("cellar.write", original)).isError, true);
   const direct = {
     requestId: original.requestId,
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [{ kind: "create", type: "bottle", quantity: 6, fields: { beverageId: "wine" } }],
   };
   const response = await send(direct);
   assert.equal(response.status, 200);
-  const ack = await response.json();
-  assert.partialDeepStrictEqual(ack, { changed: 6 });
+  const ack = sixBottleReceipt.parse(await response.json());
   assert.deepEqual(await (await send(direct)).json(), ack);
   assert.equal(
     (await send({ ...direct, actions: [{ kind: "create", type: "bottle", fields: {} }] })).status,
@@ -502,7 +514,7 @@ await test("browser to MCP intake works without a reader and the old transfer en
     ],
   };
   const saved = await call("cellar.write", request);
-  assert.partialDeepStrictEqual(saved.structuredContent, { changed: 6 });
+  const ack = sixBottleReceipt.parse(saved.structuredContent);
   assert.deepEqual(await call("cellar.write", request), saved);
   const {
     result: { bottles },
@@ -514,6 +526,10 @@ await test("browser to MCP intake works without a reader and the old transfer en
     })
     .parse(await review());
   assert.equal(new Set(bottles.map((b) => b.id)).size, 6);
+  assert.deepEqual(
+    ack.results[0].created,
+    bottles.map((b) => b.id),
+  );
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id=?").get(captureId)?.[
       "n"
@@ -896,7 +912,7 @@ await test("temporary native views can be kept then extended with one angle with
   assert.deepEqual((await call("cellar.import_photos", request)).structuredContent, added);
   const add = (selectionVersion: string) => ({
     requestId: crypto.randomUUID(),
-    expectedRevision: "r1",
+    expectedRevision: "change",
     captureId,
     actions: [
       {
@@ -916,11 +932,13 @@ await test("temporary native views can be kept then extended with one angle with
   assert.match(JSON.stringify(stale.content), /stale/u);
   const change = add(added.selection.version);
   const receipt = await call("cellar.write", change);
-  assert.partialDeepStrictEqual(receipt.structuredContent, { changed: 6, revision: "r2" });
+  const ack = sixBottleReceipt.parse(receipt.structuredContent);
   assert.deepEqual(await call("cellar.write", change), receipt);
   const review = await call("cellar.read", { review: { captureId } });
   assert.partialDeepStrictEqual(review.structuredContent, {
+    revision: ack.revision,
     result: {
+      bottles: ack.results[0].created.map((id) => ({ id })),
       version: added.selection.version,
       temporary: false,
       evidenceIds: added.selection.ids,

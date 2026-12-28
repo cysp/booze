@@ -3,6 +3,7 @@ import { extractBottleLabelEvidence } from "./bottle-ocr.ts";
 import { lookupId } from "../shared/cellar-capture.ts";
 import { captureReview } from "./cellar-review.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
+import { createdIds } from "./d1-support.ts";
 import { writeChange } from "./cellar-writer.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
 import {
@@ -123,7 +124,7 @@ await test("explicit recognition resumes a lost launch and retains immutable ord
     JSON.stringify(snapshot),
     /data:image|site_id|ownerId|detailsJson|rawResponse/u,
   );
-  assert.equal(snapshot.revision, "r1");
+  assert.equal(snapshot.revision, "change");
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id is not null").get()?.[
       "n"
@@ -274,7 +275,7 @@ await test("a replacement reading races identification without invalidating an u
   const upload = await stagePhotos(ctx, crypto.randomUUID(), files, null, "retain", skipReading);
   let version = upload.evidenceIds[0] ?? null;
   const addition = await writeChange(ctx, bottleClaim(upload.captureId));
-  const id = addition.created[0]?.id;
+  const [id] = createdIds(addition);
   assert.ok(id !== undefined);
   const begin = async () => {
     const next = chosen(
@@ -290,7 +291,7 @@ await test("a replacement reading races identification without invalidating an u
   const readingId = await begin();
   const identify = (target: string, source = readingId) =>
     cellarWrite.parse({
-      expectedRevision: "r2",
+      expectedRevision: addition.revision,
       requestId: crypto.randomUUID(),
       captureId: upload.captureId,
       actions: [
@@ -304,7 +305,7 @@ await test("a replacement reading races identification without invalidating an u
     });
   const request = identify(id);
   const move = cellarWrite.parse({
-    expectedRevision: "r2",
+    expectedRevision: addition.revision,
     requestId: crypto.randomUUID(),
     actions: [{ kind: "update", type: "bottle", ids: ["two"], fields: { locationId: "empty" } }],
   });
@@ -324,10 +325,13 @@ await test("a replacement reading races identification without invalidating an u
     null,
   );
   await assert.rejects(writeChange(ctx, request), { message: "stale" });
-  await writeChange(ctx, move);
-  const result = await writeChange(ctx, { ...identify(id, next), expectedRevision: "r3" });
+  const moved = await writeChange(ctx, move);
+  const result = await writeChange(ctx, {
+    ...identify(id, next),
+    expectedRevision: moved.revision,
+  });
   const snapshot = await read(["history", "readings"]);
-  const change = snapshot.data.history?.find((h) => h.id === result.operationId)?.changes[0];
+  const change = snapshot.data.history?.find((h) => h.id === result.revision)?.changes[0];
   assert.equal(change?.type === "bottle" && change.readingId, next);
   assert.deepEqual(
     snapshot.data.readings?.map((r) => [r.id, r.ready, r.current]),
@@ -348,7 +352,7 @@ await test("intake can cite only a ready reading of the same submission", async 
   await publishReading(ctx, readingId, async () => extraction());
   await assert.rejects(add(b.captureId), { message: "stale" });
   await assert.rejects(add(), { message: "invalid" });
-  assert.equal((await add(a.captureId)).changed, 1);
+  assert.equal(createdIds(await add(a.captureId)).length, 1);
 });
 
 function chosen(upload: Awaited<ReturnType<typeof stagePhotos>>) {
@@ -379,8 +383,8 @@ await test("cleanup winning a lookup prevents Keep and late publication without 
   assert.deepEqual(await writeChange(ctx, claim), saved);
   assert.partialDeepStrictEqual(await captureReview(ctx, { captureId: keep.captureId }), {
     result: {
-      operationId: saved.operationId,
-      bottles: [{ id: saved.created[0]?.id }],
+      operationId: saved.revision,
+      bottles: [{ id: createdIds(saved)[0] }],
       evidenceIds: [],
     },
   });
@@ -558,7 +562,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
   });
   const review = (x: number) =>
     cellarWrite.parse({
-      expectedRevision: "r1",
+      expectedRevision: "change",
       requestId: crypto.randomUUID(),
       actions: [
         {
@@ -575,7 +579,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
   const creation = await writeChange(ctx, review(20));
   const stock = (x: number) =>
     cellarWrite.parse({
-      expectedRevision: "r2",
+      expectedRevision: creation.revision,
       requestId: crypto.randomUUID(),
       captureId: upload.captureId,
       actions: [
@@ -590,7 +594,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
   await assert.rejects(writeChange(ctx, stock(21)), { message: "stale" });
   const n = () => raw.prepare("select count(*) n from cellar_bottles").get()?.["n"];
   const initial = n();
-  await writeChange(ctx, stock(20));
+  const added = await writeChange(ctx, stock(20));
   const { readingId: replacement } = chosen(
     await stagePhotos(ctx, crypto.randomUUID(), files.toReversed(), upload.captureId, "retain", {
       ...first,
@@ -610,7 +614,7 @@ await test("mixed subjects never count stock and a correction stays with its ori
   assert.ok(note?.kind === "note");
   assert.deepEqual(note.body.evidence, { captureId: upload.captureId, readingId, region });
 
-  const revise = async (expectedRevision: string, fields: object) =>
+  const revise = async (expectedRevision: string | null, fields: object) =>
     writeChange(
       ctx,
       cellarWrite.parse({
@@ -619,8 +623,8 @@ await test("mixed subjects never count stock and a correction stays with its ori
         actions: [{ kind: "update", type: "note", id: note.id, fields }],
       }),
     );
-  const edit = await revise("r3", { text: "PRIVATE edit", corrects: creation.operationId });
-  await revise("r4", { withdraw: { reason: "PRIVATE reason", corrects: edit.operationId } });
+  const edit = await revise(added.revision, { text: "PRIVATE edit", corrects: creation.revision });
+  await revise(edit.revision, { withdraw: { reason: "PRIVATE reason", corrects: edit.revision } });
   const {
     data: { history },
   } = await read(["history"]);
@@ -721,7 +725,7 @@ await test("an exact Keep can overtake a running reading and a later temporary e
   assert.ok(joint);
   assert.equal(await publishReading(ctx, joint.readingId, async () => extraction()), true);
   const { data, revision } = await read(["evidence", "readings"]);
-  assert.equal(revision, "r1");
+  assert.equal(revision, "change");
   assert.deepEqual(
     data.evidence?.map((p) => p.id),
     [version],
