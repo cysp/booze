@@ -86,7 +86,7 @@ export async function captureReview(
   signal?: AbortSignal,
   browser = false,
 ): Promise<{
-  revision: string;
+  revision: string | null;
   asOf: string;
 
   result:

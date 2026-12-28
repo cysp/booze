@@ -138,7 +138,7 @@ export const cellarAction = z.union([
 const change = {
   captureId: z.uuid().optional(),
   requestId: z.uuid(),
-  expectedRevision: z.string().regex(/^r(?:0|[1-9]\d*)$/u),
+  expectedRevision: id.nullable(),
 };
 export const cellarWrite = z.strictObject({ ...change, actions: z.array(cellarAction) });
 export type CellarAction = z.infer<typeof cellarAction>;
@@ -150,20 +150,12 @@ export function actionSize(action: CellarAction): number {
 }
 
 export const writeReceipt = z.strictObject({
-  operationId: z.string().nullable(),
-  revision: z.string(),
-  changed: z.int().nonnegative(),
-  updated: z.array(
-    z.strictObject({
-      index: z.int().nonnegative(),
-      members: z.array(z.int().nonnegative()),
-    }),
-  ),
-  created: z.array(
-    z.strictObject({
-      index: z.int().nonnegative(),
-      type: z.enum(["location", "bottle", "beverage", "annotation"]),
-      id: z.string(),
-    }),
+  revision: id.nullable(),
+  results: z.array(
+    z.union([
+      z.strictObject({ created: z.array(id).nonempty() }),
+      z.strictObject({ updated: z.array(z.int().nonnegative()) }),
+    ]),
   ),
 });
+export type WriteReceipt = z.infer<typeof writeReceipt>;

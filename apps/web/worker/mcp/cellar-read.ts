@@ -274,7 +274,7 @@ export function registerCellarTools(
       {
         title: "Save a cellar change",
         description:
-          'Use inspected revision and fresh requestId UUID. New beverage fields {name:"Farm Red",details:{vintage:2020}}. Keep vintage, edition and designation out of name when recorded separately. Add {kind:"create",type:"bottle",quantity:6,fields:{beverageId:"wine",locationId:"garage",netContent:{value:750,unitCode:"MLT"}}}. Omit unknowns. Move {kind:"update",type:"bottle",ids:["id"],fields:{locationId:"garage"}}. Use exact IDs. Missing types? cellar.read({schema:["actions"]}). For scans include captureId and pin selectionVersion on dependent actions. Cite fields.readingId and region when used. First save closes Add. Use receipt. Skip unrequested verification. Retry lost replies unchanged. {created:i} refers to prior singleton action i (zero-based). Mark automatic choices selection:"allocated". Null clears. Replace arrays and unit prices whole. Assigning existing bottles needs fields.expectedBeverageId (null if unknown). Deletion needs exact discardNoteIds and detachNoteIds including withdrawn notes.',
+          'Use inspected revision (null if empty) and fresh requestId UUID. Results align with actions: created IDs or updated zero-based member positions. New beverage fields {name:"Farm Red",details:{vintage:2020}}. Keep vintage, edition and designation out of name when recorded separately. Add {kind:"create",type:"bottle",quantity:6,fields:{beverageId:"wine",locationId:"garage",netContent:{value:750,unitCode:"MLT"}}}. Omit unknowns. Move {kind:"update",type:"bottle",ids:["id"],fields:{locationId:"garage"}}. Use exact IDs. Missing types? cellar.read({schema:["actions"]}). For scans include captureId and pin selectionVersion on dependent actions. Cite fields.readingId and region when used. First save closes Add. Use receipt. Skip unrequested verification. Retry lost replies unchanged. {created:i} refers to prior singleton action i (zero-based). Mark automatic choices selection:"allocated". Null clears. Replace arrays and unit prices whole. Assigning existing bottles needs fields.expectedBeverageId (null if unknown). Deletion needs exact discardNoteIds and detachNoteIds including withdrawn notes.',
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
@@ -305,7 +305,7 @@ export function registerCellarTools(
       },
       inputSchema: writer && media ? reviewInput : readOnlyInput,
       outputSchema: z.strictObject({
-        revision: z.string().min(1),
+        revision: id.nullable(),
         asOf: z.iso.datetime(),
 
         result: z.json(),

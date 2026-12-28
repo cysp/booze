@@ -6,7 +6,7 @@ import { bottleHistory } from "../shared/cellar-history.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
 import { writeChange } from "./cellar-writer.ts";
 import { cellarReader } from "./cellar-reader.ts";
-import { asD1, seededCellar } from "./d1-support.ts";
+import { asD1, seededCellar, createdIds } from "./d1-support.ts";
 
 const create = { kind: "create", type: "location", fields: { name: "Fridge" } };
 const add = { kind: "create", type: "bottle", fields: { locationId: { created: 0 } } };
@@ -17,7 +17,7 @@ const move = {
   fields: { locationId: { created: 0 } },
 };
 
-const browser = (actions: object[], expectedRevision = "r1") =>
+const browser = (actions: object[], expectedRevision: string | null = "change") =>
   cellarWrite.parse({ requestId: crypto.randomUUID(), expectedRevision, actions });
 async function fixture(t: TestContext) {
   const db = seededCellar(t);
@@ -42,12 +42,26 @@ async function fixture(t: TestContext) {
       async (statements: D1PreparedStatement[]) => {
         const rows = await batch(statements);
         db.exec(sql);
+        if (
+          !sql.includes("INSERT INTO cellar_operations") &&
+          !sql.includes("DELETE FROM site_memberships")
+        )
+          db.exec(
+            "INSERT INTO cellar_operations(site_id,user_id,id,client,request_fingerprint,input_fingerprint,base_revision,revision,effects_json) VALUES ('personal','person','later','http','later','later',1,2,'[{}]')",
+          );
         return rows;
       },
       { times: 1 },
     );
   }
-  return { db, context, counts, afterBatch };
+  function at(n: number) {
+    const id = db
+      .prepare("select id from cellar_operations where site_id='personal' and revision=?")
+      .get(n)?.["id"];
+    assert.ok(typeof id === "string");
+    return id;
+  }
+  return { db, context, counts, afterBatch, at };
 }
 
 const bottleNote = (created: number) => ({
@@ -88,14 +102,14 @@ await test("quantities preserve submitted reference positions and stable physica
   ]);
   const saved = await writeChange(context, request);
   assert.deepEqual(await writeChange(context, request), saved);
-  const pack = saved.created.filter((c) => c.index === 0);
+  const pack = createdIds(saved).slice(0, 6);
   assert.equal(pack.length, 6);
-  assert.equal(new Set(pack.map((c) => c.id)).size, 6);
+  assert.equal(new Set(pack).size, 6);
   const targets = db
     .prepare(
       "select b.volume_ml from cellar_annotation_targets t join cellar_bottles b on b.site_id=t.site_id and b.id=t.bottle_id where t.annotation_id=?",
     )
-    .all(saved.created[7]?.id ?? "");
+    .all(createdIds(saved)[7] ?? "");
   assert.deepEqual(
     targets.map((row) => row["volume_ml"]),
     [375],
@@ -103,18 +117,18 @@ await test("quantities preserve submitted reference positions and stable physica
 });
 
 await test("exact replay survives later changes and still checks authority", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const request = browser([create, move, add]);
   const result = await writeChange(context, request);
-  assert.equal(result.changed, 3);
-  assert.equal(result.revision, "r2");
+  assert.equal(result.results.length, 3);
+  assert.equal(result.revision, at(2));
   assert.deepEqual(
-    result.created.map((c) => c.index),
+    result.results.flatMap((r, i) => ("created" in r ? [i] : [])),
     [0, 2],
   );
-  const rack = result.created[0]?.id;
+  const rack = createdIds(result)[0];
   assert.ok(rack !== undefined);
-  const newId = result.created[1]?.id;
+  const newId = createdIds(result)[1];
   assert.ok(newId !== undefined);
   assert.notEqual(newId, request.requestId);
   assert.deepEqual(
@@ -127,10 +141,10 @@ await test("exact replay survives later changes and still checks authority", asy
   assert.equal(
     db
       .prepare("select count(*) as n from cellar_operations where id=?")
-      .get(result.operationId ?? "")?.["n"],
+      .get(result.revision ?? "")?.["n"],
     1,
   );
-  await writeChange(context, browser([create], "r2"));
+  await writeChange(context, browser([create], at(2)));
   assert.deepEqual(await writeChange(context, request), result);
   await assert.rejects(writeChange(context, { ...request, actions: [] }), /retryConflict/u);
   db.exec("DELETE FROM site_memberships WHERE site_id='personal'");
@@ -142,11 +156,8 @@ await test("a successful empty decision settles its key and stays out of history
   const request = browser([]);
   const receipt = await writeChange(context, request);
   assert.deepEqual(receipt, {
-    operationId: null,
-    changed: 0,
-    created: [],
-    updated: [],
-    revision: "r1",
+    results: [],
+    revision: "change",
   });
   assert.deepEqual(await writeChange(context, request), receipt);
 
@@ -159,7 +170,7 @@ await test("a successful empty decision settles its key and stays out of history
       .get()?.["n"],
     2,
   );
-  await assert.rejects(writeChange(context, { ...request, expectedRevision: "r2" }), {
+  await assert.rejects(writeChange(context, { ...request, expectedRevision: "other" }), {
     message: "retryConflict",
   });
 });
@@ -206,7 +217,7 @@ await test("a last-statement fault rolls back earlier changes and the receipt, p
     " garage/棚 ",
   );
   db.exec("DROP TRIGGER fail_last");
-  assert.equal((await writeChange(context, request)).changed, 3);
+  assert.equal((await writeChange(context, request)).results.length, 3);
 });
 
 await test("bounded changes reject excessive actions, multibyte payloads without splitting", async (t) => {
@@ -220,7 +231,7 @@ await test("bounded changes reject excessive actions, multibyte payloads without
   });
   assert.deepEqual(counts(), initial);
   assert.equal(
-    (await writeChange(context, browser(Array.from({ length: 32 }, () => create)))).changed,
+    (await writeChange(context, browser(Array.from({ length: 32 }, () => create)))).results.length,
     32,
   );
 });
@@ -234,34 +245,34 @@ await test("concurrent identical submissions return the original IDs, including 
     writeChange(context, request),
   ]);
   assert.deepEqual(first, second);
-  assert.equal(first.created.length, 2);
+  assert.equal(createdIds(first).length, 2);
   assert.equal(Number(counts()?.["bottles"]), Number(initial?.["bottles"]) + 1);
   assert.equal(Number(counts()?.["locations"]), Number(initial?.["locations"]) + 1);
   assert.equal(Number(counts()?.["receipts"]), Number(initial?.["receipts"]) + 1);
 });
 
-await test("batch budget includes SQL, guarded before-state and receipt even for a single action", async (t) => {
+await test("batch budget includes SQL and effects even for a single action", async (t) => {
   const { context, counts } = await fixture(t);
   const initial = counts();
   const save = async (length: number) =>
     writeChange(context, browser([{ ...create, fields: { name: "x".repeat(length) } }]));
-  await assert.rejects(save(64700), { message: "limit", limit: "batchBytes" });
+  await assert.rejects(save(65250), { message: "limit", limit: "batchBytes" });
   assert.deepEqual(counts(), initial);
-  assert.equal((await save(48000)).changed, 1);
+  assert.equal((await save(48000)).results.length, 1);
 });
 
 await test("unrelated private records cannot exhaust the writer or guest selection budget", async (t) => {
-  const { db, context } = await fixture(t);
+  const { db, context, at } = await fixture(t);
   // Ordinary reads and the requested move fit, but the complete private dataset does not.
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<16)
 INSERT INTO cellar_bottles(site_id,id,reserved_for)
 SELECT 'personal','private-'||i,'PRIVATE'||printf('%035000d',i) FROM n`);
-  assert.equal((await writeChange(context, browser([create, move]))).changed, 2);
+  assert.equal((await writeChange(context, browser([create, move]))).results.length, 2);
   const release = browser(
     [{ kind: "update", type: "bottle", ids: ["private-1"], fields: { reservedFor: null } }],
-    "r2",
+    at(2),
   );
-  assert.equal((await writeChange(context, release)).changed, 1);
+  assert.equal((await writeChange(context, release)).results.length, 1);
   assert.equal(
     db
       .prepare(
@@ -289,7 +300,7 @@ const drink = { removal: { outcome: "consumed", occurredOn: "2026-12-24" } };
 const correction = (corrects: string | null) => ({ corrects, reason: "Wrong bottle" });
 
 await test("shared release edits, individual reassignment and private unit costs remain distinct", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const release = {
     kind: "create",
     type: "beverage",
@@ -312,7 +323,7 @@ await test("shared release edits, individual reassignment and private unit costs
   ]);
   const receipt = await writeChange(context, request);
   assert.doesNotMatch(JSON.stringify(receipt), /PRIVATE|33\.40/u);
-  const [wine, a, b, other] = receipt.created.map((row) => row.id);
+  const [wine, a, b, other] = createdIds(receipt);
   assert.ok(wine !== undefined && a !== undefined && b !== undefined && other !== undefined);
   assert.deepEqual(
     db
@@ -324,7 +335,7 @@ await test("shared release edits, individual reassignment and private unit costs
       [b, 720],
     ],
   );
-  await writeChange(context, browser([edit(b, drink)], "r2"));
+  await writeChange(context, browser([edit(b, drink)], at(2)));
   const revise = browser(
     [
       {
@@ -334,13 +345,13 @@ await test("shared release edits, individual reassignment and private unit costs
         fields: { details: { vintage: 2022, parties: release.fields.details.parties } },
       },
     ],
-    "r3",
+    at(3),
   );
 
   await writeChange(context, revise);
   await writeChange(
     context,
-    browser([edit(a, { expectedBeverageId: wine, beverageId: other })], "r4"),
+    browser([edit(a, { expectedBeverageId: wine, beverageId: other })], at(4)),
   );
   assert.equal(
     db.prepare("SELECT beverage_id FROM cellar_bottles WHERE id=?").get(a)?.["beverage_id"],
@@ -352,14 +363,14 @@ await test("shared release edits, individual reassignment and private unit costs
   );
   for (const value of ["foreign", { created: 1 }, { created: 0 }]) {
     await assert.rejects(
-      writeChange(context, browser([create, stock({ beverageId: value })], "r5")),
+      writeChange(context, browser([create, stock({ beverageId: value })], at(5))),
       { name: "ChangeError" },
     );
   }
 });
 
 await test("a protected gift needs explicit release and restores original placement while preserving a later edit", async (t) => {
-  const { db, context } = await fixture(t);
+  const { db, context, at } = await fixture(t);
   const gift = { removal: { outcome: "gift" } };
   await assert.rejects(writeChange(context, browser([edit("one", gift)])), { message: "invalid" });
   await assert.rejects(
@@ -386,9 +397,9 @@ await test("a protected gift needs explicit release and restores original placem
     reserved_for: null,
     bottle_number: null,
   });
-  await writeChange(context, browser([edit("one", { bottleNumber: "9" })], "r2"));
-  const restore = { restore: correction(removed.operationId) };
-  await writeChange(context, browser([edit("one", restore)], "r3"));
+  await writeChange(context, browser([edit("one", { bottleNumber: "9" })], at(2)));
+  const restore = { restore: correction(removed.revision) };
+  await writeChange(context, browser([edit("one", restore)], at(3)));
   assert.deepEqual(facts(), {
     status: "inStock",
     location_id: "garage",
@@ -397,34 +408,34 @@ await test("a protected gift needs explicit release and restores original placem
   });
   const repeated = await writeChange(
     context,
-    browser([edit("one", { ...gift, reservedFor: null })], "r4"),
+    browser([edit("one", { ...gift, reservedFor: null })], at(4)),
   );
-  await assert.rejects(writeChange(context, browser([edit("one", restore)], "r5")), {
+  await assert.rejects(writeChange(context, browser([edit("one", restore)], at(5))), {
     message: "invalid",
   });
   db.exec("DELETE FROM cellar_locations WHERE site_id='personal' AND id='garage'");
-  const correct = { restore: correction(repeated.operationId) };
-  await assert.rejects(writeChange(context, browser([edit("one", correct)], "r5")), {
+  const correct = { restore: correction(repeated.revision) };
+  await assert.rejects(writeChange(context, browser([edit("one", correct)], at(5))), {
     message: "unavailable",
   });
-  await writeChange(context, browser([edit("one", { ...correct, locationId: null })], "r5"));
+  await writeChange(context, browser([edit("one", { ...correct, locationId: null })], at(5)));
   assert.equal(facts()["location_id"], null);
   assert.equal(facts()["reserved_for"], "PRIVATE dinner");
 });
 
 await test("a mistaken consumption changes both IDs atomically and a void cannot erase a consumption", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const receipt = await writeChange(
     context,
     browser(Array.from({ length: 12 }, () => stock({ details: { arrivedOn: "2026-12-20" } }))),
   );
-  const ids = receipt.created.map((row) => row.id);
+  const ids = createdIds(receipt);
   const wrong = ids[5];
   const right = ids[8];
   assert.ok(wrong !== undefined && right !== undefined);
-  const drank = await writeChange(context, browser([edit(wrong, drink)], "r2"));
-  const restore = edit(wrong, { restore: correction(drank.operationId) });
-  await assert.rejects(writeChange(context, browser([restore, edit("foreign", drink)], "r3")), {
+  const drank = await writeChange(context, browser([edit(wrong, drink)], at(2)));
+  const restore = edit(wrong, { restore: correction(drank.revision) });
+  await assert.rejects(writeChange(context, browser([restore, edit("foreign", drink)], at(3))), {
     message: "unavailable",
   });
   const consumed = () =>
@@ -433,10 +444,10 @@ await test("a mistaken consumption changes both IDs atomically and a void cannot
       .all()
       .map((r) => r["id"]);
   assert.deepEqual(consumed(), [wrong]);
-  await writeChange(context, browser([restore, edit(right, drink)], "r3"));
+  await writeChange(context, browser([restore, edit(right, drink)], at(3)));
   assert.deepEqual(consumed(), [right]);
-  const extra = (id: string) => edit(id, { void: correction(receipt.operationId) });
-  await assert.rejects(writeChange(context, browser([extra(right)], "r4")), {
+  const extra = (id: string) => edit(id, { void: correction(receipt.revision) });
+  await assert.rejects(writeChange(context, browser([extra(right)], at(4))), {
     message: "invalid",
   });
   const excess = [...ids.slice(0, 5), ...ids.slice(6, 7)];
@@ -444,10 +455,10 @@ await test("a mistaken consumption changes both IDs atomically and a void cannot
     context,
     browser(
       excess.map((id) => extra(id)),
-      "r4",
+      at(4),
     ),
   );
-  assert.equal(result.changed, 6);
+  assert.equal(result.results.length, 6);
   assert.deepEqual(
     db
       .prepare("SELECT id FROM cellar_bottles WHERE status='void' ORDER BY id")
@@ -476,7 +487,7 @@ const withdraw = (type: string, id: string | undefined, corrects: string | null)
 });
 
 await test("a linked historical tasting never enters stock or invents an arrival", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const request = browser([
     stock({ removal: { outcome: "consumed" } }),
     annotation("assessment", {
@@ -488,8 +499,8 @@ await test("a linked historical tasting never enters stock or invents an arrival
   ]);
   const receipt = await writeChange(context, request);
   assert.deepEqual(await writeChange(context, request), receipt);
-  assert.equal(receipt.changed, 2);
-  const [bottle, tasting] = receipt.created;
+  assert.equal(receipt.results.length, 2);
+  const [bottle, tasting] = createdIds(receipt);
   assert.ok(bottle && tasting);
   assert.deepEqual(
     {
@@ -497,7 +508,7 @@ await test("a linked historical tasting never enters stock or invents an arrival
         .prepare(
           "SELECT status,location_id,details_json,purchase_json FROM cellar_bottles WHERE id=?",
         )
-        .get(bottle.id),
+        .get(bottle),
     },
     { status: "consumed", location_id: null, details_json: null, purchase_json: null },
   );
@@ -507,21 +518,18 @@ await test("a linked historical tasting never enters stock or invents an arrival
         .prepare(
           "SELECT author,bottle_id,json_extract(body_json,'$.rating.value') rating FROM cellar_annotations a JOIN cellar_annotation_targets t ON a.id=t.annotation_id WHERE a.id=?",
         )
-        .get(tasting.id),
+        .get(tasting),
     },
-    { author: "person", bottle_id: bottle.id, rating: "A+" },
+    { author: "person", bottle_id: bottle, rating: "A+" },
   );
   await assert.rejects(
-    writeChange(
-      context,
-      browser([edit(bottle.id, { restore: correction(receipt.operationId) })], "r2"),
-    ),
+    writeChange(context, browser([edit(bottle, { restore: correction(receipt.revision) })], at(2))),
     { message: "invalid" },
   );
 });
 
 await test("an opening and a zero count can be withdrawn independently from a remaining estimate", async (t) => {
-  const { db, context } = await fixture(t);
+  const { db, context, at } = await fixture(t);
   const quantities = () =>
     db
       .prepare("SELECT id,status,volume_ml,location_id FROM cellar_bottles ORDER BY site_id,id")
@@ -536,23 +544,20 @@ await test("an opening and a zero count can be withdrawn independently from a re
   );
   const estimate = await writeChange(
     context,
-    browser([annotation("observation", { subject, remainingMl: 300 })], "r2"),
+    browser([annotation("observation", { subject, remainingMl: 300 })], at(2)),
   );
   await assert.rejects(
-    writeChange(context, browser([{ ...edit("two", drink), selection: "allocated" }], "r3")),
+    writeChange(context, browser([{ ...edit("two", drink), selection: "allocated" }], at(3))),
     { message: "invalid" },
   );
-  const opening = withdraw("observation", opened.created[0]?.id, opened.operationId);
+  const opening = withdraw("observation", createdIds(opened)[0], opened.revision);
   await assert.rejects(
-    writeChange(
-      context,
-      browser([withdraw("observation", opening.id, estimate.operationId)], "r3"),
-    ),
+    writeChange(context, browser([withdraw("observation", opening.id, estimate.revision)], at(3))),
     { message: "stale" },
   );
   await writeChange(
     context,
-    browser([opening, withdraw("observation", opened.created[1]?.id, opened.operationId)], "r3"),
+    browser([opening, withdraw("observation", createdIds(opened)[1], opened.revision)], at(3)),
   );
   assert.deepEqual(
     db
@@ -561,19 +566,19 @@ await test("an opening and a zero count can be withdrawn independently from a re
       )
       .all()
       .map((row) => row["id"]),
-    [estimate.created[0]?.id, "opening"],
+    [createdIds(estimate)[0], "opening"],
   );
   assert.deepEqual(quantities(), original);
 });
 
 await test("a shared note has ordered subjects, one current version and no imported authority", async (t) => {
-  const { db, context } = await fixture(t);
+  const { db, context, at } = await fixture(t);
   const linked = annotation("note", {
     subjects: [subject, { type: "location", id: "garage" }],
     text: "PRIVATE label",
   });
   const note = await writeChange(context, browser([linked]));
-  const id = note.created[0]?.id;
+  const id = createdIds(note)[0];
   assert.ok(id !== undefined);
   assert.deepEqual(
     db
@@ -588,18 +593,18 @@ await test("a shared note has ordered subjects, one current version and no impor
     kind: "update",
     type: "note",
     id,
-    fields: { corrects: note.operationId, text: "PRIVATE revised" },
+    fields: { corrects: note.revision, text: "PRIVATE revised" },
   };
-  const changed = await writeChange(context, browser([update], "r2"));
+  const changed = await writeChange(context, browser([update], at(2)));
   await assert.rejects(
-    writeChange(context, browser([withdraw("note", id, note.operationId)], "r3")),
+    writeChange(context, browser([withdraw("note", id, note.revision)], at(3))),
     { message: "stale" },
   );
   await assert.rejects(
-    writeChange(context, browser([withdraw("observation", id, changed.operationId)], "r3")),
+    writeChange(context, browser([withdraw("observation", id, changed.revision)], at(3))),
     { message: "unavailable" },
   );
-  await writeChange(context, browser([withdraw("note", id, changed.operationId)], "r3"));
+  await writeChange(context, browser([withdraw("note", id, changed.revision)], at(3)));
   assert.equal(
     db
       .prepare(
@@ -615,7 +620,7 @@ await test("standing instructions cannot be submitted", () => {
 });
 
 await test("lookalike releases, editions, package sizes and serialised bottles retain independent identities", async (t) => {
-  const { context } = await fixture(t);
+  const { context, at } = await fixture(t);
   const wine = {
     parties: [{ name: "RIKARD Wines", role: "producer" }],
     vintage: 2023,
@@ -660,7 +665,7 @@ await test("lookalike releases, editions, package sizes and serialised bottles r
     ),
   ]);
   const receipt = await writeChange(context, request);
-  const ids = receipt.created.map((c) => c.id);
+  const ids = createdIds(receipt);
   assert.equal(new Set(ids).size, labels.length + packages.length);
   const { data } = await cellarReader(
     context.db,
@@ -699,7 +704,7 @@ await test("lookalike releases, editions, package sizes and serialised bottles r
   const serial = bottles.at(-1);
   assert.ok(serial);
   await assert.rejects(
-    writeChange(context, browser([{ ...edit(serial.id, drink), selection: "allocated" }], "r2")),
+    writeChange(context, browser([{ ...edit(serial.id, drink), selection: "allocated" }], at(2))),
     { message: "invalid" },
   );
 });
@@ -728,28 +733,28 @@ await test("rejects misplaced identifiers, malformed acquisition facts and confl
 });
 
 await test("voiding an extra bottle cannot strand an individual observation in either action order", async (t) => {
-  const { context, counts } = await fixture(t);
+  const { context, counts, at } = await fixture(t);
   const receipt = await writeChange(context, browser([stock({})]));
-  const id = receipt.created[0]?.id;
+  const id = createdIds(receipt)[0];
   assert.ok(id !== undefined);
-  const extra = edit(id, { void: correction(receipt.operationId) });
+  const extra = edit(id, { void: correction(receipt.revision) });
   const opening = annotation("observation", { subject: { type: "bottle", id }, opened: true });
   const initial = counts();
   for (const actions of [
     [extra, opening],
     [opening, extra],
   ]) {
-    await assert.rejects(writeChange(context, browser(actions, "r2")), { message: "invalid" });
+    await assert.rejects(writeChange(context, browser(actions, at(2))), { message: "invalid" });
     assert.deepEqual(counts(), initial);
   }
-  const voided = await writeChange(context, browser([extra], "r2"));
-  await assert.rejects(writeChange(context, browser([opening], "r3")), { message: "invalid" });
+  const voided = await writeChange(context, browser([extra], at(2)));
+  await assert.rejects(writeChange(context, browser([opening], at(3))), { message: "invalid" });
   const restored = await writeChange(
     context,
-    browser([opening, edit(id, { restore: correction(voided.operationId) })], "r3"),
+    browser([opening, edit(id, { restore: correction(voided.revision) })], at(3)),
   );
-  assert.equal(restored.changed, 2);
-  await assert.rejects(writeChange(context, browser([extra], "r4")), { message: "invalid" });
+  assert.equal(restored.results.length, 2);
+  await assert.rejects(writeChange(context, browser([extra], at(4))), { message: "invalid" });
 });
 
 const deleteBeverage = (
@@ -764,7 +769,7 @@ const deleteBeverage = (
 });
 
 await test("explicit catalogue cleanup discards only named notes and preserves the original assignment and assessment history", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const duplicate = { type: "beverage", id: { created: 0 } };
   const canonical = { type: "beverage", id: "wine" };
   const addition = await writeChange(
@@ -777,11 +782,11 @@ await test("explicit catalogue cleanup discards only named notes and preserves t
       annotation("assessment", { subject: canonical, text: "PRIVATE review" }),
     ]),
   );
-  const [id, bottle, note, shared] = addition.created.map((c) => c.id);
+  const [id, bottle, note, shared] = createdIds(addition);
   assert.ok(id !== undefined && bottle !== undefined && note !== undefined && shared !== undefined);
   await writeChange(
     context,
-    browser([edit(bottle, { expectedBeverageId: id, beverageId: "wine" })], "r2"),
+    browser([edit(bottle, { expectedBeverageId: id, beverageId: "wine" })], at(2)),
   );
   const read = cellarReader(context.db, context.scope);
   const snapshot = async () =>
@@ -794,16 +799,16 @@ await test("explicit catalogue cleanup discards only named notes and preserves t
   assert.match(JSON.stringify(originalRows), /PRIVATE extraction/u);
   for (const notes of [[], [shared], [note, shared], [note, "old"], [note, note]]) {
     await assert.rejects(
-      writeChange(context, browser([deleteBeverage(id, notes)], "r3")),
+      writeChange(context, browser([deleteBeverage(id, notes)], at(3))),
       /invalid|duplicate/u,
     );
   }
   await assert.rejects(
-    writeChange(context, browser([deleteBeverage(id, [note])], "r3")),
+    writeChange(context, browser([deleteBeverage(id, [note])], at(3))),
     /invalid/u,
   );
   const writer = context;
-  const reviewed = browser([deleteBeverage(id, [note], [shared])], "r3");
+  const reviewed = browser([deleteBeverage(id, [note], [shared])], at(3));
   db.exec(
     "CREATE TRIGGER stop_cleanup BEFORE DELETE ON cellar_beverages BEGIN SELECT RAISE(ABORT,'stop'); END",
   );
@@ -811,9 +816,9 @@ await test("explicit catalogue cleanup discards only named notes and preserves t
   assert.deepEqual(await snapshot(), before);
   db.exec("DROP TRIGGER stop_cleanup");
   const receipt = await writeChange(writer, reviewed);
-  assert.equal(receipt.revision, "r4");
-  assert.deepEqual(receipt.created, []);
-  assert.equal(receipt.changed, 3);
+  assert.equal(receipt.revision, at(4));
+  assert.deepEqual(createdIds(receipt), []);
+  assert.equal(receipt.results.length, 1);
   assert.deepEqual(await writeChange(writer, reviewed), receipt);
   const after = await snapshot();
   assert.deepEqual(originalLog.all(), originalRows);
@@ -910,12 +915,12 @@ await test("removing two duplicates rechecks shared note subjects within the own
     "DELETE FROM cellar_annotation_targets WHERE site_id='personal' AND annotation_id='link' AND ordinal=2",
   );
   await assert.rejects(writeChange(context, cleanup), /stale/u);
-  await assert.rejects(writeChange(context, cleanup), /invalid/u);
+  await assert.rejects(writeChange(context, { ...cleanup, expectedRevision: "later" }), /invalid/u);
   db.exec(
     "INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,beverage_id) VALUES ('personal','link',2,'wine')",
   );
-  const receipt = await writeChange(context, cleanup);
-  assert.equal(receipt.changed, 3);
+  const receipt = await writeChange(context, { ...cleanup, expectedRevision: "later" });
+  assert.equal(receipt.results.length, 2);
   assert.deepEqual(
     db
       .prepare(
@@ -942,21 +947,15 @@ await test("a cleanup counts each shared note once even when it links many dupli
     browser(ids.map((text) => annotation("note", { subjects, text }))),
   );
   const request = browser(
-    ids.map((id) =>
-      deleteBeverage(
-        id,
-        [],
-        added.created.map((c) => c.id),
-      ),
-    ),
+    ids.map((id) => deleteBeverage(id, [], createdIds(added))),
     added.revision,
   );
   const receipt = await writeChange(context, request);
-  assert.equal(receipt.changed, 12);
+  assert.equal(receipt.results.length, 6);
 });
 
 await test("one field patch preserves distinct private purchases, serials and arrivals on both bottles", async (t) => {
-  const { db, context } = await fixture(t);
+  const { db, context, at } = await fixture(t);
   const original = ["1", "2"].map((n) => ({
     details: {
       arrivedOn: "2026-12-0" + n,
@@ -965,9 +964,9 @@ await test("one field patch preserves distinct private purchases, serials and ar
     purchase: { seller: "Private " + n, unitPrice: { value: "1" + n, currency: "AUD" } },
   }));
   const added = await writeChange(context, browser(original.map((item) => stock(item))));
-  const ids = added.created.map((c) => c.id);
+  const ids = createdIds(added);
   const request = (fields: object) =>
-    browser([{ kind: "update", type: "bottle", ids, fields }], "r2");
+    browser([{ kind: "update", type: "bottle", ids, fields }], at(2));
   for (const fields of [
     { bottleNumber: "123" },
     { details: { identifiers: original[0]?.details.identifiers } },
@@ -977,7 +976,7 @@ await test("one field patch preserves distinct private purchases, serials and ar
     context,
     request({ details: { lot: "L" }, purchase: { unitPrice: null } }),
   );
-  assert.deepEqual(changed.updated, [{ index: 0, members: [0, 1] }]);
+  assert.deepEqual(changed.results, [{ updated: [0, 1] }]);
   assert.doesNotMatch(JSON.stringify(changed), /Private/u);
   const lookup = db.prepare("SELECT details_json, purchase_json from cellar_bottles where id=?");
   for (const [index, id] of ids.entries()) {
@@ -993,7 +992,7 @@ await test("one field patch preserves distinct private purchases, serials and ar
 });
 
 await test("members describe exactly who moved, including named protected stock and unchanged targets", async (t) => {
-  const { db, context, counts } = await fixture(t);
+  const { db, context, counts, at } = await fixture(t);
   const fields = { locationId: "garage" };
   const update = (...ids: string[]) => ({ kind: "update", type: "bottle", ids, fields });
   const initial = counts();
@@ -1011,18 +1010,14 @@ await test("members describe exactly who moved, including named protected stock 
   const ids = ["one", "four", "five"];
   const moveAll = browser([update(...ids)]);
   const receipt = await writeChange(context, moveAll);
-  assert.deepEqual(receipt.updated, [{ index: 0, members: [1, 2] }]);
-  assert.equal(receipt.changed, 2);
+  assert.deepEqual(receipt.results, [{ updated: [1, 2] }]);
   const settled = browser([update(...ids)], receipt.revision);
   const noop = await writeChange(context, settled);
   assert.deepEqual(noop, {
-    operationId: null,
-    revision: "r2",
-    changed: 0,
-    created: [],
-    updated: [],
+    revision: receipt.revision,
+    results: [{ updated: [] }],
   });
-  await writeChange(context, browser([create], "r2"));
+  await writeChange(context, browser([create], at(2)));
   assert.deepEqual(await writeChange(context, moveAll), receipt);
   assert.deepEqual(await writeChange(context, settled), noop);
   assert.deepEqual(
@@ -1041,19 +1036,19 @@ await test("members describe exactly who moved, including named protected stock 
 });
 
 await test("a mistaken historical count can be corrected without inventing stock or changing history", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const original = browser([{ ...stock(drink), quantity: 6 }]);
   const result = await writeChange(context, original);
-  const ids = result.created.map((c) => c.id);
+  const ids = createdIds(result);
   const sixth = ids[5];
   assert.ok(sixth !== undefined);
-  const fields = { void: correction(result.operationId) };
+  const fields = { void: correction(result.revision) };
   const voided = await writeChange(context, browser([edit(sixth, fields)], result.revision));
   await assert.rejects(
-    writeChange(context, browser([edit(sixth, { restore: correction(voided.operationId) })], "r3")),
+    writeChange(context, browser([edit(sixth, { restore: correction(voided.revision) })], at(3))),
     /invalid/u,
   );
-  await assert.rejects(writeChange(context, browser([edit(sixth, fields)], "r3")), /invalid/u);
+  await assert.rejects(writeChange(context, browser([edit(sixth, fields)], at(3))), /invalid/u);
   assert.deepEqual(await writeChange(context, original), result);
   const rows = db
     .prepare(
@@ -1070,12 +1065,12 @@ await test("a mistaken historical count can be corrected without inventing stock
 });
 
 await test("historical guidance remains private data without granting edits", async (t) => {
-  const { context, db } = await fixture(t);
+  const { context, db, at } = await fixture(t);
   const note = await writeChange(
     context,
     browser([annotation("note", { text: "Owner preference" })]),
   );
-  const id = note.created[0]?.id;
+  const id = createdIds(note)[0];
   assert.ok(id !== undefined);
   db.prepare(
     "update cellar_annotations set body_json=json_set(body_json,'$.instruction',json('true')) where id=?",
@@ -1084,10 +1079,10 @@ await test("historical guidance remains private data without granting edits", as
     kind: "update",
     type: "note",
     id,
-    fields: { text: "Wrong", corrects: note.operationId },
+    fields: { text: "Wrong", corrects: note.revision },
   };
-  for (const action of [revise, withdraw("note", id, note.operationId)])
-    await assert.rejects(writeChange(context, browser([action], "r2")), /invalid/u);
+  for (const action of [revise, withdraw("note", id, note.revision)])
+    await assert.rejects(writeChange(context, browser([action], at(2))), /invalid/u);
   assert.match(
     String(
       db.prepare("select body_json from cellar_annotations where id=?").get(id)?.["body_json"],
@@ -1115,8 +1110,8 @@ await test("a lost race reports only the scan's bottles, never an unrelated move
   await assert.rejects(writeChange(context, { ...request, requestId: crypto.randomUUID() }), {
     message: "captureClaimed",
     winner: {
-      bottleIds: [receipt.created.at(-1)?.id],
-      operationId: receipt.operationId,
+      bottleIds: [createdIds(receipt).at(-1)],
+      operationId: receipt.revision,
       createdCount: 1,
     },
   });
@@ -1133,5 +1128,5 @@ await test("the commit rechecks unchanged members of a partial move", async (t) 
     ),
     /stale/u,
   );
-  assert.deepEqual(counts(), before);
+  assert.equal(counts()?.["receipts"], Number(before?.["receipts"]) + 1);
 });

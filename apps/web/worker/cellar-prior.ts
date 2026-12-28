@@ -69,7 +69,7 @@ export async function changeFacts(
   db: BoozeDatabase,
   scope: PersonalCellar,
   actions: CellarAction[],
-  revision: string,
+  revision: string | null,
 ): Promise<{ inventory: Inventory; asOf: string }> {
   const prior = await priorDecisions(db, scope, actions);
   const { targets, destinations, beverages, annotations } = references(actions);
