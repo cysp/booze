@@ -664,6 +664,7 @@ export const cellarBottles = sqliteTable(
     status: text("status").notNull().default("inStock"),
     detailsJson: text("details_json"),
     purchaseJson: text("purchase_json"),
+    removalJson: text("removal_json"),
   },
   (t) => [
     primaryKey({ columns: [t.siteId, t.id] }),
