@@ -96,6 +96,7 @@ const isolation = process.argv.includes("--isolation");
 const scale = process.argv.includes("--scale");
 const browserOnly = process.argv.includes("--browser");
 const withBrowser = !scale && !isolation;
+const countReads = withBrowser && !browserOnly;
 const withoutReader = process.argv.includes("--without-reader");
 const directory = mkdtempSync(path.join(tmpdir(), "booze-move-"));
 const state = path.join(directory, "state");
@@ -108,6 +109,7 @@ async function setup() {
     INSERT INTO site_memberships(site_id,user_id,role) VALUES ('home','person','owner');
     CREATE TRIGGER trial_failure BEFORE INSERT ON cellar_bottles WHEN NEW.position='trial fault'
     BEGIN SELECT RAISE(ABORT,'synthetic final action'); END;`);
+  if (countReads) db.exec("CREATE TABLE trial_read(inputs INTEGER NOT NULL)");
   if (scale) await seedScale(db, "dev:" + owner, path.join(directory, "export"));
 }
 
@@ -149,6 +151,7 @@ async function startTrial() {
       CELLAR_OWNER_SUBJECT: { type: "text", value: "dev:" + owner },
       PROGRAMS: { type: "rate-limit", namespace: "1001", simple: { limit: 20, period: 60 } },
       ...(browserOnly ? {} : { CELLAR_LOADER: { type: "worker-loader" } }),
+      ...(countReads ? { COUNT_READS: { type: "text", value: "1" } } : {}),
       ...(withoutReader
         ? {}
         : {
@@ -626,7 +629,11 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     assert.deepEqual(rows("SELECT status FROM cellar_bottles WHERE volume_ml=720"), [
       { status: "inStock" },
     ]);
-    await exerciseMedia(page, url, owner, rows);
+    await exerciseMedia(page, url, owner, rows, async () => {
+      const service = await worker.getWorker();
+      const tick = await service.scheduled({ scheduledTime: new Date(Date.now() + 2 * 86400000) });
+      assert.equal(tick.outcome, "ok");
+    });
     process.stdout.write(
       "Verified shared lot, distinct serials and dates, linked releases, private notes, history and restoration.\n",
     );

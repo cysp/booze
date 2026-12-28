@@ -1,7 +1,7 @@
 import { pngs } from "./photos.ts";
 import { dropUploadReply } from "./cellar-browser-trial.ts";
 import assert from "node:assert/strict";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 import { z } from "zod";
 import { mcpCall } from "./mcp.ts";
 import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
@@ -32,6 +32,7 @@ export async function exerciseMedia(
   url: URL,
   owner: string,
   rows: (sql: string) => unknown[],
+  expire: () => Promise<void>,
 ): Promise<void> {
   const call = async (tool: string, args: object) => mcpCall(url, owner, tool, args);
   const labels: { name: string; mimeType: string; buffer: Buffer }[] = [];
@@ -46,15 +47,21 @@ export async function exerciseMedia(
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto(new URL("/", url).href);
   await page.getByRole("button", { name: "Add bottles", exact: true }).click();
-  let transfers = 0;
-  page.on("request", (request) => {
-    if (request.headers()["content-type"]?.startsWith("multipart/") === true) transfers += 1;
-  });
-  const upload = await dropUploadReply(page, labels);
-  await page.reload();
-  await page.getByRole("button", { name: "Retry upload" }).click();
-  await expect(page.getByText(/Year obscured/u)).toBeVisible();
-  assert.equal(transfers, 1);
+  async function recoverUpload(client: Page) {
+    let transfers = 0;
+    const count = (request: Request) => {
+      if (request.headers()["content-type"]?.startsWith("multipart/") === true) transfers += 1;
+    };
+    client.on("request", count);
+    const receipt = await dropUploadReply(client, labels);
+    await client.reload();
+    await client.getByRole("button", { name: "Retry upload" }).click();
+    await expect(client.getByText(/Year obscured/u)).toBeVisible();
+    assert.equal(transfers, 1);
+    client.off("request", count);
+    return receipt;
+  }
+  const upload = await recoverUpload(page);
   const review = await call("cellar.read", { review: { captureId: upload.captureId } });
   const { revision: beforeClaim, result: selection } = z
     .object({
@@ -348,15 +355,22 @@ export async function exerciseMedia(
     viewport: { width: 360, height: 780 },
   });
   await tab.goto(new URL("/?captureId=" + batch.captureId, url).href);
-  await expect(tab.getByText("Linked photo review")).toBeVisible();
-  await tab.getByRole("button", { name: "Review addition" }).click();
+  for (const [index, id] of batch.evidenceIds.entries())
+    await expect(tab.getByAltText("Label view " + (index + 1))).toHaveAttribute(
+      "src",
+      new RegExp(id, "u"),
+    );
   await expect(tab.getByLabel("Quantity")).toHaveValue("1");
   await tab.getByLabel("Quantity").fill("6");
-  await tab.getByRole("combobox", { name: "Location", exact: true }).selectOption(garage);
-  await tab.getByRole("combobox", { name: "Identity", exact: true }).selectOption(beverageId);
+  await tab
+    .getByRole("combobox", { name: "Location", exact: true })
+    .selectOption({ label: "Garage" });
+  await tab
+    .getByRole("combobox", { name: "Identity", exact: true })
+    .selectOption({ label: "Producer Reserve · 2020" });
   await tab.getByRole("button", { name: "Add 6 bottles", exact: true }).click();
   await expect(tab.locator(".status")).toHaveText("Added 6 · Garage");
-  await tab.close();
+
   const after = await call("cellar.read", { review: { captureId: batch.captureId } });
   const {
     result: { bottles },
@@ -424,5 +438,132 @@ export async function exerciseMedia(
   );
   process.stdout.write(
     "Verified temporary Find with one import, one simulated recognition and no intervening review.\n",
+  );
+
+  // Both clients act on the same retake and revision. Deliver Add first,
+  // then lose its reply. Identify must learn the winner before browser recovery.
+  await tab.goto(new URL("/", url).href);
+  await tab.getByRole("button", { name: "Add bottles", exact: true }).click();
+  const attempts = () => rows("select inputs from trial_read order by rowid");
+  const before = attempts();
+  const scan = await recoverUpload(tab);
+  const reviewScan = await call("cellar.read", { review: { captureId: scan.captureId } });
+  const {
+    revision: inspected,
+    result: { version },
+  } = z
+    .object({
+      revision: z.uuid(),
+      result: z.object({ version: z.uuid(), temporary: z.literal(true) }),
+    })
+    .parse(reviewScan.structuredContent);
+  const retake = await call("cellar.import_photos", {
+    requestId: lookupId(),
+    photos: photos.slice(0, 1),
+    target: {
+      captureId: scan.captureId,
+      action: "replace",
+      version,
+      replaceId: scan.evidenceIds[1],
+    },
+  });
+  const { selection: changed } = uploadReceipt.parse(retake.structuredContent);
+  assert.ok(changed);
+  assert.equal(changed.ids[0], scan.evidenceIds[0]);
+  assert.ok(changed.ids[0] !== undefined);
+  const newBack = changed.ids[1];
+  assert.ok(newBack !== undefined && newBack !== scan.evidenceIds[1]);
+  await tab.reload();
+  await expect(tab.getByAltText("Label view 1")).toHaveAttribute(
+    "src",
+    new RegExp(changed.ids[0], "u"),
+  );
+  await expect(tab.getByAltText("Label view 2")).toHaveAttribute("src", new RegExp(newBack, "u"));
+  const identifyRequest = {
+    requestId: crypto.randomUUID(),
+    expectedRevision: inspected,
+    captureId: scan.captureId,
+    actions: [
+      {
+        kind: "update",
+        type: "bottle",
+        ids: stock.slice(2, 3),
+        selectionVersion: changed.version,
+        fields: { expectedBeverageId: null, beverageId },
+      },
+    ],
+  };
+  await tab.getByLabel("Quantity").fill("6");
+  await tab
+    .getByRole("combobox", { name: "Identity" })
+    .selectOption({ label: "Producer Reserve · 2020" });
+  let savedReply: unknown;
+  let competing: Awaited<ReturnType<typeof call>> | undefined;
+  await tab.route(
+    "**/api/cellar",
+    async (route) => {
+      const reply = await route.fetch();
+      savedReply = await reply.json();
+      competing = await call("cellar.write", identifyRequest);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await tab.getByRole("button", { name: "Add 6 bottles", exact: true }).click();
+  await expect(tab.getByRole("button", { name: "Recover save" })).toBeEnabled();
+  const {
+    revision: won,
+    results: [{ created }],
+  } = z
+    .object({
+      revision: z.uuid(),
+      results: z.tuple([z.object({ created: z.array(z.uuid()).length(6) })]),
+    })
+    .parse(savedReply);
+  assert.ok(competing);
+  assert.equal(competing.isError, true);
+  assert.deepEqual(JSON.parse(z.object({ text: z.string() }).parse(competing.content[0]).text), {
+    error: "captureClaimed",
+    winner: { operationId: won, createdCount: 6, bottleIds: created },
+  });
+  const scanEvidence =
+    "select source from cellar_evidence where capture_id='" + scan.captureId + "'";
+  assert.equal(rows(scanEvidence + " and source='reading'").length, 1);
+  await expire();
+  assert.deepEqual(rows(scanEvidence), []);
+  await tab.reload();
+  await expect(tab.getByRole("button", { name: "Recover save" })).toBeEnabled();
+  await tab.route("**/api/cellar?workspace=1", async (route) => route.abort(), { times: 1 });
+  const replay = tab.waitForResponse("**/api/cellar");
+  await tab.getByRole("button", { name: "Recover save" }).click();
+  assert.deepEqual(await (await replay).json(), savedReply);
+  await expect(tab.getByRole("status")).toHaveText(/Added 6 .*Stock unavailable/u);
+  await expect(tab.getByRole("button", { name: "Recover save" })).toHaveCount(0);
+  assert.deepEqual(attempts(), [...before, { inputs: 2 }]);
+  assert.deepEqual(
+    rows("select id from cellar_operations where capture_id='" + scan.captureId + "'"),
+    [{ id: won }],
+  );
+  assert.deepEqual(
+    rows("select id from cellar_bottles where beverage_id='" + beverageId + "' order by id"),
+    [...stock.slice(0, 2), ...bottles.map((b) => b.id), ...created]
+      .toSorted()
+      .map((id) => ({ id })),
+  );
+  assert.deepEqual(rows("select beverage_id from cellar_bottles where id='" + stock[2] + "'"), [
+    { beverage_id: null },
+  ]);
+  await tab.getByRole("button", { name: "Refresh cellar" }).click();
+  await tab.getByRole("button", { name: "Stock", exact: true }).click();
+  const destination = tab.getByRole("combobox", { name: "Add more" });
+  await expect(destination).toBeVisible();
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await destination.selectOption({ label: "Garage" });
+  await expect(
+    tab.getByRole("combobox", { name: "Location", exact: true }).locator("option:checked"),
+  ).toHaveText("Garage");
+  await tab.close();
+  process.stdout.write(
+    "Verified one scan across lost upload, MCP retake, racing Identify, lost Add, expiry, replay and unavailable Stock.\n",
   );
 }
