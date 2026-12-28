@@ -2116,7 +2116,24 @@ test.each(["manual", "retry", "expiry"])(
   },
 );
 
-test("Keep leaves Find open and the same reading offers an explicit size only on the active new row", async () => {
+const volumeText = "Farm Red 2021";
+const volumeReading = {
+  warnings: [],
+  canonical_label_text_lines: [volumeText],
+  subjects: [
+    {
+      name: volumeText,
+      uncertainties: [],
+      regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 80 }],
+    },
+  ],
+  raw_text_by_image: [{ image_index: 1, text: volumeText + "\n75 cL", notes: [] }],
+  fields: {
+    vintage: { value: "2021", notes: [] },
+    bottleVolumeMl: { value: "75 cL", notes: [] },
+  },
+};
+test("Keep leaves Find open and the same reading assists only the active choice without guessing a size for multiple rows", async () => {
   const readingId = crypto.randomUUID();
   const version = crypto.randomUUID();
   const id = crypto.randomUUID();
@@ -2135,30 +2152,13 @@ test("Keep leaves Find open and the same reading offers an explicit size only on
     ],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const text = "Farm Red 2021";
-  const result = {
-    warnings: [],
-    canonical_label_text_lines: [text],
-    subjects: [
-      {
-        name: text,
-        uncertainties: [],
-        regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 80 }],
-      },
-    ],
-    raw_text_by_image: [{ image_index: 1, text: text + "\n75 cL", notes: [] }],
-    fields: {
-      vintage: { value: "2021", notes: [] },
-      bottleVolumeMl: { value: "75 cL", notes: [] },
-    },
-  };
   const reading = {
     captureId: id,
     evidenceIds: [version],
     readingId,
     current: true,
     failed: false,
-    result,
+    result: volumeReading,
   };
   const posts: unknown[] = [];
   let reads = 0;
@@ -2192,16 +2192,16 @@ test("Keep leaves Find open and the same reading offers an explicit size only on
   expect(screen.queryByLabelText("Quantity")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Use for addition" }));
   expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "");
-  fireEvent.click(screen.getByRole("button", { name: "Use 750 mL" }));
+  expect(screen.queryByRole("button", { name: "Use 750 mL" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Review as new" }));
-  expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "750");
+  expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "");
   expect(restore(workspace, key).draft.groups).toMatchObject([
     { beverage: "wine", bottles: [{ quantity: "2", size: "375" }] },
     {
       beverage: newBeverage,
       name: "Farm Red",
       vintage: "2021",
-      bottles: [{ quantity: "1", size: "750", source: { readingId } }],
+      bottles: [{ quantity: "1", size: "", source: { readingId } }],
     },
   ]);
   expect(reads).toBe(1);
@@ -2270,4 +2270,91 @@ test("Set all distinguishes different destinations from a location whose opaque 
   const stored = restore(workspace, key).draft;
   expect(stored.location).toBe("mixed");
   expect(stored.groups.map((g) => g.bottles[0]?.location)).toEqual(["mixed", "mixed"]);
+});
+
+test("an unidentified split pins both sizes until individually corrected after a competing retake", async () => {
+  const id = crypto.randomUUID();
+  const version = crypto.randomUUID();
+  const replacement = crypto.randomUUID();
+  const readingId = crypto.randomUUID();
+  const draft = {
+    ...fresh(),
+    temporary: true,
+    captureId: id,
+    version,
+    readingId,
+    evidenceIds: [version],
+    groups: [{ ...group(), beverage: null, bottles: [{ ...part(), quantity: "4" }] }],
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const writes: CellarChange[] = [];
+  const send: typeof fetch = async (url, init) => {
+    if (typeof init?.body === "string") {
+      writes.push(cellarWrite.parse(JSON.parse(init.body)));
+      if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
+      return Response.json({
+        revision: "r2",
+        results: [{ created: ["a", "b", "c"] }, { created: ["d"] }],
+      });
+    }
+    if (typeof url === "string" && url.includes("readingId="))
+      return Response.json({
+        captureId: id,
+        readingId,
+        evidenceIds: [version],
+        current: true,
+        failed: false,
+        result: volumeReading,
+      });
+    if (typeof url === "string" && url.includes("captureId="))
+      return reviewResponse({
+        captureId: id,
+        version: writes.length === 0 ? version : replacement,
+        temporary: true,
+        reading: writes.length === 0 ? { id: readingId } : null,
+        evidenceIds: [writes.length === 0 ? version : replacement],
+      });
+    return Response.json(workspace);
+  };
+  const page = render(<CellarBrowser request={send} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Use 750 mL" }));
+  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  page.unmount();
+  render(<CellarBrowser request={send} />);
+  await screen.findByText("On the label");
+  fireEvent.click(screen.getByRole("button", { name: "Add 4 bottles" }));
+  const cited = {
+    selectionVersion: version,
+    fields: { readingId, beverageId: null, netContent: { value: 750 } },
+  };
+  expect(writes).toMatchObject([
+    {
+      actions: [
+        { ...cited, quantity: 3 },
+        { ...cited, quantity: 1 },
+      ],
+    },
+  ]);
+  const keeps = await screen.findAllByRole("button", { name: "Keep 750 mL" });
+  expect(keeps).toHaveLength(2);
+  expect(() => submitDraft(restore(workspace, key).draft, workspace)).toThrow(/changed photos/u);
+  const [keep] = keeps;
+  if (!keep) throw new Error();
+  fireEvent.click(keep);
+  const save = screen.getByRole("button", { name: "Add 4 bottles" });
+  expect(save).toHaveProperty("disabled", true);
+  const second = screen.getAllByLabelText("Size (mL)")[1];
+  if (!second) throw new Error();
+  fireEvent.change(second, { target: { value: "375" } });
+  fireEvent.click(save);
+  await screen.findByText("Added 4 · Unplaced");
+  expect(writes[1]?.actions).toEqual(
+    [750, 375].map((value, i) => ({
+      kind: "create",
+      type: "bottle",
+      quantity: i === 0 ? 3 : 1,
+      fields: { beverageId: null, locationId: null, netContent: { value, unitCode: "MLT" } },
+    })),
+  );
+  expect(writes[1]?.requestId).not.toBe(writes[0]?.requestId);
 });

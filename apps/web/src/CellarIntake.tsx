@@ -114,7 +114,7 @@ function Amount({ bottle, update }: { bottle: Row; update: (patch: Partial<Row>)
           placeholder="Optional"
           value={bottle.size}
           onChange={(e) => {
-            update({ size: e.target.value });
+            update({ size: e.target.value, sizeReadingId: undefined });
           }}
         />
       </label>
@@ -496,6 +496,60 @@ function Destination({
   );
 }
 
+function needsSizeCheck(bottle: Row, review: Review) {
+  return (
+    bottle.sizeReadingId !== undefined &&
+    (review.reading?.readingId !== bottle.sizeReadingId || review.volumeMl !== Number(bottle.size))
+  );
+}
+
+function SizeOffer({
+  cellar,
+  review,
+  bottle,
+  rowCount,
+  update,
+}: {
+  cellar: Cellar;
+  review: Review;
+  bottle: Row;
+  rowCount: number;
+  update: (patch: Partial<Row>) => void;
+}) {
+  if (needsSizeCheck(bottle, review) && canCheckCitation(cellar, review)) {
+    return (
+      <div role="alert">
+        Check the size from the earlier label. Enter a different size or keep this one.
+        <button
+          onClick={() => {
+            update({ sizeReadingId: undefined });
+          }}
+        >
+          Keep {bottle.size} mL
+        </button>
+      </div>
+    );
+  }
+  const { volumeMl, reading } = review;
+  if (
+    rowCount !== 1 ||
+    bottle.size !== "" ||
+    volumeMl === undefined ||
+    !reading ||
+    cellar.draft.version === undefined
+  )
+    return null;
+  return (
+    <button
+      onClick={() => {
+        update({ size: String(volumeMl), sizeReadingId: reading.readingId });
+      }}
+    >
+      Use {volumeMl} mL
+    </button>
+  );
+}
+
 function NewRows(props: Editor & { locations: Map<string, string>; rowCount: number }) {
   const { g, cellar, change, review, locations, rowCount } = props;
   const { draft, edit } = cellar;
@@ -509,15 +563,13 @@ function NewRows(props: Editor & { locations: Map<string, string>; rowCount: num
         return (
           <div className="new-row" key={k}>
             <Amount bottle={bottle} update={update} />
-            {review.volumeMl !== undefined && bottle.size === "" && (
-              <button
-                onClick={() => {
-                  update({ size: String(review.volumeMl) });
-                }}
-              >
-                Use {review.volumeMl} mL
-              </button>
-            )}
+            <SizeOffer
+              cellar={cellar}
+              review={review}
+              bottle={bottle}
+              rowCount={rowCount}
+              update={update}
+            />
             <Destination
               label={rowCount === 1 ? "Location" : "Location for these bottles"}
               value={bottle.location}
@@ -620,7 +672,7 @@ function issue(
   if (g.existing?.selected.some((id) => !eligible.has(id)) === true)
     return "Check the selected bottles.";
   if (
-    (!claimed && g.bottles.some((b) => needsCitation(b, review))) ||
+    (!claimed && g.bottles.some((b) => needsCitation(b, review) || needsSizeCheck(b, review))) ||
     (g.existing && needsCitation(g.existing, review))
   )
     return "Check the cited label.";

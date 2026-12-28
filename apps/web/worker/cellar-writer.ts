@@ -158,18 +158,14 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
     if (effect.type !== "bottle" || effect.indirect) continue;
     const action = actions[effect.index];
     if (action?.type !== "bottle") throw new ChangeError("invalid", effect.index);
-    const assignment =
-      effect.after.beverageId !== null &&
-      (effect.before === null || effect.before.beverageId === null);
-    if (effect.readingId !== undefined && !assignment)
-      throw new ChangeError("invalid", effect.index);
     if (action.selectionVersion !== undefined) {
-      if (captureId === undefined || !assignment) throw new ChangeError("invalid", effect.index);
+      if (captureId === undefined) throw new ChangeError("invalid", effect.index);
       if (version !== undefined && version !== action.selectionVersion)
         throw new ChangeError("stale", effect.index);
       version = action.selectionVersion;
     }
-    if (captureId !== undefined && (effect.before === null || assignment)) {
+    const identified = effect.before?.beverageId === null && effect.after.beverageId !== null;
+    if (captureId !== undefined && (effect.before === null || identified)) {
       used = true;
       effect.captureId = captureId;
     }
