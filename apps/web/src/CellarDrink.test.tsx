@@ -1,0 +1,224 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
+import { bottleHistory, history } from "../shared/cellar-history.ts";
+import { CellarBrowser } from "./CellarBrowser.tsx";
+import type { Bottle } from "./cellar-intake.ts";
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+afterEach(() => {
+  sessionStorage.clear();
+});
+function bottle(id: string): Bottle {
+  return {
+    id,
+    beverageId: "wine",
+    locationId: "shelf",
+    bottleNumber: null,
+    status: "inStock",
+    volumeMl: 750,
+    position: null,
+    reserved: false,
+    eligibleForAllocation: true,
+  };
+}
+const chosen = "second";
+function fixture() {
+  const state = { revision: "base", loseReply: false, failRefresh: false, departure: "" };
+  const writes: CellarChange[] = [];
+  const send: typeof fetch = async (_url, init) => {
+    if (typeof init?.body === "string") {
+      const write = cellarWrite.parse(JSON.parse(init.body));
+      writes.push(write);
+      const [action] = write.actions;
+      if (action?.kind !== "update" || action.type !== "bottle")
+        throw new Error("Unexpected change");
+      if (action.fields.removal) {
+        state.departure = "drink";
+        state.revision = state.departure;
+        if (state.loseReply) {
+          state.loseReply = false;
+          throw new Error("Lost reply");
+        }
+      } else {
+        if (write.expectedRevision !== state.revision)
+          return Response.json({ error: "stale" }, { status: 409 });
+        if (action.fields.restore?.corrects !== state.departure)
+          return Response.json({ error: "invalid", index: 0 }, { status: 400 });
+        state.departure = "";
+        state.revision = "restored";
+      }
+      return Response.json({ revision: state.revision, results: [{ updated: [0] }] });
+    }
+    if (state.failRefresh && state.departure) throw new Error("Offline");
+    const bottles = [
+      bottle("first"),
+      bottle(chosen),
+      { ...bottle("protected"), reserved: true },
+    ].filter((b) => !state.departure || b.id !== chosen);
+    return Response.json({
+      scope: "drink",
+      revision: state.revision,
+      data: {
+        bottles,
+        locations: [{ id: "shelf", name: "Garage" }],
+        beverages: [{ id: "wine", name: "Arneis", details: null }],
+        assessments: [],
+        evidence: [],
+        readings: [],
+        annotations: [],
+      },
+    });
+  };
+  return { state, writes, send };
+}
+const click = async (name: string | RegExp) => {
+  fireEvent.click(await screen.findByRole("button", { name }));
+};
+async function openSecond() {
+  await click(/Arneis/u);
+  await click("Garage · Bottle · 2 of 2");
+  screen.getByText("Bottle ID · " + chosen);
+}
+test("Drink targets the selected physical bottle directly, and Undo survives a failed refresh and navigation", async () => {
+  const { state, writes, send } = fixture();
+  state.failRefresh = true;
+  render(<CellarBrowser request={send} />);
+  await openSecond();
+  await click("Drink");
+  await screen.findByText(/Consumed.*Stock unavailable/u);
+  expect(writes).toMatchObject([
+    {
+      expectedRevision: "base",
+      actions: [{ ids: [chosen], fields: { removal: { outcome: "consumed" } } }],
+    },
+  ]);
+  await click("Add bottles");
+  await click("Undo");
+  await screen.findByText("Restored to stock.");
+  expect(writes[1]).toMatchObject({
+    expectedRevision: "drink",
+    actions: [{ ids: [chosen], fields: { restore: { corrects: "drink" } } }],
+  });
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+test("a lost Drink reply replays unchanged and an unrelated edit permits retry only with the original departure", async () => {
+  const { state, writes, send } = fixture();
+  state.loseReply = true;
+  const page = render(<CellarBrowser request={send} />);
+  await openSecond();
+  await click("Drink");
+  await screen.findByRole("button", { name: "Recover save" });
+  page.unmount();
+  render(<CellarBrowser request={send} />);
+  await click("Recover save");
+  await screen.findByText(/Consumed/u);
+  expect(writes[1]).toEqual(writes[0]);
+  state.revision = "unrelated";
+  await click("Undo");
+  await screen.findByText(/Nothing undone/u);
+  await click("Undo");
+  await screen.findByText("Restored to stock.");
+  expect(writes[3]).toMatchObject({ expectedRevision: "unrelated", actions: writes[2]?.actions });
+  expect(writes[3]?.requestId).not.toBe(writes[2]?.requestId);
+});
+test("a second departure cannot be reversed by the first Drink receipt", async () => {
+  const { state, writes, send } = fixture();
+  const page = render(<CellarBrowser request={send} />);
+  await openSecond();
+  await click("Drink");
+  await screen.findByText(/Consumed/u);
+  page.unmount();
+  state.revision = "second-drink";
+  state.departure = state.revision;
+  render(<CellarBrowser request={send} />);
+  await click("Undo");
+  await screen.findByText(/Could not undo this drink/u);
+  expect(writes[1]).toMatchObject({
+    expectedRevision: "second-drink",
+    actions: [{ ids: [chosen], fields: { restore: { corrects: "drink" } } }],
+  });
+  expect(state.departure).toBe("second-drink");
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+test("reserved stock still requires an explicit release", async () => {
+  const { writes, send } = fixture();
+  render(<CellarBrowser request={send} />);
+  await click(/Arneis/u);
+  await click("Garage · Reserved");
+  expect(screen.getByRole("button", { name: "Drink" })).toHaveProperty("disabled", true);
+  await click("Release reservation");
+  screen.getByRole("button", { name: "Confirm release" });
+  expect(writes).toEqual([]);
+});
+async function timeline(entries: object[]) {
+  const { send } = fixture();
+  render(
+    <CellarBrowser
+      request={async (url) =>
+        url === "/api/cellar?bottleId=second"
+          ? Response.json({ revision: "base", entries })
+          : send(url)
+      }
+    />,
+  );
+  await openSecond();
+  await click("Show history");
+  return (await screen.findAllByRole("listitem")).map((li) => li.textContent);
+}
+test("history separates recorded dates from corrected departures and reversing a void", async () => {
+  const gift = { outcome: "gift", occurredOn: "2025-01-02" };
+  const sale = { outcome: "sale" };
+  const entries = [
+    { before: { status: "inStock" }, after: { status: "removed", removal: gift } },
+    { before: { removal: gift }, after: { removal: sale }, editRemoval: {} },
+    { before: { status: "removed", removal: sale }, after: { status: "void" } },
+    { before: { status: "void" }, after: { status: "removed", removal: sale }, restore: {} },
+    { before: { status: "removed" }, after: { status: "inStock" }, restore: {} },
+  ].map((change, index) => ({
+    id: String(index),
+    recordedAt: "2026-12-28T00:00:00Z",
+    change: { type: "bottle", ...change },
+  }));
+  expect(await timeline(entries)).toEqual([
+    "Recorded 2026-12-28 · Given away on 2025-01-02",
+    "Recorded 2026-12-28 · Corrected departure · Sold · Date cleared",
+    "Recorded 2026-12-28 · Voided",
+    "Recorded 2026-12-28 · Reversed void · Sold",
+    "Recorded 2026-12-28 · Restored to stock",
+  ]);
+});
+test("history distinguishes note edits and withdrawals from catalogue relinks", async () => {
+  const subject = { type: "beverage", id: "wine" };
+  const note = { kind: "note", current: true, subjects: [subject, { ...subject, id: "other" }] };
+  const withdrawn = { ...note, current: false };
+  const assessment = { ...note, kind: "assessment", subjects: [{ ...subject, id: "other" }] };
+  const operations = history.parse(
+    [
+      { id: "note", before: null, after: note },
+      { id: "note", before: note, after: note },
+      { id: "note", before: note, after: withdrawn },
+      { id: "note", before: withdrawn, after: { ...withdrawn, subjects: [subject] } },
+      { id: "assessment", before: assessment, after: { ...assessment, subjects: [subject] } },
+    ].map((change, index) => ({
+      id: String(index),
+      recordedAt: "2026-12-28T00:00:00Z",
+      changes: [{ type: "annotation", ...change }],
+    })),
+  );
+  const entries = bottleHistory(operations, chosen, { beverageId: "wine" });
+  expect(await timeline(entries)).toEqual([
+    "Recorded 2026-12-28 · Added note",
+    "Recorded 2026-12-28 · Edited note",
+    "Recorded 2026-12-28 · Withdrew note",
+    "Recorded 2026-12-28 · Changed note links",
+    "Recorded 2026-12-28 · Changed assessment links",
+  ]);
+});

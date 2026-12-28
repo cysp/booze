@@ -10,9 +10,11 @@ import {
 import { CellarIcon } from "./CellarIcon.tsx";
 import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
+import { cellarDatasets } from "../shared/cellar.ts";
 import type { CellarAction } from "../shared/cellar-change.ts";
 import { api, media, reviewsQuery, useWorkspaceView, type Cellar } from "./useCellar.ts";
 import {
+  correctIdentity,
   distinguish,
   markings,
   bottleSummary,
@@ -132,9 +134,11 @@ export function Places({
   );
 }
 
+const removal = cellarDatasets.shape.bottles.element.shape.removal;
 const historyState = z
   .object({
     name: z.string().optional(),
+    removal,
     beverageId: z.string().nullable().optional(),
     status: z.enum(["inStock", "removed", "void", "consumed"]).optional(),
     reserved: z.boolean().optional(),
@@ -158,10 +162,15 @@ const entries = z.object({
       locationName: z.string().nullable().optional(),
       change: z.object({
         type: z.string(),
+        removal,
+        editRemoval: z.object({}).optional(),
+        restore: z.object({}).optional(),
         before: historyState,
         after: historyState,
         current: z.boolean().optional(),
         kind: z.string().optional(),
+        event: z.string().optional(),
+        mergeInto: z.string().optional(),
       }),
     }),
   ),
@@ -186,18 +195,76 @@ function reservationChange({ before, after }: HistoryEntry["change"]) {
   if (before?.reserved === true && after?.reserved === false) return "Reservation released";
   return "";
 }
+const departureLabel = {
+  consumed: "Consumed",
+  gift: "Given away",
+  sale: "Sold",
+  loss: "Lost",
+  breakage: "Broken",
+};
+function departure(value: Bottle["removal"], status?: Bottle["status"]) {
+  const outcome = value?.outcome;
+  const label =
+    outcome === undefined
+      ? status === "consumed"
+        ? "Consumed"
+        : "Removed"
+      : departureLabel[outcome];
+  return value?.occurredOn === undefined ? label : label + " on " + value.occurredOn;
+}
+function correctedDeparture(
+  before: Bottle["removal"],
+  event: Bottle["removal"],
+  status?: Bottle["status"],
+) {
+  const cleared = before?.occurredOn !== undefined && event?.occurredOn === undefined;
+  return "Corrected departure · " + departure(event, status) + (cleared ? " · Date cleared" : "");
+}
+function transition({
+  before,
+  after,
+  removal: original,
+  editRemoval,
+  restore,
+}: HistoryEntry["change"]) {
+  const status = after?.status;
+  const event = after?.removal ?? original;
+  if (editRemoval) return correctedDeparture(before?.removal, event, status ?? before?.status);
+  if (status === "void") return "Voided";
+  if (status === "consumed" || status === "removed" || event)
+    return (restore ? "Reversed void · " : "") + departure(event, status);
+  if (status === "inStock" && before?.status && before.status !== "inStock")
+    return "Restored to stock";
+  return "";
+}
+function describeAnnotation({ imported, change }: HistoryEntry) {
+  const { event, kind = "annotation", current } = change;
+  if (event === "retargeted") return "Changed " + kind + " links";
+  if (event === "withdrawn") return "Withdrew " + kind;
+  if (event === "deleted") return "Deleted " + kind;
+  if (event === "edited") return "Edited " + kind;
+  if (imported === true) return (current === false ? "Imported withdrawn " : "Imported ") + kind;
+  return current === false ? "Withdrew " + kind : "Added " + kind;
+}
 function describe(entry: HistoryEntry) {
-  const { type, before, after, current, kind } = entry.change;
-  if (type === "annotation")
-    return (current === false ? "Withdrew " : "Recorded ") + (kind ?? "annotation");
-  if (type === "beverage")
+  const { type, before, after, mergeInto } = entry.change;
+  if (type === "annotation") return describeAnnotation(entry);
+  if (type === "beverage") {
+    if (mergeInto !== undefined)
+      return "Merged catalogue entry · " + (before?.name ?? "Beverage") + " → " + mergeInto;
     return after ? "Catalogue updated · " + (after.name ?? "Beverage") : "Catalogue entry removed";
+  }
+  if (type === "location")
+    return (before ? "Location renamed · " : "Location created · ") + (after?.name ?? "Unknown");
   const labels = [identityChange(entry), locationChange(entry)];
   if (entry.imported === true) labels.unshift("Imported");
-  else if (!before) labels.unshift("Added to stock");
-  if (after?.status !== undefined && after.status !== (before?.status ?? "inStock"))
-    labels.push(statusLabel[after.status]);
-  labels.push(reservationChange(entry.change));
+  else if (!before)
+    labels.unshift(
+      after?.status === "consumed" || after?.status === "removed"
+        ? "Registered past bottle"
+        : "Added to stock",
+    );
+  labels.push(transition(entry.change), reservationChange(entry.change));
   return labels.filter(Boolean).join(" · ") || "Bottle details updated";
 }
 function History({ cellar, id }: { cellar: Cellar; id: string }) {
@@ -234,7 +301,8 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
         <ol>
           {rows.map((r, i) => (
             <li key={i}>
-              <time dateTime={r.recordedAt}>{r.recordedAt.slice(0, 10)}</time> · {describe(r)}
+              Recorded <time dateTime={r.recordedAt}>{r.recordedAt.slice(0, 10)}</time> ·{" "}
+              {describe(r)}
             </li>
           ))}
         </ol>
@@ -242,7 +310,7 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
     </>
   );
 }
-type Action = "drink" | "reserve" | "move" | "correct";
+type Action = "reserve" | "move";
 type BottleProps = Props & { b: Bottle; locations: Map<string, string>; close: () => void };
 
 function BottleAction({
@@ -253,9 +321,7 @@ function BottleAction({
   cancel,
 }: Pick<BottleProps, "cellar" | "b" | "locations"> & { action: Action; cancel: () => void }) {
   const [place, setPlace] = useState(b.locationId ?? "");
-  const [identity, setIdentity] = useState(b.beverageId ?? "");
   const [reason, setReason] = useState("");
-  const changedIdentity = identity !== (b.beverageId ?? "");
   function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
     save(cellar, { kind: "update", type: "bottle", ids: [b.id], selection: "identified", fields });
     cancel();
@@ -323,54 +389,6 @@ function BottleAction({
             </button>
           </>
         ))}
-      {action === "correct" && (
-        <>
-          <label>
-            Correct identity
-            <select
-              value={identity}
-              onChange={(e) => {
-                setIdentity(e.target.value);
-              }}
-            >
-              <option value="">Unidentified</option>
-              {[...cellar.catalogue].map(([id, v]) => (
-                <option key={id} value={id}>
-                  {v.title}
-                </option>
-              ))}
-            </select>
-          </label>
-          {changedIdentity && (
-            <p aria-live="polite">
-              Change to <strong>{cellar.catalogue.get(identity)?.title ?? "Unidentified"}</strong>
-            </p>
-          )}
-          <button
-            className="primary"
-            disabled={!changedIdentity}
-            onClick={() => {
-              update({ beverageId: identity || null, expectedBeverageId: b.beverageId });
-            }}
-          >
-            Save identity
-          </button>
-        </>
-      )}
-      {action === "drink" && !b.reserved && (
-        <>
-          <h3>Mark this bottle as consumed?</h3>
-          <p>It will leave stock and appear in Past stock.</p>
-          <button
-            className="primary"
-            onClick={() => {
-              update({ removal: { outcome: "consumed" } });
-            }}
-          >
-            Confirm consumed
-          </button>
-        </>
-      )}
       <button onClick={cancel}>Cancel</button>
     </>
   );
@@ -382,11 +400,13 @@ function BottleSheet({
   start,
   locations,
   close,
+  drink,
   description,
   windows,
   photos,
 }: BottleProps & {
   description: string;
+  drink: () => void;
   windows: string[];
   photos: ReturnType<typeof useWorkspaceView>;
 }) {
@@ -445,13 +465,7 @@ function BottleSheet({
             {b.status === "inStock" && (
               <>
                 <div className="bottle-menu">
-                  <button
-                    className="primary"
-                    disabled={b.reserved}
-                    onClick={() => {
-                      choose("drink");
-                    }}
-                  >
+                  <button className="primary" disabled={b.reserved} onClick={drink}>
                     Drink
                   </button>
                   <button
@@ -471,7 +485,7 @@ function BottleSheet({
                   <button
                     onClick={() => {
                       close();
-                      start(repeat(b));
+                      start(repeat([b], cellar.draft.location));
                     }}
                   >
                     Add more
@@ -480,10 +494,12 @@ function BottleSheet({
                 <button
                   className="correct-bottle"
                   onClick={() => {
-                    choose("correct");
+                    close();
+                    start(correctIdentity(b, cellar.draft.location));
                   }}
                 >
-                  <CellarIcon name="edit" /> Correct identity
+                  <CellarIcon name="edit" />{" "}
+                  {b.beverageId === null ? "Identify" : "Correct identity"}
                 </button>
               </>
             )}
@@ -638,13 +654,16 @@ function bottlePlaces(row: StockGroup) {
     .map(([id, bottles]) => ({
       id,
       name: row.places.get(id)?.name ?? "Unplaced",
+      bottles,
       choices: distinguish(
         bottles.map((b) => ({
           id: b.id,
           text:
             b.status === "inStock"
               ? bottleSummary(b) || "Bottle"
-              : [markings(b), statusLabel[b.status]].filter(Boolean).join(" · "),
+              : [markings(b), b.status === "void" ? "Voided" : departure(b.removal, b.status)]
+                  .filter(Boolean)
+                  .join(" · "),
         })),
       ),
     }))
@@ -654,17 +673,41 @@ function bottlePlaces(row: StockGroup) {
 function BottlePicker({
   places,
   select,
+  row,
+  add,
 }: {
   places: ReturnType<typeof bottlePlaces>;
   select: (id: string) => void;
+  row: StockGroup;
+  add: (bottles: Bottle[]) => void;
 }) {
+  const current = row.bottles[0]?.status === "inStock";
   return (
     <div className="bottle-picker" role="group" aria-label="Choose a bottle">
-      {places.map(({ id, name, choices }) => (
+      {current && (
+        <button
+          onClick={() => {
+            add(row.bottles);
+          }}
+        >
+          Add more
+        </button>
+      )}
+      {places.map(({ id, name, choices, bottles }) => (
         <div key={locationFilter(id)}>
           <div className="picker-place">
             <CellarIcon name="pin" />
             {name}
+            {current && places.length > 1 && (
+              <button
+                aria-label={"Add more in " + name}
+                onClick={() => {
+                  add(bottles);
+                }}
+              >
+                Add more here
+              </button>
+            )}
           </div>
           {choices.map((choice) => (
             <button
@@ -861,6 +904,10 @@ export function Stock({
                     <div className="stock-detail">
                       <BottlePicker
                         places={places}
+                        row={row}
+                        add={(bottles) => {
+                          start(repeat(bottles, cellar.draft.location));
+                        }}
                         select={(id) => {
                           expand({ id, selected: true });
                         }}
@@ -878,6 +925,16 @@ export function Stock({
                       description={place.name + " · " + choice.text}
                       photos={photos}
                       windows={windows(chosen)}
+                      drink={() => {
+                        expand(null);
+                        save(cellar, {
+                          kind: "update",
+                          type: "bottle",
+                          ids: [chosen.id],
+                          selection: "identified",
+                          fields: { removal: { outcome: "consumed" } },
+                        });
+                      }}
                       close={() => {
                         expand(single ? null : { id: chosen.id, selected: false });
                       }}

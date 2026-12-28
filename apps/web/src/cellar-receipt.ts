@@ -12,7 +12,7 @@ function directIds(action: Write["actions"][number], result: WriteReceipt["resul
     return result.created;
   }
   if (!("updated" in result)) throw new Error("Missing update receipt");
-  const ids = action.type === "bottle" ? action.ids : [action.id];
+  const ids = "ids" in action ? action.ids : [action.id];
   const seen = new Set<number>();
   return result.updated.map((member) => {
     const id = ids[member];
@@ -51,6 +51,8 @@ export function describeReceipt(
       unchanged += action.ids.length - affected.length;
     }
   }
+  const departure = drinkReceipt(write, revision, changed);
+  if (departure) return departure;
   const messages = describeBottles(ids, identified, destinations, workspace, moved, unchanged);
   return {
     ids,
@@ -58,6 +60,25 @@ export function describeReceipt(
     revision,
     message: messages.join(" · ") || (changed ? "Saved." : "No changes."),
   };
+}
+
+function drinkReceipt(write: Write, revision: string | null, changed: boolean): Session["outcome"] {
+  const [action] = write.actions;
+  if (
+    !changed ||
+    write.actions.length !== 1 ||
+    action?.type !== "bottle" ||
+    action.kind !== "update"
+  )
+    return undefined;
+  const [id] = action.ids;
+  if (action.ids.length !== 1 || id === undefined) return undefined;
+  if (action.fields.removal?.outcome === "consumed") {
+    if (revision === null) throw new Error("Missing Drink revision");
+    return { message: "Consumed 1 bottle.", ids: [], revision, undo: { id, corrects: revision } };
+  }
+  if (action.fields.restore) return { message: "Restored to stock.", ids: [], revision };
+  return undefined;
 }
 
 function describeBottles(

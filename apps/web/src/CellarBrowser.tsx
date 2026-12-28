@@ -69,13 +69,16 @@ function SaveStatus({
   receipt,
   screen,
   view,
+  openStock,
 }: {
   cellar: Cellar;
   receipt: React.Ref<HTMLDivElement>;
   screen: Screen;
   view: (ids: string[]) => void;
+  openStock: () => void;
 }) {
   const { busy, message, outcome } = cellar;
+  const undo = outcome?.undo;
   const added = outcome?.ids ?? [];
   const identified = outcome?.identified ?? [];
   const mixed = added.length > 0 && identified.length > 0;
@@ -84,6 +87,33 @@ function SaveStatus({
       <div ref={receipt} tabIndex={-1} role="status" className="status">
         {busy && !message ? "Saving or refreshing…" : message}
       </div>
+      {undo && (
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => {
+            openStock();
+            void cellar.submit(
+              {
+                requestId: crypto.randomUUID(),
+                expectedRevision: cellar.refreshFailed ? undo.corrects : cellar.workspace.revision,
+                actions: [
+                  {
+                    kind: "update",
+                    type: "bottle",
+                    ids: [undo.id],
+                    selection: "identified",
+                    fields: { restore: { corrects: undo.corrects } },
+                  },
+                ],
+              },
+              false,
+            );
+          }}
+        >
+          Undo
+        </button>
+      )}
       {added.length > 0 && (
         <button
           disabled={busy || cellar.refreshRequired}
@@ -118,8 +148,21 @@ function SaveStatus({
   );
 }
 
+function title(screen: Screen, draft: Draft) {
+  if (screen !== "Add bottles") return screen;
+  if (draft.find) return "Find a bottle";
+  const [group] = draft.groups;
+  if (draft.groups.length === 1 && group?.existing && group.bottles.length === 0)
+    return group.existing.expectedBeverageId === null ? "Identify bottles" : "Correct identity";
+  return screen;
+}
+
 function choosing(screen: Screen, draft: Draft) {
-  return screen === "Add bottles" && draft.captureId === undefined;
+  return (
+    screen === "Add bottles" &&
+    draft.captureId === undefined &&
+    typeof draft.groups[0]?.existing?.expectedBeverageId !== "string"
+  );
 }
 
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
@@ -150,6 +193,10 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     receipt.current?.focus({ preventScroll: true });
     receipt.current?.scrollIntoView?.({ block: "start" });
   }
+  const drink = cellar.outcome?.undo?.corrects;
+  useEffect(() => {
+    if (drink !== undefined) showReceipt();
+  }, [drink]);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(screen);
   useEffect(() => {
@@ -196,7 +243,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   }
   function find() {
     if (draft.find) setScreen("Add bottles");
-    else if (!draft.upload && draft.captureId === undefined) begin({ ...draft, find: true });
+    else if (!draft.upload && choosing("Add bottles", draft)) begin({ ...draft, find: true });
     else start({ ...fresh(draft.location), find: true });
   }
   function headingAction() {
@@ -276,11 +323,19 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       </nav>
       <div className="heading">
         <h1 ref={heading} tabIndex={-1}>
-          {screen === "Add bottles" && draft.find ? "Find a bottle" : screen}
+          {title(screen, draft)}
         </h1>
         {headingAction()}
       </div>
-      <SaveStatus cellar={cellar} receipt={receipt} screen={screen} view={view} />
+      <SaveStatus
+        cellar={cellar}
+        receipt={receipt}
+        screen={screen}
+        view={view}
+        openStock={() => {
+          setScreen("Stock");
+        }}
+      />
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -306,6 +361,11 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           {screen === "Add bottles" && (
             <CellarIntake
               start={start}
+              cancel={() => {
+                edit(fresh(draft.location));
+                setScreen("Stock");
+                if (cellar.deferred) void cellar.refresh();
+              }}
               cellar={cellar}
               findMatches={matches}
               showReceipt={showReceipt}
