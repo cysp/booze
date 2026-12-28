@@ -216,6 +216,10 @@ nav,
   background: var(--paper);
   border-radius: 8px;
 }
+.subject .actions,
+.subject .actions button {
+  flex: 1 1 auto;
+}
 .personal img {
   width: 100px;
   height: 122px;

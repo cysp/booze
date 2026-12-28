@@ -37,7 +37,22 @@ function contains(text: string, name: string) {
 }
 
 function hasWords(text: string, phrase: string) {
-  return phrase.split(" ").every((word) => contains(text, word));
+  const available = text.split(" ");
+  for (const word of phrase.split(" ")) {
+    const index = available.indexOf(word);
+    if (index === -1) return false;
+    available[index] = "";
+  }
+  return true;
+}
+
+function citedViews(subject: Subject, label: Label) {
+  const indices = new Set(subject.regions.map((r) => r.image_index));
+  const views = label.raw_text_by_image.filter((r) => indices.has(r.image_index));
+  return views.length === indices.size &&
+    new Set(views.map((r) => r.image_index)).size === indices.size
+    ? views
+    : [];
 }
 
 function readStrength(text: string, field = false) {
@@ -85,7 +100,7 @@ function observed(subject: Subject, label: Label) {
 
 const volumes = /\b(\d+(?:[.,]\d+)?)\s*(ml|cl|l)\b/giu;
 function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottleVolumeMl"]) {
-  const ml = field?.value?.trim() ?? "";
+  const ml = field?.value?.trim().replace(/\s*ml$/iu, "") ?? "";
   if (field?.notes.length !== 0 || !/^[1-9]\d*$/u.test(ml) || !Number.isSafeInteger(Number(ml)))
     return null;
   let printed = false;
@@ -97,38 +112,74 @@ function printedVolume(text: string, field: NonNullable<Label["fields"]>["bottle
   return printed ? Number(ml) : null;
 }
 
-// A year must be both explicitly extracted and printed. Keep numbers in product names.
-function datedName(name: string, text: string, value: string | null, verbatim: boolean) {
-  const year = value?.trim().toUpperCase() ?? "";
-  if (!/^(?:NV|[1-9]\d{3})$/u.test(year)) return null;
-  // Neither a volume nor an explicit establishment date is a competing vintage.
-  const lines = text
+function vintageLines(text: string) {
+  // Keep the context on adjacent lines within this photo when excluding non-vintage numbers.
+  return text
+    .replaceAll(/^(1\d|20)\r?\n(\d{2})$/gmu, "$1$2")
     .replaceAll(volumes, " ")
+    .replaceAll(/\b\d{4}\s*(?:m|metres?|meters?)\b/giu, " ")
+    .replaceAll(/\b(?:est\.?|established|NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+\d{4}\b/giu, " ")
     .split(/\r?\n/u)
-    .map((line) => wording(line).toUpperCase())
-    .filter((line) => !/^EST(?:\.|ABLISHED)? \d{4}$/u.test(line));
-  const printed = lines.join(" ");
-  const years = printed.match(/\b(?:[1-9]\d{3}|NV)\b/gu) ?? [];
-  if (!contains(printed, year) || years.some((token) => token !== year)) return null;
+    .map((line) =>
+      wording(line)
+        .toUpperCase()
+        .replace(/^[-–—] (\d{4}) [-–—]$/u, "$1"),
+    );
+}
+
+function printedVintage(
+  views: Label["raw_text_by_image"],
+  sources: Label["raw_text_by_image"],
+  year: string,
+  embedded: boolean,
+  verbatim: boolean,
+) {
+  const lines: string[] = [];
+  for (const view of views) {
+    const printed = vintageLines(view.text);
+    // An uncited view can contradict the vintage but cannot supply it.
+    const years = printed.join(" ").match(/\b(?:1\d{3}|20\d{2}|NV)\b/gu);
+    if (!years) continue;
+    if (years.some((token) => token !== year)) return false;
+    if (sources.includes(view)) lines.push(...printed);
+  }
+  if (!contains(lines.join(" "), year)) return false;
+  // A number inside a product name needs a separate printed year line.
+  if (lines.includes(year)) return true;
+  if (embedded) return false;
+  return (
+    verbatim ||
+    lines.some(
+      (line) =>
+        line.endsWith(" " + year) ||
+        line.startsWith(year + " ") ||
+        contains(line, "VINTAGE " + year),
+    )
+  );
+}
+
+// A year must be both explicitly extracted and printed. Keep numbers in product names.
+function datedName(
+  name: string,
+  label: Label,
+  cited: Label["raw_text_by_image"],
+  verbatim: boolean,
+) {
+  const year = label.fields?.vintage.value?.trim().toUpperCase() ?? "";
+  if (!year) return null;
   const words = name.split(/\s+/u);
   const index = words.findIndex((word) => word.toUpperCase() === year);
-  // A number inside a product name needs a separate printed year line.
-  if (!lines.includes(year)) {
-    if (index > 0 && index < words.length - 1) return null;
-    if (
-      !verbatim &&
-      !lines.some(
-        (line) =>
-          line.endsWith(" " + year) ||
-          line.startsWith(year + " ") ||
-          contains(line, "VINTAGE " + year),
-      )
-    )
-      return null;
-  }
+  const embedded = index > 0 && index < words.length - 1;
   if (index !== -1) words.splice(index, 1);
   const base = words.join(" ");
-  if (!base || contains(wording(base), wording(year))) return null;
+  const product = wording(base);
+  if (!base || contains(product, wording(year))) return null;
+  let sources = cited;
+  if (cited.length > 1 && label.bottle_same_across_images !== true) {
+    sources = cited.filter((view) => hasWords(wording(view.text), product));
+  } else if (!verbatim && !hasWords(wording(cited.map((v) => v.text).join(" ")), product))
+    return null;
+  if (!printedVintage(label.raw_text_by_image, sources, year, embedded, verbatim)) return null;
   return { name: base, vintage: year };
 }
 
@@ -147,15 +198,9 @@ export function labelSuggestion(
   const name = subject.name.trim();
   const text = views.map((v) => v.text).join("\n");
   const title = wording(name);
-  const cited = views
-    .filter((v) => subject.regions.some((r) => r.image_index === v.image_index))
-    .map((v) => wording(v.text));
-  const verbatim = cited.some((view) => contains(view, title));
-  // Reordered words can support a draft. Only an exact title can stand on its own.
-  const release =
-    verbatim || cited.some((view) => hasWords(view, title))
-      ? datedName(name, text, label.fields.vintage.value, verbatim)
-      : null;
+  const cited = citedViews(subject, label);
+  const verbatim = cited.some((view) => contains(wording(view.text), title));
+  const release = datedName(name, label, cited, verbatim);
   const volumeMl = printedVolume(text, label.fields.bottleVolumeMl);
   if (volumeMl === null) return release ?? undefined;
   return verbatim ? { name, ...release, volumeMl } : { ...release, volumeMl };
@@ -325,15 +370,8 @@ export function guidance(
 ): Guidance {
   if (catalogue.length === 0) return none;
   const name = wording(subject.name);
-  const views = new Set(subject.regions.map((r) => r.image_index));
-  const cited = label.raw_text_by_image.filter((r) => views.has(r.image_index));
-  if (
-    !name ||
-    cited.length === 0 ||
-    cited.length !== views.size ||
-    new Set(cited.map((r) => r.image_index)).size !== views.size
-  )
-    return none;
+  const cited = citedViews(subject, label);
+  if (!name || cited.length === 0) return none;
   const facts = observed(subject, label);
   const matches = facts.mixed ? contains : containsInOrder;
   const possible = candidates(name, facts, catalogue);
@@ -341,6 +379,18 @@ export function guidance(
   if (only && possible.length === 1) {
     const product = wording(only.name);
     if (!matches(name, product) || !cited.some((r) => matches(wording(r.text), product)))
+      return none;
+    // A year in the subject can rule out a lead, never establish a vintage.
+    const year = only.details?.vintage?.toString().toLowerCase();
+    if (
+      year !== undefined &&
+      name
+        .split(" ")
+        .some(
+          (word) =>
+            /^(?:1\d{3}|20\d{2}|nv)$/u.test(word) && word !== year && !contains(product, word),
+        )
+    )
       return none;
     // A correction leaves the printed comparison available for manual review.
     const view = corrected ? null : supportingView(name, cited, label, only, facts);

@@ -113,42 +113,53 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
   assert.equal(result.reading?.choices?.[0]?.repeat, undefined);
 });
 
-await test("MCP keeps an interrupted release manual and returns the printed year separately", async (t) => {
-  const { ctx, raw } = fixture(t);
-  const { captureId, selection } = await stagePhotos(
-    ctx,
-    crypto.randomUUID(),
-    files.slice(0, 1),
-    null,
-    "retain",
-    first,
-  );
-  const id = selection.readingId;
-  assert.ok(id !== null);
-  raw
-    .prepare("update cellar_beverages set name='Reserve Red',details_json=? where id='wine'")
-    .run(JSON.stringify({ vintage: 2020 }));
-  await publishReading(ctx, id, async () => ({
-    model: "fixture",
-    extractorId: "test",
-    result: {
-      ...labelExtractionFixture(),
-      raw_text_by_image: [{ image_index: 1, text: "Reserve\nProducer\nRed 2020", notes: [] }],
-      subjects: [
-        {
-          name: "Producer Reserve Red 2020",
-          uncertainties: [],
-          regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
-        },
-      ],
-    },
-  }));
-  const { result } = await captureReview(ctx, { captureId });
-  assert.ok("reading" in result && result.reading && "choices" in result.reading);
-  assert.equal(result.reading.choices?.[0]?.compare?.id, "wine");
-  assert.equal(result.reading.choices?.[0]?.repeat, undefined);
-  assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: "2020" });
-});
+for (const [label, views, comparison] of [
+  ["one label", ["Reserve\nProducer\nRed 2020"], "wine"],
+  ["a front and back", ["Reserve\nProducer", "Red\n20\n20"], undefined],
+] as const) {
+  await test(`MCP separates the vintage from ${label} but compares only a product on one view`, async (t) => {
+    const { ctx, raw } = fixture(t);
+    const { captureId, selection } = await stagePhotos(
+      ctx,
+      crypto.randomUUID(),
+      files.slice(0, views.length),
+      null,
+      "retain",
+      first,
+    );
+    const id = selection.readingId;
+    assert.ok(id !== null);
+    raw
+      .prepare("update cellar_beverages set name='Reserve Red',details_json=? where id='wine'")
+      .run(JSON.stringify({ vintage: 2020 }));
+    await publishReading(ctx, id, async () => ({
+      model: "fixture",
+      extractorId: "test",
+      result: {
+        ...labelExtractionFixture(),
+        raw_text_by_image: views.map((text, i) => ({ image_index: i + 1, text, notes: [] })),
+        subjects: [
+          {
+            name: "Producer Reserve Red 2020",
+            uncertainties: [],
+            regions: views.map((_, i) => ({
+              image_index: i + 1,
+              x: 0,
+              y: 0,
+              width: 90,
+              height: 90,
+            })),
+          },
+        ],
+      },
+    }));
+    const { result } = await captureReview(ctx, { captureId });
+    assert.ok("reading" in result && result.reading && "choices" in result.reading);
+    assert.equal(result.reading.choices?.[0]?.compare?.id, comparison);
+    assert.equal(result.reading.choices?.[0]?.repeat, undefined);
+    assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: "2020" });
+  });
+}
 await test("a managed reading must match the ordered selection before dispatch or review", async (t) => {
   const { ctx, raw, read } = fixture(t);
   const { captureId, selection, evidenceIds } = await stagePhotos(

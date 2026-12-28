@@ -54,6 +54,30 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
   expect(
     labelSuggestion({ ...label, raw_text_by_image: [{ ...view, text: subject.name }] }),
   ).toEqual({ name: "Farm Red", vintage: "2020" });
+  const back = { image_index: 2, text: "Winery address", notes: [] };
+  const extra = { ...label, raw_text_by_image: [view, back] };
+  expect(labelSuggestion(extra)?.vintage).toBe("2020");
+  expect(
+    labelSuggestion({ ...extra, raw_text_by_image: [view, { ...back, text: "2021" }] })?.vintage,
+  ).toBeUndefined();
+  // The uncited photo cannot turn a measurement, founding date or product number into a vintage.
+  for (const [name, text] of [
+    [subject.name, "Farm Red\nEst. 2020"],
+    [subject.name, "Farm Red\n2020 mL"],
+    ["Farm 2020 Red", "Farm 2020 Red"],
+  ] as const) {
+    expect(
+      labelSuggestion({
+        ...extra,
+        bottle_same_across_images: true,
+        subjects: [{ ...subject, name }],
+        raw_text_by_image: [
+          { ...view, text },
+          { ...back, text: "2020" },
+        ],
+      })?.vintage,
+    ).toBeUndefined();
+  }
 });
 const suggest = (name: string, text: string, value = "2020") =>
   labelSuggestion({
@@ -69,11 +93,17 @@ test("a draft can separate a printed vintage from reordered wording without gues
   expect(suggest("Farm Reserve Red 2020", "Reserve\nFarm\nRed 2020")).toEqual(expected);
   expect(suggest("Farm 2020 Reserve Red", "Farm\n2020\nReserve Red")).toEqual(expected);
   expect(suggest("Farm Reserve Red 2020", "Reserve\nFarm\nRed\n2020\nEst. 1851")).toEqual(expected);
+  expect(
+    suggest("Farm Reserve Red 2020", "Farm Reserve Red\n2020\nNSW 2800\n02 4878 5236"),
+  ).toEqual(expected);
+  expect(suggest("Farm Red 2800", "Farm Red\nNSW 2800", "2800")).toBeUndefined();
+  expect(suggest("Farm Red NV", "Farm Red NV\n1890", "NV")).toBeUndefined();
   expect(suggest("Farm Red NV", "NV\nFarm Red", "NV")).toEqual({ name: "Farm Red", vintage: "NV" });
   for (const [name, text] of [
     ["Farm Red 2020", "2020\nOther Red"],
     ["Farm Red 2020", "Farm Red\nEst. 2020"],
     ["Farm Red 2020", "2020\nFarm Red\n2021"],
+    ["Farm Red 2020", "Farm Red\n2020\nNSW 2800\n2019"],
     ["Farm Red 2020", "Farm Red\n2020 mL"],
     ["Farm 2020 Red", "Farm 2020 Red"],
     ["Farm Red 2020", "Farm 2020 Red"],
@@ -81,9 +111,39 @@ test("a draft can separate a printed vintage from reordered wording without gues
   ] as const)
     expect(suggest(name, text)).toBeUndefined();
 });
+test("only a separately supported year can come from stacked digits or a decorated year line", () => {
+  const expected = { name: "Farm Red", vintage: "2020" };
+  expect(suggest("Farm Red 2020", "20\n20\nRED\nFARM")).toEqual(expected);
+  expect(suggest("Farm Red 2020", "Farm\nRed\n— 2020 —")).toEqual(expected);
+  expect(suggest("Farm Red 2020", "Farm Red\n20 20")).toBeUndefined();
+  expect(suggest("Farm Red 2020", "Farm Red\n20\n21\n2020")).toBeUndefined();
+  expect(suggest("Farm Red 2020", "Farm Red\n20\n20 mL")).toBeUndefined();
+  expect(suggest("Farm Red", "Farm Red\n20\n20", "")).toBeUndefined();
+  expect(suggest("Farm Red 2020", "Farm Red\n2020\n18\n99")).toBeUndefined();
+  expect(suggest("Farm Red 1899", "Farm Red\n18\n99", "1899")?.vintage).toBe("1899");
+});
+test("address, establishment and measurement numbers neither supply nor contradict a vintage", () => {
+  for (const text of [
+    "Mascot NSW 2020",
+    "Sydney NSW 2000",
+    "Sydney NSW\n2000",
+    "Mascot NSW\n20\n20",
+    "Est.\n20\n20",
+    "Established\n2020",
+    "Altitude 2020\nmetres",
+    "20\n20\nm",
+    "Est. 1851",
+  ]) {
+    expect(suggest("Farm Red 2020", "Farm Red\n" + text), text).toBeUndefined();
+    expect(suggest("Farm Red 2021", "Farm Red\n2021\n" + text, "2021"), text).toEqual({
+      name: "Farm Red",
+      vintage: "2021",
+    });
+  }
+});
 test("size can stand alone when the title was rearranged, but must agree with every printed size", () => {
   const subject = { name: "Farm Red 2020", regions: [{ image_index: 1 }], uncertainties: [] };
-  const suggestion = (text: string) =>
+  const suggestion = (text: string, value = "750") =>
     labelSuggestion({
       subjects: [subject],
       warnings: [],
@@ -94,10 +154,15 @@ test("size can stand alone when the title was rearranged, but must agree with ev
       ],
       fields: {
         vintage: { value: "2020", notes: [] },
-        bottleVolumeMl: { value: "750", notes: [] },
+        bottleVolumeMl: { value, notes: [] },
       },
     });
   expect(suggestion("75 cL\n0,75 L\n750 mL")).toEqual({ volumeMl: 750 });
+  expect(suggestion("75 cL", "750 mL")).toEqual({ volumeMl: 750 });
+  expect(suggestion("375 mL", "375ml")).toEqual({ volumeMl: 375 });
+  expect(suggestion("750 mL", "750 cL")).toBeUndefined();
+  expect(suggestion("750 mL\n375 mL", "750 mL")).toBeUndefined();
+  expect(suggestion("750", "750 mL")).toBeUndefined();
   expect(suggestion("750 mL\n1.5L")).toBeUndefined();
   expect(suggestion("750")).toBeUndefined();
 });
@@ -241,7 +306,96 @@ test("a catalogue name in the cited label is a lead, even if the subject is not 
   expect(guidance(subject, label, [white, { ...white, id: "copy" }]).compare).toBeUndefined();
 });
 
-test("split product wording can offer comparison only, with all words on one cited label", () => {
+test("two views of one bottle can support a draft but cannot assemble a catalogue name", () => {
+  const subject = {
+    name: "Farm by Valley Red 2020",
+    regions: [region, { ...region, image_index: 2 }],
+    uncertainties: [],
+  };
+  const front = { image_index: 1, text: "Farm\nby Valley", notes: [] };
+  const back = { image_index: 2, text: "Red 2020\nAt 1030 metres", notes: [] };
+  const label = {
+    bottle_same_across_images: true,
+    subjects: [subject],
+    warnings: [],
+    raw_text_by_image: [front, back],
+    fields: { vintage: { value: "2020", notes: [] } },
+  };
+  for (const raw_text_by_image of [
+    [front, back],
+    [back, front],
+  ]) {
+    const reading = { ...label, raw_text_by_image };
+    expect(labelSuggestion(reading)).toEqual({ name: "Farm by Valley Red", vintage: "2020" });
+    const choice = guidance(subject, reading, [wine]);
+    expect(choice.compare).toBeUndefined();
+    expect(choice.repeat).toBeUndefined();
+  }
+  for (const reading of [
+    { ...label, bottle_same_across_images: false },
+    { ...label, bottle_same_across_images: undefined },
+    { ...label, subjects: [subject, subject] },
+    { ...label, warnings: ["Possibly different bottles"] },
+    { ...label, raw_text_by_image: [front, { ...back, text: "Other 2020" }] },
+  ]) {
+    expect(labelSuggestion(reading)).toBeUndefined();
+    expect(guidance(subject, reading, [wine]).compare).toBeUndefined();
+  }
+  const partial = { ...subject, regions: [region] };
+  const uncited = { ...label, subjects: [partial] };
+  expect(labelSuggestion(uncited)).toBeUndefined();
+  expect(guidance(partial, uncited, [wine]).compare).toBeUndefined();
+  expect(
+    labelSuggestion({
+      ...label,
+      bottle_same_across_images: undefined,
+      raw_text_by_image: [
+        { ...front, text: "Farm by Valley Red" },
+        { ...back, text: "2020" },
+      ],
+    }),
+  ).toBeUndefined();
+  for (const [a, b] of [
+    ["Farm by Valley Red\n20", "20"],
+    ["Farm by Valley Red 2020", "2021"],
+    ["Farm by Valley Red", "Altitude 2020 metres"],
+    ["Farm by Valley Red", "Established\n2020"],
+    ["Farm by Valley Red", "Mascot NSW 2020"],
+  ] as const) {
+    expect(
+      labelSuggestion({
+        ...label,
+        raw_text_by_image: [
+          { ...front, text: a },
+          { ...back, text: b },
+        ],
+      }),
+    ).toBeUndefined();
+  }
+});
+test("a second view cannot rescue reversed or duplicated product wording", () => {
+  const subject = {
+    name: "Farm Red 2020",
+    regions: [region, { ...region, image_index: 2 }],
+    uncertainties: [],
+  };
+  const label = {
+    bottle_same_across_images: true,
+    subjects: [subject],
+    warnings: [],
+    raw_text_by_image: [
+      { image_index: 1, text: "Red Farm", notes: [] },
+      { image_index: 2, text: "2020", notes: [] },
+    ],
+  };
+  expect(guidance(subject, label, [wine]).compare).toBeUndefined();
+  const doubled = { ...subject, name: "Farm Farm Red 2020" };
+  expect(
+    guidance(doubled, { ...label, subjects: [doubled] }, [{ ...wine, name: "Farm Farm Red" }])
+      .compare,
+  ).toBeUndefined();
+});
+test("an interrupted product can support comparison on one cited label", () => {
   const release = { ...wine, name: "Hill Top Red" };
   const subject = { name: "Hill Top Valley Red 2020", regions: [region], uncertainties: [] };
   const view = { image_index: 1, text: "Hill Top\nValley\nRed\n2020", notes: [] };
@@ -278,6 +432,16 @@ test("split product wording can offer comparison only, with all words on one cit
   expect(
     guidance({ ...subject, name: "Hill Top Redder 2020" }, label, [release]).compare,
   ).toBeUndefined();
+});
+test("a conflicting printed year vetoes a comparison even when the structured vintage is missing", () => {
+  const subject = { name: "Farm Red 2021", regions: [region], uncertainties: [] };
+  const reading = {
+    warnings: [],
+    subjects: [subject],
+    fields: { vintage: { value: null, notes: [] } },
+    raw_text_by_image: [{ image_index: 1, text: subject.name, notes: [] }],
+  };
+  expect(guidance(subject, reading, [wine]).compare).toBeUndefined();
 });
 test("a comparison cannot rearrange or reuse product words to create a rival", () => {
   const subject = { name: "Farm Red 2020", regions: [region], uncertainties: [] };
