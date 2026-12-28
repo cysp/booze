@@ -11,7 +11,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createD1Client } from "@chikachow/booze-db";
-import { asD1, migratedDatabase } from "./d1-support.ts";
+import { asD1, createdIds, migratedDatabase } from "./d1-support.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
 import { multipartBucket } from "./multipart-support.ts";
 import { cleanup, files, skipReading } from "./cellar-media-support.ts";
@@ -221,6 +221,8 @@ await test("owner export preserves the original identification, correction, reve
   const directory = destination(t);
   await exportOwner(a.raw, scope, a.ctx.bucket, directory);
   const copy = readExport(directory);
+  assert.equal(copy.revision, "baseline");
+  assert.equal(copy.effects[0]?.revision, 1);
   assert.equal(copy.data.bottles.find((b) => b.id === "2")?.beverageId, "v");
   assert.equal(
     copy.legacy["bottle_capture_runs"]?.[0]?.["import_result_json"],
@@ -342,6 +344,8 @@ await test("archive counts and links include void bottles and their private fact
   const info = manifest.parse(
     JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8")),
   );
+  assert.equal(info.revision, null);
+  assert.equal(info.format, "booze-owner-v2");
   assert.partialDeepStrictEqual(info.coverage, {
     bottles: 2,
     annotations: 2,
@@ -447,7 +451,7 @@ await test("an owner export resolves deleted catalogue IDs through history and k
     a.ctx,
     cellarWrite.parse({
       requestId: crypto.randomUUID(),
-      expectedRevision: "r1",
+      expectedRevision: "baseline",
       actions: [
         { kind: "create", type: "beverage", fields: { name: "Canonical red" } },
         update("2", { expectedBeverageId: "v", beverageId: subject.id }),
@@ -464,10 +468,10 @@ await test("an owner export resolves deleted catalogue IDs through history and k
       ],
     }),
   );
-  const [wine, review, note] = setup.created;
-  assert.ok(wine && review && note);
+  const [wine, review, note] = createdIds(setup);
+  assert.ok(wine !== undefined && review !== undefined && note !== undefined);
   const original = await a.read(["assessments", "evidence", "readings", "annotations"]);
-  const source = original.data.annotations?.find((row) => row.id === note.id);
+  const source = original.data.annotations?.find((row) => row.id === note);
   assert.ok(source);
   const deletion = cellarWrite.parse({
     requestId: crypto.randomUUID(),
@@ -477,7 +481,7 @@ await test("an owner export resolves deleted catalogue IDs through history and k
         kind: "update",
         type: "beverage",
         id: "v",
-        fields: { delete: true, discardNoteIds: [note.id] },
+        fields: { delete: true, discardNoteIds: [note] },
       },
     ],
   });
@@ -490,16 +494,16 @@ await test("an owner export resolves deleted catalogue IDs through history and k
   assert.deepEqual(data.assessments, original.data.assessments);
   assert.deepEqual(data.evidence, original.data.evidence);
   assert.deepEqual(data.readings, original.data.readings);
-  assert.equal(data.bottles.find((b) => b.id === "2")?.beverageId, wine.id);
+  assert.equal(data.bottles.find((b) => b.id === "2")?.beverageId, wine);
   assert.deepEqual(data.evidence[0]?.bottleIds, ["2"]);
   assert.ok(!data.beverages.some((v) => v.id === "v"));
-  assert.ok(!data.annotations.some((n) => n.id === note.id));
-  const discarded = data.history.at(-1)?.changes.find((c) => c.id === note.id);
+  assert.ok(!data.annotations.some((n) => n.id === note));
+  const discarded = data.history.at(-1)?.changes.find((c) => c.id === note);
   assert.ok(discarded?.type === "annotation" && discarded.evidence);
   assert.partialDeepStrictEqual(discarded, { evidence, after: null });
   assert.doesNotMatch(JSON.stringify(data.history), /PRIVATE extraction/u);
   assert.partialDeepStrictEqual(
-    effects.at(-1)?.changes.find((c) => c.id === note.id),
+    effects.at(-1)?.changes.find((c) => c.id === note),
     { before: { author: source.author, recordedAt: source.recordedAt } },
   );
   assert.match(JSON.stringify(effects), /PRIVATE extraction/u);
@@ -515,8 +519,8 @@ await test("an owner export resolves deleted catalogue IDs through history and k
 
   // A missing assessment without a recorded deletion still invalidates the export.
   a.raw.exec("PRAGMA query_only=OFF");
-  a.raw.prepare("DELETE FROM cellar_annotation_targets WHERE annotation_id=?").run(review.id);
-  a.raw.prepare("DELETE FROM cellar_annotations WHERE id=?").run(review.id);
+  a.raw.prepare("DELETE FROM cellar_annotation_targets WHERE annotation_id=?").run(review);
+  a.raw.prepare("DELETE FROM cellar_annotations WHERE id=?").run(review);
   await assert.rejects(
     exportOwner(a.raw, scope, a.ctx.bucket, destination(t)),
     /Missing historical subject/u,
@@ -525,44 +529,44 @@ await test("an owner export resolves deleted catalogue IDs through history and k
 
 await test("reconstruct Christmas from exported revisions and dated evidence alone", async (t) => {
   const { raw: db, ctx } = fixture(t);
-  const write = async (expectedRevision: string, actions: object[]) =>
+  const write = async (expectedRevision: string | null, actions: object[]) =>
     writeChange(
       ctx,
       cellarWrite.parse({ requestId: crypto.randomUUID(), expectedRevision, actions }),
     );
   const stock = { kind: "create", type: "bottle", fields: {} };
   const receipt = await write(
-    "r0",
+    null,
     Array.from({ length: 12 }, () => stock),
   );
-  const ids = receipt.created.map((row) => row.id);
-  const correction = { corrects: receipt.operationId, reason: "six arrived" };
+  const ids = createdIds(receipt);
+  const correction = { corrects: receipt.revision, reason: "six arrived" };
 
-  await write(
-    "r1",
+  const adjusted = await write(
+    receipt.revision,
     ids.map((id, i) =>
       update(id, i < 6 ? { details: { arrivedOn: "2026-12-20" } } : { void: correction }),
     ),
   );
   const consumed = ids[0];
   assert.ok(consumed !== undefined);
-  await write("r2", [
+  const departure = await write(adjusted.revision, [
     update(consumed, { removal: { outcome: "consumed", occurredOn: "2026-12-24" } }),
     stock,
   ]);
-  const assessment = await write("r3", [
+  const assessment = await write(departure.revision, [
     {
       kind: "create",
       type: "assessment",
       fields: { text: "PRIVATE tasting", subject: { type: "bottle", id: ids[1] } },
     },
   ]);
-  await write("r4", [
+  await write(assessment.revision, [
     {
       kind: "update",
       type: "assessment",
-      id: assessment.created[0]?.id,
-      fields: { withdraw: { corrects: assessment.operationId, reason: "wrong bottle" } },
+      id: createdIds(assessment)[0],
+      fields: { withdraw: { corrects: assessment.revision, reason: "wrong bottle" } },
     },
   ]);
   db.exec(
@@ -673,7 +677,7 @@ await test("export carries ordered selections and committed structured releases,
   });
   await writeChange(ctx, {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r0",
+    expectedRevision: null,
     captureId: a.captureId,
     actions: [
       {
@@ -731,11 +735,11 @@ await test("committed identification survives photo withdrawal", async (t) => {
   assert.ok(photoId !== undefined);
   const stock = await writeChange(a.ctx, {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r0",
+    expectedRevision: null,
     captureId,
     actions: [{ kind: "create", type: "bottle", quantity: 2, fields: {} }],
   });
-  const ids = stock.created.map((b) => b.id);
+  const ids = createdIds(stock);
   await writeChange(a.ctx, {
     requestId: crypto.randomUUID(),
     expectedRevision: stock.revision,
@@ -770,7 +774,7 @@ await test("export keeps the committed scan claim without retaining any temporar
   const { captureId } = await stagePhotos(a.ctx, lookupId(), files, null, "find", skipReading);
   const request = cellarWrite.parse({
     captureId,
-    expectedRevision: "r0",
+    expectedRevision: null,
     requestId: crypto.randomUUID(),
     actions: [{ kind: "create", type: "bottle", quantity: 6, fields: {} }],
   });
@@ -779,10 +783,7 @@ await test("export keeps the committed scan claim without retaining any temporar
     const { data } = readExport(await frozenExport(t, a));
     assert.deepEqual(data.evidence, []);
     assert.deepEqual(data.readings, []);
-    assert.deepEqual(
-      data.bottles.map((b) => b.id).toSorted(),
-      saved.created.map((b) => b.id).toSorted(),
-    );
+    assert.deepEqual(data.bottles.map((b) => b.id).toSorted(), createdIds(saved).toSorted());
     assert.deepEqual(
       data.history[0]?.changes.map((c) => c.type === "bottle" && c.captureId),
       Array.from({ length: 6 }, () => captureId),

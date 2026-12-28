@@ -15,8 +15,8 @@ export const original = z.object({
   contentType: z.string(),
 });
 export const manifest = z.object({
-  format: z.literal("booze-owner-v1"),
-  revision: z.string(),
+  format: z.literal("booze-owner-v2"),
+  revision: z.string().min(1).nullable(),
   asOf: z.iso.datetime(),
   dataSha256: z.string(),
   coverage: z.record(dataset, z.int().nonnegative()),
@@ -56,11 +56,12 @@ export const provenance = z.object({
   result: z.union([extractedReading, combinedText.extend({ imageText })]).nullable(),
 });
 export const archive = z.object({
-  revision: z.string(),
+  revision: z.string().min(1).nullable(),
   data: cellarDatasets,
   effects: z.array(
     z.object({
       id: z.string(),
+      revision: z.int().positive(),
       author: z.string(),
       client: z.string(),
       changes: z.array(z.object({ type: z.string(), id: z.string() }).loose()),
@@ -142,8 +143,11 @@ export function verifyFiles(
   const bundle = archive.parse(JSON.parse(bytes.toString("utf8")));
   const { data } = bundle;
   assert.equal(bundle.revision, info.revision);
-  assert.equal(info.revision, "r" + data.operations.length);
-  assert.ok(data.operations.every((o, i) => o.revision === "r" + (i + 1)));
+  assert.equal(info.revision, data.operations.at(-1)?.id ?? null);
+  assert.ok(
+    bundle.effects.every((o, i) => o.revision === i + 1),
+    "Missing committed revision",
+  );
   assert.ok(
     data.evidence.every((p) => p.removal === null || (p.removal === "removed" && p.withdrawn)),
   );

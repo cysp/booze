@@ -188,7 +188,9 @@ async function addBottle(env: DrillBindings, identity = scope) {
     actions: [{ kind: "create", type: "bottle", fields: {} }],
   });
   const receipt = await writeChange(ctx, request);
-  const bottle = receipt.created[0]?.id;
+  const result = receipt.results[0];
+  assert.ok(result && "created" in result);
+  const bottle = result.created[0];
   const original = evidenceIds[0];
   assert.ok(bottle !== undefined && original !== undefined);
   return { request, receipt, bottle, original, uploadId };

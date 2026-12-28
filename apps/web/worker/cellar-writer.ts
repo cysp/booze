@@ -1,4 +1,5 @@
 import {
+  sites,
   cellarBottles,
   cellarAnnotations,
   cellarAnnotationTargets,
@@ -10,7 +11,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { additionFingerprint } from "../shared/addition-operation.ts";
-import { maximumActions, type CellarChange } from "../shared/cellar-change.ts";
+import { maximumActions, type CellarChange, type WriteReceipt } from "../shared/cellar-change.ts";
 
 import {
   cellarPermissionGuard,
@@ -25,7 +26,7 @@ import {
   validateActions,
   type Effect,
 } from "./cellar-effects.ts";
-import { annotationSubjects, maximumResultBytes } from "./cellar-reader.ts";
+import { currentRevision, maximumResultBytes } from "./cellar-reader.ts";
 
 import { changeFacts, mediaGuard } from "./cellar-prior.ts";
 
@@ -47,44 +48,56 @@ const receiptEffects = z.array(
     before: z.record(z.string(), z.unknown()).nullable(),
   }),
 );
-function receipt(id: string, revision: number, effects: z.infer<typeof receiptEffects>) {
-  const updated = new Map<number, number[]>();
+function receipt(
+  request: CellarChange,
+  id: string,
+  effects: z.infer<typeof receiptEffects>,
+): WriteReceipt {
+  const results: WriteReceipt["results"] = request.actions.map((action) =>
+    action.kind === "create" ? { created: [] } : { updated: [] },
+  );
   for (const effect of effects) {
-    if (effect.before === null || effect.detach) continue;
-    const indices = updated.get(effect.index) ?? [];
-    indices.push(effect.member ?? 0);
-    updated.set(effect.index, indices);
+    if (effect.detach) continue;
+    const result = results[effect.index];
+    if (!result) throw new Error("Invalid receipt");
+    if ("created" in result) result.created.push(effect.id);
+    else result.updated.push(effect.member ?? 0);
   }
-  return {
-    updated: [...updated].map(([index, members]) => ({ index, members })),
-    operationId: effects.length === 0 ? null : id,
-    revision: "r" + revision,
-    changed: effects.length,
-    created: effects.flatMap((e) =>
-      e.before === null ? [{ index: e.index, type: e.type, id: e.id }] : [],
-    ),
-  };
+  return { revision: effects.length ? id : request.expectedRevision, results };
 }
 
-async function recover({ db, scope }: WriterContext, retry: Retry) {
+// Anchor the whole decision in the same read that checks for a settled key.
+// Only a fresh request depends on the current head. Replays always win.
+async function recover({ db, scope }: WriterContext, retry: Retry, request: CellarChange) {
   const row = await db
-    .select()
-    .from(log)
-    .where(
+    .select({
+      head: currentRevision(scope.siteId),
+      id: log.id,
+      input: log.inputFingerprint,
+      effects: log.effectsJson,
+    })
+    .from(sites)
+    .leftJoin(
+      log,
       and(
-        inPersonalCellar(scope, log.siteId),
+        eq(log.siteId, sites.id),
         eq(log.userId, scope.userId),
         eq(log.requestFingerprint, retry.requestFingerprint),
       ),
     )
+    .where(inPersonalCellar(scope, sites.id))
     .get();
-  if (!row) return null;
-  if (row.inputFingerprint !== retry.inputFingerprint) throw new ChangeError("retryConflict");
-  const effects = receiptEffects.safeParse(
-    row.effectsJson === null ? [] : JSON.parse(row.effectsJson),
-  );
-  if (!effects.success) throw new Error("Invalid receipt");
-  return receipt(row.id, row.revision ?? row.baseRevision, effects.data);
+  if (!row) {
+    await requirePersonalCellar(db, scope.subject, {
+      CELLAR_OWNER_SUBJECT: scope.subject,
+      CELLAR_SITE_ID: scope.siteId,
+    });
+    throw new ChangeError("unavailable");
+  }
+  if (row.id === null) return { head: row.head };
+  if (row.input !== retry.inputFingerprint) throw new ChangeError("retryConflict");
+  const effects = receiptEffects.parse(row.effects === null ? [] : JSON.parse(row.effects));
+  return { head: row.head, saved: receipt(request, row.id, effects) };
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -116,7 +129,7 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
   const { actions, captureId } = request;
   validateActions(actions);
   const facts = await changeFacts(db, scope, actions, request.expectedRevision);
-  const { effects, checks } = calculateEffects(actions, facts.inventory);
+  const effects = calculateEffects(actions, facts.inventory);
   let version;
   let used = false;
   for (const effect of effects) {
@@ -147,7 +160,7 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
   );
   if (effects.length + links.length > maximumActions) throw limitError("mutations");
   const guard = await mediaGuard(db, scope, effects, captureId, version);
-  return { effects, guard, checks };
+  return { effects, guard };
 }
 
 function resolve(effects: Effect[]): Effect<string>[] {
@@ -298,48 +311,20 @@ async function commit(
   { db, scope, client }: WriterContext,
   request: CellarChange,
   retry: Retry,
-  { effects: planned, guard: media, checks }: Awaited<ReturnType<typeof prepare>>,
+  { effects: planned, guard: media }: Awaited<ReturnType<typeof prepare>>,
   claim: string | null,
 ) {
   const { siteId, userId } = scope;
   const effects = resolve(planned);
   const id = crypto.randomUUID();
-  const base = Number(request.expectedRevision.slice(1));
-  const revision = effects.length === 0 ? null : base + 1;
-  const result = receipt(id, revision ?? base, effects);
+  const result = receipt(request, id, effects);
   bound(result, maximumResultBytes, "receiptBytes");
   const effectsJson = effects.length === 0 ? null : bound(effects, 65536, "effectBytes");
   // A failed prerequisite produces NULL for a NOT NULL column and aborts
   // the entire batch. No-op receipts must pass the same revision check.
-  const guardedBase = sql`case when
-   ${media ?? sql`1`} and
-   (select coalesce(max(revision),0) from cellar_operations where site_id=${siteId})=${base}
-   and not exists (
-     select 1 from json_each(${JSON.stringify(checks)}) e
-     left join cellar_bottles b on b.site_id=${siteId} and b.id=json_extract(e.value,'$.id')
-     left join cellar_beverages v on v.site_id=${siteId} and v.id=json_extract(e.value,'$.id')
-     left join cellar_locations l on l.site_id=${siteId} and l.id=json_extract(e.value,'$.id')
-     left join cellar_annotations a on a.site_id=${siteId} and a.id=json_extract(e.value,'$.id')
-     where json_type(e.value,'$.before')!='null' and case json_extract(e.value,'$.type')
-     when 'annotation' then (
-       a.kind is not json_extract(e.value,'$.before.kind')
-       or (a.withdrawn_at is null) is not json_extract(e.value,'$.before.current')
-       or json(a.body_json) is not json_extract(e.value,'$.before.body')
-       or ${annotationSubjects(sql`a.site_id`, sql`a.id`)} is not json_extract(e.value,'$.before.subjects')
-     )
-     when 'location' then l.name is not json_extract(e.value,'$.before.name')
-     when 'beverage' then v.name is not json_extract(e.value,'$.before.name') or json(v.details_json) is not json_extract(e.value,'$.before.details')
-     when 'bottle' then (
-       b.status is not json_extract(e.value,'$.before.status')
-       or json(b.details_json) is not json_extract(e.value,'$.before.details')
-       or json(b.purchase_json) is not json_extract(e.value,'$.before.purchase')
-       or b.beverage_id is not json_extract(e.value,'$.before.beverageId')
-       or b.bottle_number is not json_extract(e.value,'$.before.bottleNumber')
-       or b.volume_ml is not json_extract(e.value,'$.before.volumeMl') or b.location_id is not json_extract(e.value,'$.before.locationId')
-       or b.position is not json_extract(e.value,'$.before.position')
-       or b.reserved_for is not json_extract(e.value,'$.before.reservedFor')
-     ) else 1 end
-   ) then ${base} end`;
+  const sequence = sql`(select coalesce(max(revision),0) from cellar_operations where site_id=${siteId})`;
+  const revision = effects.length === 0 ? null : sql`${sequence}+1`;
+  const guardedBase = sql`case when ${media ?? sql`1`} and ${currentRevision(siteId)} is ${request.expectedRevision} then ${sequence} end`;
   const operation = db.insert(log).values({
     id,
     siteId,
@@ -371,18 +356,19 @@ export async function writeChange(
     requestFingerprint: await additionFingerprint(request.requestId),
     inputFingerprint: await additionFingerprint(request),
   };
-  const previous = await recover(context, retry);
-  if (previous) return previous;
+  const previous = await recover(context, retry, request);
+  if (previous.saved) return previous.saved;
   const { captureId } = request;
   const adding = request.actions.some((a) => a.kind === "create" && a.type === "bottle");
   try {
+    if (previous.head !== request.expectedRevision) throw new ChangeError("stale");
     const claim = captureId === undefined ? null : await claimFor(context, captureId, adding);
     const prepared = await prepare(context, request);
     return await commit(context, request, retry, prepared, claim);
   } catch (error) {
     // A racing winner can appear between the first lookup and even the snapshot read.
-    const winner = await recover(context, retry);
-    if (winner) return winner;
+    const winner = await recover(context, retry, request);
+    if (winner.saved) return winner.saved;
 
     if (
       captureId !== undefined &&

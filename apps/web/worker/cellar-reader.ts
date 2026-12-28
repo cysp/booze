@@ -23,7 +23,7 @@ export type CellarReader = (
   lookupId?: string,
 ) => Promise<{
   data: SelectedDatasets;
-  revision: string;
+  revision: string | null;
   asOf: string;
 }>;
 export const maximumResultBytes = 8 * 1024;
@@ -307,10 +307,10 @@ function projection(
         visible(
           annotations,
           screen
-            ? sql`kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
+            ? sql`withdrawn_at is null and kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
             : undefined,
         ),
-        complete,
+        complete || screen,
       );
     case "assessments":
       return db
@@ -356,6 +356,11 @@ function omitHistoricalFlags(data: SelectedDatasets) {
   for (const row of data.annotations ?? []) if (row.kind === "note") delete row.body.instruction;
 }
 
+export function currentRevision(siteId: string): SQL<string | null> {
+  return sql<string | null>`(select id from cellar_operations
+    where site_id=${siteId} and revision is not null order by revision desc limit 1)`;
+}
+
 // Read the revision, authority and selected rows together. Writer restrictions,
 // archive reads and exact lookups retain every relationship.
 export function cellarReader(
@@ -368,10 +373,7 @@ export function cellarReader(
   return async (names, lookupId) => {
     const header = db
       .select({
-        revision:
-          sql<string>`'r' || coalesce((select max(revision) from cellar_operations where site_id=${scope.siteId}),0)`.as(
-            "revision",
-          ),
+        revision: currentRevision(scope.siteId).as("revision"),
         asOf: sql<string>`strftime('%Y-%m-%dT%H:%M:%SZ','now')`.as("observed"),
       })
       .from(sites)
@@ -422,7 +424,7 @@ export function cellarReader(
 export async function browserHistory(
   read: CellarReader,
   id: string,
-): Promise<{ revision: string; asOf: string; entries: object[] }> {
+): Promise<{ revision: string | null; asOf: string; entries: object[] }> {
   const { revision, asOf, data } = await read(["history"]);
   if (!data.history) throw new Error("Missing history");
   return { revision, asOf, entries: bottleHistory(data.history, id) };
@@ -438,8 +440,17 @@ export async function browserWorkspace(
   const names: Dataset[] = ["bottles", "locations", "beverages", "assessments"];
   if (photos) names.push("evidence", "readings", "annotations");
   const snapshot = await read(names);
+  // Capture corrections apply even when every bottle target was voided.
+  // Matching needs the evidence and text only, never inventory subject links.
+  const { annotations: notes, ...data } = snapshot.data;
   return {
     ...snapshot,
+    data: notes
+      ? {
+          ...data,
+          annotations: notes.map(({ id, kind, current, body }) => ({ id, kind, current, body })),
+        }
+      : data,
     scope: await additionFingerprint([scope.subject, scope.siteId, scope.userId]),
   };
 }

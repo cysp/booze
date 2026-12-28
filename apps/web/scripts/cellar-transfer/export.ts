@@ -50,11 +50,12 @@ function supplement(db: DatabaseSync) {
 function details(db: DatabaseSync, data: CellarData) {
   const effects = db
     .prepare(
-      "select id,user_id author,client,effects_json from cellar_operations where revision is not null order by revision",
+      "select id,revision,user_id author,client,effects_json from cellar_operations where revision is not null order by revision",
     )
     .all()
     .map((row) => ({
       id: row["id"],
+      revision: row["revision"],
       author: row["author"],
       client: row["client"],
       changes: JSON.parse(String(row["effects_json"])) as unknown,
@@ -197,7 +198,7 @@ export async function exportOwner(
   }
   writeFileSync(path.join(directory, "cellar.json"), json, exclusive);
   const info = manifest.parse({
-    format: "booze-owner-v1",
+    format: "booze-owner-v2",
     revision: snapshot.revision,
     asOf: snapshot.asOf,
     dataSha256: sha(json),

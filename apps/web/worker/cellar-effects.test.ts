@@ -28,8 +28,7 @@ const inventory = {
   bottles: [bottle, { ...bottle, id: "two", status: "consumed" as const }],
   reservations: [{ id: "one", reservedFor: "dinner" }],
 };
-const plan = (input: unknown) =>
-  calculateEffects(z.array(cellarAction).parse(input), inventory).effects;
+const plan = (input: unknown) => calculateEffects(z.array(cellarAction).parse(input), inventory);
 
 await test("rejects invalid authority, links, unavailable targets and repeated edits including no-ops", () => {
   const same = { ...move, fields: { locationId: "garage" } };
@@ -59,7 +58,7 @@ await test("rejects invalid authority, links, unavailable targets and repeated e
 
 await test("moves clear positions, preserve reservations and compare exact effects without revealing reasons", async () => {
   const actions = z.array(cellarAction).parse([rack, move, add]);
-  const { effects } = calculateEffects(actions, inventory);
+  const effects = calculateEffects(actions, inventory);
   const common = {
     beverageId: null,
     volumeMl: null,

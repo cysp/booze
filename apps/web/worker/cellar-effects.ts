@@ -550,21 +550,11 @@ function stockEffects(
   });
 }
 
-// Check every requested update at commit, including members already at their destination.
-// Only the changes themselves belong in history or on the receipt.
-export function calculateEffects(
-  actions: CellarAction[],
-  inventory: Inventory,
-): { checks: Pick<Effect, "id" | "type" | "before">[]; effects: Effect[] } {
-  const evaluated = evaluateActions(actions, inventory);
-  const checks = evaluated.flatMap(({ type, id, before }) =>
-    before === null ? [] : [{ type, id, before }],
-  );
-  const effects = evaluated.filter(
+export function calculateEffects(actions: CellarAction[], inventory: Inventory): Effect[] {
+  return evaluateActions(actions, inventory).filter(
     (e) =>
       e.before === null || canonicalAdditionInput(e.before) !== canonicalAdditionInput(e.after),
   );
-  return { effects, checks };
 }
 function evaluateActions(actions: CellarAction[], inventory: Inventory): Effect[] {
   const updated = new Set<string>();

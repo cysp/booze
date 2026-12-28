@@ -1,3 +1,4 @@
+import type { WriteReceipt } from "../shared/cellar-change.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import type { TestContext } from "node:test";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -110,4 +111,8 @@ export function asD1(database: DatabaseSync): D1Database {
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Test adapter implements used D1 methods.
   return adapter as unknown as D1Database;
+}
+
+export function createdIds(receipt: WriteReceipt): string[] {
+  return receipt.results.flatMap((result) => ("created" in result ? result.created : []));
 }
