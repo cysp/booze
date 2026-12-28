@@ -15,6 +15,8 @@ import {
   setAll,
   type Row,
   identityLabels,
+  isNewBeverage,
+  newBeverage,
   part,
   label,
   distinguish,
@@ -56,7 +58,7 @@ function recordedChoices(
 }
 
 function selection(g: Allocation, cellar: Cellar) {
-  if (g.beverage === null || g.beverage === "" || g.beverage === "new")
+  if (typeof g.beverage !== "string" || g.beverage === "")
     return { missing: false, outside: false };
   const record = cellar.catalogue.get(g.beverage)?.v;
   return { missing: !record, outside: !!record && g.search !== "" && !searchFor(g.search)(record) };
@@ -214,14 +216,23 @@ function CurrentStock({ cellar, g }: Pick<Editor, "cellar" | "g">) {
     cellar.stale ||
     cellar.deferred ||
     cellar.refreshRequired ||
-    (g.beverage ?? "") === "" ||
-    !cellar.catalogue.has(g.beverage ?? "")
+    typeof g.beverage !== "string" ||
+    !cellar.catalogue.has(g.beverage)
   )
     return null;
   const count = cellar.workspace.data.bottles.filter(
     (b) => b.status === "inStock" && b.beverageId === g.beverage,
   ).length;
   return <small>{count} already in stock for this beverage</small>;
+}
+
+// Stored IDs are opaque. Only the DOM needs to separate them from menu actions.
+const idPrefix = "id:";
+function optionValue(id: string) {
+  return id === "" ? "" : idPrefix + id;
+}
+function optionId(value: string) {
+  return value.slice(idPrefix.length);
 }
 
 function useCatalogue(cellar: Cellar, g: Allocation, review: Review) {
@@ -242,11 +253,20 @@ function useCatalogue(cellar: Cellar, g: Allocation, review: Review) {
           (matches(v) && (!vintage || String(v.details?.vintage) === vintage)),
       );
     return options.map((v) => (
-      <option key={v.id} value={v.id}>
+      <option key={v.id} value={optionValue(v.id)}>
         {cellar.catalogue.get(v.id)?.title}
       </option>
     ));
   }, [data.beverages, cellar.catalogue, g.search, g.beverage, vintage, compared]);
+}
+function identityValue(value: string | null, allowUnknown: boolean) {
+  if (value === null) return allowUnknown ? "unidentified" : "";
+  return optionValue(value);
+}
+function identityChoice(value: string): Allocation["beverage"] {
+  if (value === "new") return newBeverage;
+  if (value === "unidentified") return null;
+  return optionId(value);
 }
 function Identity({ cellar, g, change, review, claimed }: Editor) {
   const { draft } = cellar;
@@ -256,11 +276,12 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
     const named = beverage !== null && beverage !== "";
     const edits = [...g.bottles, ...(g.existing ? [g.existing] : [])];
     const subject = edits.map((b) => citedSubject(b, review)).find((s) => s !== undefined);
-    const description = beverage === "new" && subject && review.description(subject);
-    const keepSource = named && (g.beverage === "" || beverage === "new");
+    const create = isNewBeverage(beverage);
+    const description = create && subject && review.description(subject);
+    const keepSource = named && (g.beverage === "" || create);
     change({
       beverage,
-      ...(beverage === "new" && !g.name ? (description ?? { name: g.search.trim() }) : {}),
+      ...(create && !g.name ? (description ?? { name: g.search.trim() }) : {}),
       previewUpload:
         named && draft.evidenceIds.length === 0 && cellar.previews.length > 0
           ? draft.upload?.id
@@ -270,7 +291,7 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
       existing: keepSource || !g.existing ? g.existing : { ...g.existing, source: undefined },
     });
   }
-  if (g.beverage === "new")
+  if (isNewBeverage(g.beverage))
     return (
       <>
         <label>
@@ -341,16 +362,16 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
         {correction(g) ? "Correct identity" : "Identity"}
         <select
           disabled={disabled}
-          value={g.beverage ?? (allowUnknown ? "unidentified" : "")}
+          value={identityValue(g.beverage, allowUnknown)}
           onChange={(e) => {
-            choose(e.target.value === "unidentified" ? null : e.target.value);
+            choose(identityChoice(e.target.value));
           }}
         >
           <option value="">{identityLabels.choose}</option>
           {allowUnknown && <option value="unidentified">{identityLabels.unidentified}</option>}
           <option value="new">{identityLabels.describe}</option>
           {missing && (
-            <option value={g.beverage ?? ""} disabled>
+            <option value={identityValue(g.beverage, allowUnknown)} disabled>
               {identityLabels.unavailable}
             </option>
           )}
@@ -362,7 +383,7 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
         <button
           disabled={disabled}
           onClick={() => {
-            choose("new");
+            choose(newBeverage);
           }}
         >
           {describe}
@@ -452,9 +473,9 @@ function Destination({
     <label>
       {caption}
       <select
-        value={value ?? "mixed"}
+        value={value === null ? "mixed" : optionValue(value)}
         onChange={(e) => {
-          set(e.target.value);
+          set(optionId(e.target.value));
         }}
       >
         {value === null && (
@@ -464,12 +485,12 @@ function Destination({
         )}
         <option value="">Unplaced</option>
         {value !== null && value !== "" && !locations.has(value) && (
-          <option value={value} disabled>
+          <option value={optionValue(value)} disabled>
             Unavailable location
           </option>
         )}
         {[...locations].map(([id, name]) => (
-          <option key={id} value={id}>
+          <option key={id} value={optionValue(id)}>
             {name}
           </option>
         ))}

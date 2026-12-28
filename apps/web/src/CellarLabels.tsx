@@ -4,7 +4,14 @@ import { guidance, labelSuggestion } from "../shared/cellar-match.ts";
 import { useMemo, useEffect, useState } from "react";
 import { z } from "zod";
 import { labelSubject } from "../shared/cellar-facts.ts";
-import { group, manualSelection, withoutPhotos, type Allocation } from "./cellar-intake.ts";
+import {
+  group,
+  isNewBeverage,
+  newBeverage,
+  manualSelection,
+  withoutPhotos,
+  type Allocation,
+} from "./cellar-intake.ts";
 import { media, type Cellar } from "./useCellar.ts";
 import { deletePhotos } from "./capture-photo-store.ts";
 
@@ -442,11 +449,11 @@ export function CellarLabels({
                 const choice = choices[i];
                 const { repeat, compare, search = "" } = choice ?? {};
                 const candidate = repeat ?? compare;
-                const select = (beverage: string) => () => {
+                const select = (beverage: NonNullable<Allocation["beverage"]>) => () => {
                   chooseSubject({
-                    ...(beverage === "new" ? description(s) : undefined),
+                    ...(isNewBeverage(beverage) ? description(s) : undefined),
                     beverage,
-                    search: beverage ? "" : search,
+                    search: beverage === "" ? search : "",
                     source: { readingId: reading.readingId, region },
                   });
                 };
@@ -481,10 +488,10 @@ export function CellarLabels({
                     ) : compare ? (
                       <div className="actions">
                         <button onClick={select(compare.id)}>Use this beverage</button>
-                        <button onClick={select("new")}>Describe as new</button>
+                        <button onClick={select(newBeverage)}>Describe as new</button>
                       </div>
                     ) : choice && !vintage ? (
-                      <button onClick={select(candidate?.id ?? (search ? "" : "new"))}>
+                      <button onClick={select(candidate?.id ?? (search ? "" : newBeverage))}>
                         {candidate
                           ? "Choose existing"
                           : search

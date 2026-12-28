@@ -5,6 +5,7 @@ import {
   group,
   part,
   fresh,
+  newBeverage,
   repeat,
   correctIdentity,
   identify,
@@ -89,7 +90,7 @@ describe("physical additions", () => {
     draft.groups = ["4", "3", "2", "3"].map((quantity, i) => ({
       ...group(),
       bottles: [{ ...part(), quantity }],
-      beverage: i === 3 ? null : "new",
+      beverage: i === 3 ? null : newBeverage,
       name: "Release " + i,
     }));
     const write = submitDraft(draft, workspace());
@@ -198,7 +199,7 @@ it("counts expanded quantities, a new release toward the change limit", () => {
   const draft = fresh();
   draft.captureId = crypto.randomUUID();
   draft.groups = [
-    { ...group(), beverage: "new", name: "Farm", bottles: [{ ...part(), quantity: "31" }] },
+    { ...group(), beverage: newBeverage, name: "Farm", bottles: [{ ...part(), quantity: "31" }] },
   ];
   expect(submitDraft(draft, workspace()).actions).toHaveLength(2);
   draft.groups.push({ ...group(), beverage: null });
@@ -226,8 +227,8 @@ it("keeps one choice for split rows and a grouped identification, independent of
     ["5", "375", "garage"],
     ["1", "375", "garage"],
   ]);
-  const release = { ...identify(["b1", "b2"]), beverage: "new", name: "Farm", bottles: rows };
-  draft.groups = [release, { ...group("garage"), beverage: "new", name: "Farm" }];
+  const release = { ...identify(["b1", "b2"]), beverage: newBeverage, name: "Farm", bottles: rows };
+  draft.groups = [release, { ...group("garage"), beverage: newBeverage, name: "Farm" }];
   const all = setAll(draft, "bar");
   expect(all.groups.flatMap((g) => g.bottles.map((b) => b.location))).toEqual([
     "bar",

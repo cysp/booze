@@ -54,10 +54,11 @@ const selection = z.object({
   selected: z.array(z.string()),
   source: citation,
 });
+export const newBeverage = { create: true } as const;
 const allocation = z.object({
   search: z.string(),
   // An empty control is undecided. Null deliberately leaves a bottle unidentified.
-  beverage: z.string().nullable(),
+  beverage: z.union([z.string(), z.object({ create: z.literal(true) })]).nullable(),
   selectionVersion: z.uuid().optional(),
   previewUpload: z.uuid().optional(),
   name: z.string(),
@@ -69,6 +70,9 @@ const allocation = z.object({
   existing: selection.optional(),
 });
 export type Allocation = z.infer<typeof allocation>;
+export function isNewBeverage(value: Allocation["beverage"]): value is typeof newBeverage {
+  return value !== null && typeof value === "object";
+}
 export function group(location = ""): Allocation {
   return { search: "", beverage: "", name: "", bottles: [part(location)] };
 }
@@ -321,7 +325,7 @@ export function claimedIds(draft: Draft, data: Workspace["data"]): string[] | un
 
 export function label(g: Allocation, catalogue: CatalogueDisplay): string {
   if (g.beverage === "") return identityLabels.choose;
-  if (g.beverage === "new")
+  if (isNewBeverage(g.beverage))
     return [g.name.trim() || "New beverage", g.vintage, g.edition, g.designation]
       .filter(Boolean)
       .join(" · ");
@@ -409,8 +413,8 @@ export function groupActions(
   if (g.beverage === existing?.expectedBeverageId) throw new Error("Choose a different identity.");
   if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
   const actions: CellarAction[] = [];
-  const beverageId = g.beverage === "new" ? { created: index } : g.beverage;
-  if (g.beverage === "new") {
+  const beverageId = isNewBeverage(g.beverage) ? { created: index } : g.beverage;
+  if (isNewBeverage(g.beverage)) {
     if (!g.name.trim()) throw new Error("Describe the new beverage.");
     actions.push({ kind: "create", type: "beverage", fields: release(g) });
   }
