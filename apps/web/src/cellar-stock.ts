@@ -113,6 +113,24 @@ function stockFilter(bottles: Bottle[], filters: Filters) {
   };
 }
 
+// One pass per workspace, independent of filters, expansion and draft edits.
+export function stockCounts(bottles: Bottle[]): {
+  total: number;
+  locations: Map<string | null, number>;
+  beverages: Map<string, number>;
+} {
+  let total = 0;
+  const locations = new Map<string | null, number>();
+  const beverages = new Map<string, number>();
+  for (const b of bottles) {
+    if (!visible(b, "", false)) continue;
+    total += 1;
+    locations.set(b.locationId, (locations.get(b.locationId) ?? 0) + 1);
+    if (b.beverageId !== null) beverages.set(b.beverageId, (beverages.get(b.beverageId) ?? 0) + 1);
+  }
+  return { total, locations, beverages };
+}
+
 export function stock(
   data: Data,
   filters: Filters,
@@ -122,7 +140,6 @@ export function stock(
   locations: Map<string, string>;
   count: number;
   inStock: number;
-  locationCounts: Map<string | null, number>;
   windows: (b: Bottle) => string[];
 } {
   const beverages = new Map(data.beverages.map((v) => [v.id, v]));
@@ -130,7 +147,6 @@ export function stock(
   const groups = new Map<string, StockGroup>();
   const windows = windowIndex(data.assessments);
   const matches = stockFilter(data.bottles, filters);
-  const locationCounts = new Map<string | null, number>();
   let count = 0;
   let inStock = 0;
   for (const b of data.bottles) {
@@ -166,7 +182,6 @@ export function stock(
     count += 1;
     if (b.status === "inStock") {
       inStock += 1;
-      locationCounts.set(b.locationId, (locationCounts.get(b.locationId) ?? 0) + 1);
     }
   }
   return {
@@ -176,7 +191,6 @@ export function stock(
     ),
     count,
     inStock,
-    locationCounts,
     windows,
   };
 }

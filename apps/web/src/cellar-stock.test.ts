@@ -43,7 +43,6 @@ const data: Workspace["data"] = {
   ],
   readings: [],
   evidence: [],
-  annotations: [],
   assessments: [],
 };
 test("groups across locations by catalogue ID, size and status, keeping unidentified bottles individual", () => {

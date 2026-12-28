@@ -73,7 +73,6 @@ function fixture() {
         assessments: [],
         evidence: [],
         readings: [],
-        annotations: [],
       },
     });
   };
@@ -87,6 +86,28 @@ async function openSecond() {
   await click("Garage · Bottle · 2 of 2");
   screen.getByText("Bottle ID · " + chosen);
 }
+test("Add more starts from a Stock group without opening the picker or requesting photos", async () => {
+  const { send } = fixture();
+  const requests: Parameters<typeof fetch>[0][] = [];
+  render(
+    <CellarBrowser
+      request={async (url, init) => {
+        requests.push(url);
+        return send(url, init);
+      }}
+    />,
+  );
+  await screen.findByRole("button", { name: /Arneis/u });
+  const add = screen.getByRole("button", { name: "Add more", description: /Arneis.*Garage/u });
+  fireEvent.click(add);
+  await screen.findByRole("heading", { name: "Add bottles" });
+  expect(screen.queryByRole("group", { name: "Choose a bottle" })).toBeNull();
+  screen.getByRole("option", { name: /Arneis/u, selected: true });
+  screen.getByRole("option", { name: "Garage", selected: true });
+  expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "750");
+  expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "1");
+  expect(requests).toEqual(["/api/cellar?workspace=1"]);
+});
 test("Drink targets the selected physical bottle directly, and Undo survives a failed refresh and navigation", async () => {
   const { state, writes, send } = fixture();
   state.failRefresh = true;
@@ -221,4 +242,56 @@ test("history distinguishes note edits and withdrawals from catalogue relinks", 
     "Recorded 2026-12-28 · Changed note links",
     "Recorded 2026-12-28 · Changed assessment links",
   ]);
+});
+
+test("a group in two places offers each destination without opening bottles or fetching photos", async () => {
+  let reads = 0;
+  render(
+    <CellarBrowser
+      request={async () => {
+        reads += 1;
+        return Response.json({
+          scope: "two-places",
+          revision: "start",
+          data: {
+            bottles: [bottle("first"), { ...bottle("second"), locationId: "fridge" }],
+            locations: [
+              { id: "shelf", name: "Garage" },
+              { id: "fridge", name: "Fridge" },
+            ],
+            beverages: [{ id: "wine", name: "Arneis", details: null }],
+            assessments: [],
+          },
+        });
+      }}
+    />,
+  );
+  const menu = await screen.findByRole("combobox", { name: "Add more" });
+  const place = screen.getByRole("option", { name: "Garage" });
+  fireEvent.change(menu, { target: { value: place.getAttribute("value") } });
+  await screen.findByRole("heading", { name: "Add bottles" });
+  screen.getByRole("option", { name: "Garage", selected: true });
+  expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "750");
+  expect(reads).toBe(1);
+});
+test("an unidentified bottle cannot silently supply another unidentified identity", async () => {
+  render(
+    <CellarBrowser
+      request={async () =>
+        Response.json({
+          scope: "unknown",
+          revision: "start",
+          data: {
+            bottles: [{ ...bottle("unknown"), beverageId: null }],
+            locations: [{ id: "shelf", name: "Garage" }],
+            beverages: [],
+            assessments: [],
+          },
+        })
+      }
+    />,
+  );
+  await click(/Unidentified/u);
+  screen.getByRole("button", { name: "Identify" });
+  expect(screen.queryByRole("button", { name: "Add more" })).toBeNull();
 });

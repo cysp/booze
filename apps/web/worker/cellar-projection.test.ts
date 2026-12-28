@@ -268,7 +268,7 @@ await test("workspace selects active windows for the requested bottles and keeps
     both.assessments?.map((a) => a.id),
     ["current", "past", "release", "window"],
   );
-  assert.deepEqual(both.annotations, []);
+  assert.equal(both.annotations, undefined);
   assert.deepEqual(both.readings, []);
   assert.deepEqual(both.evidence, []);
   const result = await call({ datasets: ["assessments"], code: "data => data" });
@@ -306,16 +306,19 @@ await test("a correction on a voided bottle still qualifies its photo without le
   db.prepare("UPDATE cellar_annotations SET body_json=?,withdrawn_at=null WHERE id='old'").run(
     JSON.stringify(body),
   );
+  db.prepare(
+    "insert into cellar_evidence(site_id,id,capture_id,source,ready_at,details_json) values('personal',?,?,'photo',CURRENT_TIMESTAMP,'{}')",
+  ).run(crypto.randomUUID(), body.evidence.captureId);
   const screen = await cellarRoutes(async () => assert.fail("no loader")).request(
-    "http://localhost/api/cellar?workspace=1&photos=1",
+    "http://localhost/api/cellar/media?captureId=" + body.evidence.captureId,
     { headers: { "x-dev-user": "Alice" } },
-    env,
+    { ...env, IMAGE_BUCKET: {} },
   );
   assert.equal(screen.status, 200);
-  const { data } = z
-    .object({ data: z.object({ annotations: z.unknown() }) })
+  const { result } = z
+    .object({ scope: z.string(), result: z.object({ corrections: z.unknown() }) })
     .parse(await screen.json());
-  assert.deepEqual(data.annotations, [{ id: "old", kind: "note", current: true, body }]);
+  assert.deepEqual(result.corrections, [{ id: "old", text: body.text }]);
   const ordinary = await call({ datasets: ["annotations"], code: "data => data" });
   assert.doesNotMatch(JSON.stringify(ordinary.structuredContent), /Different vintage|voided/u);
 });
@@ -759,6 +762,17 @@ const assign = (
   fields: { beverageId, expectedBeverageId },
 });
 
+await test("oversized browser writes return an editable limit without recording the request", async (t) => {
+  const { post } = fixture(t);
+  const requestId = crypto.randomUUID();
+  const save = async (name: string) =>
+    post({ requestId, expectedRevision: "change", actions: [release(name)] });
+  const response = await save("x".repeat(512 * 1024));
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: "limit", limit: "requestBytes" });
+  assert.equal((await save("Short name")).status, 200);
+});
+
 await test("equal-count swap resolves both names at that revision and keeps private history out", async (t) => {
   const { browser, post, call, db } = fixture(t);
   const save = async (expectedRevision: string, actions: object[]) => {
@@ -1108,4 +1122,51 @@ await test("long IDs fit in receipts and a losing scan still names the winning o
     error: "captureClaimed",
     winner: { operationId, createdCount: 0, identifiedCount: 32 },
   });
+});
+
+await test("Stock photo inspection returns just the visible links for the requested bottle or Stock group", async (t) => {
+  const { db, env } = fixture(t);
+  const app = cellarRoutes(async () => assert.fail("no loader"));
+  const get = async (query: string, user = "Alice") =>
+    app.request(
+      "http://localhost/api/cellar?workspace=1&" + query,
+      { headers: { "x-dev-user": user } },
+      env,
+    );
+  const capture = crypto.randomUUID();
+  const photo = crypto.randomUUID();
+  const effects = ["one", "two"].map((id) => ({ id, type: "bottle", captureId: capture }));
+  db.prepare("update cellar_operations set effects_json=?,capture_id=? where id='change'").run(
+    JSON.stringify(effects),
+    capture,
+  );
+  const add = db.prepare(
+    "insert into cellar_evidence(site_id,id,capture_id,source,ready_at,withdrawn_at,details_json) values('personal',?,?,'photo',CURRENT_TIMESTAMP,?,?)",
+  );
+  add.run(photo, capture, null, "{}");
+  add.run(crypto.randomUUID(), capture, "2026-01-01", "{}");
+  add.run(crypto.randomUUID(), capture, null, '{"removal":"pending"}');
+  add.run(crypto.randomUUID(), crypto.randomUUID(), null, "{}");
+  db.exec(`update cellar_bottles set beverage_id='wine', volume_ml=750
+    where site_id='personal' and id in ('three','four','five');
+    update cellar_bottles set volume_ml=375 where id='four';
+    update cellar_bottles set status='consumed' where id='five'`);
+  for (const query of [
+    "photoBottle=two",
+    "photoBottle=three&group=1",
+    "photoBottle=three",
+    "photoBottle=four&group=1",
+    "photoBottle=five&group=1",
+  ]) {
+    const response = await get(query);
+    assert.equal(response.status, 200);
+    const { scope, ...result } = z.looseObject({ scope: z.string() }).parse(await response.json());
+    assert.ok(scope);
+    const match = query === "photoBottle=two" || query === "photoBottle=three&group=1";
+    assert.deepEqual(result, {
+      revision: "change",
+      data: { evidence: match ? [{ id: photo, bottleIds: ["one", "two"] }] : [] },
+    });
+  }
+  assert.equal((await get("photoBottle=one", "alice")).status, 403);
 });

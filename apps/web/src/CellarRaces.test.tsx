@@ -40,7 +40,6 @@ function stock(beverageId: string | null, revision = "registration"): Workspace 
       assessments: [],
       readings: [],
       evidence: [],
-      annotations: [],
     },
   };
 }
@@ -68,19 +67,23 @@ test("expiry on a claimed scan leaves the selected ID available for manual ident
     }
     if (url === "/api/cellar/media?captureId=" + captureId)
       return Response.json({
+        scope: "races",
         revision: "registration",
         result: {
+          corrections: [],
           captureId,
           operationId: "registration",
           bottles: [{ id: "chosen" }],
-          evidenceIds: [],
-          requiresSelection: true,
+          version: writes.length === 0 ? version : undefined,
+          evidenceIds: writes.length === 0 ? [version] : [],
+          requiresSelection: writes.length > 0,
           reading: null,
         },
       });
     return Response.json(writes.length === 2 ? stock("wine", "identified") : stock(null));
   };
   render(<CellarBrowser request={send} />);
+  await screen.findByText("Read these photos");
   const save = "Identify 1 bottle";
   fireEvent.click(await screen.findByRole("button", { name: save }));
   fireEvent.click(await screen.findByRole("button", { name: "Confirm my choice" }));
@@ -185,8 +188,15 @@ test("opening the latest photo selection locks all draft edits until the review 
   await act(async () => {
     delayed.resolve(
       Response.json({
+        scope: workspace.scope,
         revision: workspace.revision,
-        result: { captureId, evidenceIds: [], requiresSelection: false, reading: null },
+        result: {
+          corrections: [],
+          captureId,
+          evidenceIds: [],
+          requiresSelection: false,
+          reading: null,
+        },
       }),
     );
     await delayed.promise;
@@ -200,4 +210,274 @@ test("opening the latest photo selection locks all draft edits until the review 
       .parse(JSON.parse(sessionStorage.getItem(key) ?? "null"))
       .draft.groups.map((g) => g.bottles[0]?.location),
   ).toEqual(["garage", "garage"]);
+});
+
+test.each(["reload", "stale", "unknown"])(
+  "recognition follows the latest confirmed selection and preserves manual edits (%s)",
+  async (scenario) => {
+    const captureId = crypto.randomUUID();
+    const first = crypto.randomUUID();
+    const latest = crypto.randomUUID();
+    const draft = { ...fresh(), captureId, version: first, evidenceIds: [first], temporary: true };
+    sessionStorage.setItem(key, JSON.stringify({ revision: "registration", draft }));
+    const requests: unknown[] = [];
+    const delayed = Promise.withResolvers<Response>();
+    function review(version: string) {
+      return Response.json({
+        scope: "races",
+        revision: "registration",
+        result: {
+          captureId,
+          version,
+          temporary: true,
+          evidenceIds: [version],
+          corrections: [],
+          requiresSelection: false,
+          reading: null,
+        },
+      });
+    }
+    const send: typeof fetch = async (url, init) => {
+      if (url === "/api/cellar?workspace=1") return Response.json(stock(null));
+      if (url === "/api/cellar/media?captureId=" + captureId)
+        return requests.length > 0 ? review(latest) : delayed.promise;
+      if (typeof init?.body === "string") {
+        requests.push(JSON.parse(init.body));
+        if (scenario === "stale" && requests.length === 1)
+          return Response.json({ error: "stale" }, { status: 409 });
+      }
+      throw new Error("Lost reply");
+    };
+    render(<CellarBrowser request={send} />);
+    const quantity = await screen.findByLabelText("Quantity");
+    fireEvent.change(quantity, { target: { value: "6" } });
+    expect(screen.queryByText("Read these photos")).toBeNull();
+    await act(async () => {
+      delayed.resolve(review(scenario === "reload" ? latest : first));
+      await delayed.promise;
+    });
+    fireEvent.click(await screen.findByText("Read these photos"));
+    if (scenario === "unknown") {
+      await screen.findByText(/Could not confirm/u);
+      fireEvent.click(screen.getByText("Retry recognition"));
+      expect(requests).toEqual([requests[0], requests[0]]);
+      return;
+    }
+    if (scenario === "stale") fireEvent.click(await screen.findByText("Read these photos"));
+    await screen.findByText(/Could not confirm/u);
+    expect(screen.getByAltText("Label view 1").getAttribute("src")).toContain(latest);
+    expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "6");
+    expect(requests.at(-1)).toMatchObject({ version: latest, evidenceIds: [latest] });
+    expect(requests).toHaveLength(scenario === "reload" ? 1 : 2);
+    if (scenario === "stale") expect(requests[0]).toMatchObject({ version: first });
+  },
+);
+
+test.each(["direct", "reload", "retake"])(
+  "a stale identification shows physical facts even in a collapsed group (%s)",
+  async (scenario) => {
+    const captureId = crypto.randomUUID();
+    const version = crypto.randomUUID();
+    const draft = {
+      ...fresh(),
+      active: 1,
+      ...(scenario === "retake" ? { captureId, version, evidenceIds: [version] } : {}),
+      groups: [
+        { ...identify(["chosen"]), beverage: "wine" },
+        { ...group(), beverage: null },
+      ],
+    };
+    sessionStorage.setItem(key, JSON.stringify({ revision: "registration", draft }));
+    let changed = false;
+    const send: typeof fetch = async (url, init) => {
+      if (url === "/api/cellar/media?captureId=" + captureId) {
+        const current = changed ? crypto.randomUUID() : version;
+        return Response.json({
+          scope: "races",
+          revision: changed ? "other" : "registration",
+          result: {
+            captureId,
+            version: current,
+            evidenceIds: [current],
+            reading: null,
+            requiresSelection: false,
+            corrections: [],
+          },
+        });
+      }
+      if (init?.method === "POST") {
+        if (scenario === "reload" && !changed) {
+          changed = true;
+          throw new Error("Disconnected");
+        }
+        changed = true;
+        return Response.json({ error: "stale" }, { status: 409 });
+      }
+      const workspace = stock(null, changed ? "other" : "registration");
+      workspace.data.locations.push(
+        { id: "garage", name: "Garage" },
+        { id: "fridge", name: "Fridge" },
+      );
+      for (const b of workspace.data.bottles) {
+        b.locationId = changed ? "fridge" : "garage";
+        b.volumeMl = changed ? 375 : 750;
+        b.bottleNumber = changed ? "17" : null;
+      }
+      return Response.json(workspace);
+    };
+    const page = render(<CellarBrowser request={send} />);
+    fireEvent.click(
+      await screen.findByText(scenario === "retake" ? "Read these photos" : "Add 1 and identify 1"),
+    );
+    if (scenario === "reload") {
+      await screen.findByText("Recover save");
+      page.unmount();
+      render(<CellarBrowser request={send} />);
+      fireEvent.click(await screen.findByText("Recover save"));
+      await screen.findByText(/Group 1.*Fridge · No. 17 · 375 mL/u);
+    } else await screen.findByText(/Group 1.*Garage · 750 mL.*Fridge · No. 17 · 375 mL/u);
+    expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "1");
+  },
+);
+
+test("a retained link stays readable after the last bottle left, without loading past stock", async () => {
+  const captureId = crypto.randomUUID();
+  const version = crypto.randomUUID();
+  const before = window.location.href;
+  window.history.replaceState(null, "", "/?captureId=" + captureId);
+  const calls: string[] = [];
+  let revision = "registration";
+  try {
+    const page = (
+      <CellarBrowser
+        request={async (url) => {
+          if (typeof url !== "string") throw new TypeError("Expected URL");
+          calls.push(url);
+          if (url === "/api/cellar?workspace=1") {
+            const workspace = stock(null, revision);
+            workspace.data.bottles = [];
+            return Response.json(workspace);
+          }
+          if (url === "/api/cellar/media?captureId=" + captureId)
+            return Response.json({
+              scope: "races",
+              revision,
+              result: {
+                captureId,
+                version,
+                evidenceIds: [version],
+                corrections: [
+                  {
+                    id: "note",
+                    text: revision === "registration" ? "Actually 2021" : "New correction",
+                  },
+                ],
+                operationId: "addition",
+                bottles: [{ id: "past", status: "consumed" }],
+                reading: null,
+                requiresSelection: false,
+              },
+            });
+          return new Response(null, { status: 413 });
+        }}
+      />
+    );
+    const view = render(page);
+    await screen.findByText(/No bottles available/u);
+    screen.getByText(/Actually 2021/u);
+    expect(screen.getByAltText("Label view 1").getAttribute("src")).toContain(version);
+    expect(screen.queryByLabelText("Quantity")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Add|Identify) [0-9]/u })).toBeNull();
+    expect(calls).toEqual(["/api/cellar?workspace=1", "/api/cellar/media?captureId=" + captureId]);
+    view.unmount();
+    revision = "changed";
+    render(page);
+    fireEvent.click(await screen.findByText("Review latest choices"));
+    await screen.findByText(/New correction/u);
+  } finally {
+    window.history.replaceState(null, "", before);
+  }
+});
+
+test("a different link never replaces a temporary photo-only draft on arrival", async () => {
+  const captureId = crypto.randomUUID();
+  const linked = crypto.randomUUID();
+  const draft = {
+    ...fresh(),
+    captureId,
+    temporary: true,
+    evidenceIds: [captureId],
+    version: captureId,
+  };
+  const original = JSON.stringify({ revision: "registration", draft });
+  sessionStorage.setItem(key, original);
+  const before = window.location.href;
+  window.history.replaceState(null, "", "/?captureId=" + linked);
+  try {
+    render(
+      <CellarBrowser
+        request={async (url) =>
+          url === "/api/cellar?workspace=1"
+            ? Response.json(stock(null))
+            : Response.json({
+                scope: "races",
+                revision: "registration",
+                result: {
+                  captureId: linked,
+                  version: linked,
+                  evidenceIds: [linked],
+                  corrections: [],
+                  requiresSelection: false,
+                  reading: null,
+                },
+              })
+        }
+      />,
+    );
+    fireEvent.click(await screen.findByText("Open linked review"));
+    await screen.findByRole("dialog");
+    expect(sessionStorage.getItem(key)).toBe(original);
+  } finally {
+    window.history.replaceState(null, "", before);
+  }
+});
+
+test("resolve an interrupted retake before checking which photos are current", async () => {
+  const captureId = crypto.randomUUID();
+  const latest = crypto.randomUUID();
+  const draft = {
+    ...fresh(),
+    captureId,
+    version: captureId,
+    evidenceIds: [captureId],
+    upload: { id: crypto.randomUUID(), extend: false, mode: "skip", purpose: "find" },
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "registration", draft }));
+  let reads = 0;
+  render(
+    <CellarBrowser
+      request={async (url) => {
+        if (url === "/api/cellar?workspace=1") return Response.json(stock(null));
+        reads += 1;
+        return Response.json({
+          scope: "races",
+          revision: "registration",
+          result: {
+            captureId,
+            version: latest,
+            evidenceIds: [latest],
+            corrections: [],
+            requiresSelection: false,
+            reading: null,
+          },
+        });
+      }}
+    />,
+  );
+  const cancel = await screen.findByText("Cancel upload");
+  expect(reads).toBe(0);
+  fireEvent.click(cancel);
+  await screen.findByText("Read these photos");
+  expect(screen.getByAltText("Label view 1").getAttribute("src")).toContain(latest);
+  expect(reads).toBe(1);
 });

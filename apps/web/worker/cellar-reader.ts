@@ -34,6 +34,8 @@ export const maximumResultBytes = 8 * 1024;
 export const maximumDatasetBytes = 512 * 1024;
 export const maximumSnapshotBytes = 2 * 1024 * 1024;
 export const maximumProgramRows = 4096;
+const maximumBrowserRows = 16384;
+const maximumBrowserBytes = 8 * 1024 * 1024;
 
 export class ProgramLimit extends Error {
   public constructor(
@@ -131,6 +133,12 @@ const publicChange = sql`json_remove(case when e.value->>'type'='bottle'
     else e.value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
     '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason','$.editRemoval.reason')`;
 
+const claimedBottleIds =
+  sql`(select json_group_array(json_extract(e.value,'$.id')) from cellar_operations o,json_each(o.effects_json) e
+             where o.site_id=cellar_evidence.site_id and o.capture_id=cellar_evidence.capture_id and json_extract(e.value,'$.captureId')=o.capture_id and json_extract(e.value,'$.type')='bottle')`
+    .mapWith(parseJson)
+    .as("bottleIds");
+
 // Never fetch a private column for an ordinary inventory or history query.
 function projection(
   db: BoozeDatabase,
@@ -208,11 +216,7 @@ function projection(
           ordinal: evidence.ordinal,
           contentType: sql`json_extract(details_json,'$.contentType')`.as("contentType"),
           sizeBytes: sql`json_extract(details_json,'$.size')`.as("sizeBytes"),
-          bottleIds:
-            sql`(select json_group_array(json_extract(e.value,'$.id')) from cellar_operations o,json_each(o.effects_json) e
-             where o.site_id=cellar_evidence.site_id and o.capture_id=cellar_evidence.capture_id and json_extract(e.value,'$.captureId')=o.capture_id and json_extract(e.value,'$.type')='bottle')`
-              .mapWith(parseJson)
-              .as("bottleIds"),
+          bottleIds: claimedBottleIds,
         })
         .from(evidence)
         .where(visible(evidence, sql`source='photo' and ready_at is not null`))
@@ -299,16 +303,7 @@ function projection(
         .where(visible(operations, isNotNull(operations.revision)))
         .orderBy(operations.revision);
     case "annotations":
-      return annotationRows(
-        db,
-        visible(
-          annotations,
-          screen
-            ? sql`withdrawn_at is null and kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
-            : undefined,
-        ),
-        complete || screen,
-      );
+      return annotationRows(db, visible(annotations), complete);
     case "assessments":
       return db
         .select({
@@ -383,7 +378,7 @@ export function cellarReader(
       audience === "archive"
         ? Number.MAX_SAFE_INTEGER - 1
         : typeof audience === "object"
-          ? 16384
+          ? maximumBrowserRows
           : maximumProgramRows;
     const queries = names.map((name) =>
       projection(
@@ -412,7 +407,7 @@ export function cellarReader(
       audience !== "archive" &&
       new TextEncoder().encode(JSON.stringify(parsed.data)).length >
         (typeof audience === "object"
-          ? 8 * 1024 * 1024
+          ? maximumBrowserBytes
           : lookupId === undefined
             ? maximumSnapshotBytes
             : maximumDatasetBytes)
@@ -482,6 +477,67 @@ export async function readBottleHistory(
   return { ...head, entries };
 }
 
+export async function browserScope(scope: PersonalCellar): Promise<string> {
+  return additionFingerprint([scope.subject, scope.siteId, scope.userId]);
+}
+
+// Scope a Stock group by one member rather than transmitting a list of IDs.
+// The tab applies any narrower search, location or saved-bottle filter.
+export async function browserPhotoLinks(
+  db: BoozeDatabase,
+  scope: PersonalCellar,
+  bottleId: string,
+  group: boolean,
+): Promise<{ scope: string; revision: string | null; data: { evidence: object[] } }> {
+  const matches = group
+    ? sql`e.value->>'id' in (
+          select b.id from cellar_bottles b join cellar_bottles target
+          on b.site_id=target.site_id and b.beverage_id=target.beverage_id
+            and b.status=target.status and b.volume_ml is target.volume_ml
+          where target.site_id=${scope.siteId} and target.id=${bottleId})`
+    : sql`e.value->>'id'=${bottleId}`;
+  // The first operation owns the claim. Later identifications can still
+  // cite the same scan. Collect all of its links once for shared photos.
+  const links = db
+    .select({ id: evidence.id, bottleIds: sql`linked.ids`.mapWith(parseJson) })
+    .from(evidence)
+    .innerJoin(
+      sql`(
+      select e.value->>'captureId' capture,
+             json_group_array(distinct e.value->>'id' order by e.value->>'id') ids
+      from cellar_operations o,json_each(o.effects_json) e
+      where o.site_id=${scope.siteId} and e.value->>'type'='bottle'
+        and e.value->>'captureId' is not null
+      group by e.value->>'captureId' having max(${matches})
+    ) linked`,
+      sql`linked.capture=${evidence.captureId}`,
+    )
+    .where(
+      and(
+        inPersonalCellar(scope, evidence.siteId),
+        sql`source='photo' and ready_at is not null and withdrawn_at is null
+        and details_json->>'removal' is null`,
+      ),
+    )
+    .orderBy(
+      sql`max(julianday(recorded_at)) over (partition by capture_id) desc`,
+      evidence.captureId,
+      evidence.sequence,
+      evidence.ordinal,
+    )
+    .limit(maximumBrowserRows + 1);
+  const [header, photos] = await db.batch([readHeader(db, scope), links]);
+  if (!header[0]) throw new HTTPException(403);
+  if (photos.length > maximumBrowserRows) throw new ProgramLimit("datasetRows");
+  if (new TextEncoder().encode(JSON.stringify(photos)).length > maximumBrowserBytes)
+    throw new ProgramLimit("datasetBytes");
+  return {
+    scope: await browserScope(scope),
+    revision: header[0].revision,
+    data: { evidence: photos },
+  };
+}
+
 export async function browserWorkspace(
   db: BoozeDatabase,
   scope: PersonalCellar,
@@ -490,19 +546,6 @@ export async function browserWorkspace(
 ): Promise<object> {
   const read = cellarReader(db, scope, undefined, { browser: true, stock });
   const names: Dataset[] = ["bottles", "locations", "beverages", "assessments"];
-  if (photos) names.push("evidence", "readings", "annotations");
-  const snapshot = await read(names);
-  // Capture corrections apply even when every bottle target was voided.
-  // Matching needs the evidence and text only, never inventory subject links.
-  const { annotations: notes, ...data } = snapshot.data;
-  return {
-    ...snapshot,
-    data: notes
-      ? {
-          ...data,
-          annotations: notes.map(({ id, kind, current, body }) => ({ id, kind, current, body })),
-        }
-      : data,
-    scope: await additionFingerprint([scope.subject, scope.siteId, scope.userId]),
-  };
+  if (photos) names.push("evidence", "readings");
+  return { ...(await read(names)), scope: await browserScope(scope) };
 }

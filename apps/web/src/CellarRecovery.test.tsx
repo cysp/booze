@@ -1,6 +1,7 @@
+import { cellarWrite } from "../shared/cellar-change.ts";
 import type { ReactNode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { CellarSession } from "./CellarSession.tsx";
 import { fresh, saved } from "./cellar-intake.ts";
 
@@ -29,10 +30,30 @@ const inventory = {
     beverages: [],
     readings: [],
     evidence: [],
-    annotations: [],
     assessments: [],
   },
 };
+const stored = {
+  ...inventory,
+  data: {
+    ...inventory.data,
+    locations: [{ id: "bar", name: "Bar" }],
+    bottles: [
+      {
+        id: "first",
+        beverageId: null,
+        locationId: null,
+        bottleNumber: null,
+        position: null,
+        volumeMl: 750,
+        status: "inStock",
+        reserved: false,
+        eligibleForAllocation: true,
+      },
+    ],
+  },
+};
+
 const key = "booze:cellar:3:personal";
 function startRecovery() {
   clerk.session.getToken.mockResolvedValue("current");
@@ -51,6 +72,15 @@ const success = {
   revision: "r4",
   results: [{ created: ["bottle-one"] }],
 };
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
 
 afterEach(() => {
   clerk.session.id = "current";
@@ -86,6 +116,40 @@ it("keeps the same pending save through failed authentication and waits for expl
   fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
   await screen.findByRole("button", { name: "Recover save" });
   expect(screen.queryByRole("button", { name: "View bottles" })).toBeNull();
+});
+
+it("retries an unknown 413 exactly and unlocks the draft on the cellar's request limit", async () => {
+  clerk.session.getToken.mockResolvedValue("current");
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(inventory))
+    .mockResolvedValueOnce(Response.json({ error: "Payload Too Large" }, { status: 413 }))
+    .mockResolvedValueOnce(
+      Response.json({ error: "limit", limit: "requestBytes" }, { status: 413 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ revision: "r4", results: [{ created: ["red"] }, { created: ["one"] }] }),
+    )
+    .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
+  const description = "x".repeat(512 * 1024);
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: description } });
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
+  await screen.findByText(/Nothing saved.*description/iu);
+  expect(send.mock.calls[2]?.[1]?.body).toBe(send.mock.calls[1]?.[1]?.body);
+  expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).pending).toBeUndefined();
+  expect(screen.getByLabelText("Description")).toHaveProperty("value", description);
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Red" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
+  await screen.findByText("Added 1 · Unplaced");
+  const writes = send.mock.calls.flatMap(([, init]) =>
+    typeof init?.body === "string" ? [cellarWrite.parse(JSON.parse(init.body))] : [],
+  );
+  expect(writes[2]?.requestId).not.toBe(writes[0]?.requestId);
+  expect(writes[2]?.actions[0]?.fields).toMatchObject({ name: "Red" });
 });
 
 it("offers retries on outages and an account switch on denial without showing the cellar", async () => {
@@ -235,25 +299,36 @@ it("preserves a rejected Stock move and the exact blocker through failed refresh
   const write = {
     requestId: crypto.randomUUID(),
     expectedRevision: "r3",
-    actions: [{ kind: "update", type: "bottle", ids: ["moved"], fields: { locationId: null } }],
+    actions: [{ kind: "update", type: "bottle", ids: ["first"], fields: { locationId: null } }],
   };
   sessionStorage.setItem(
     key,
     JSON.stringify({ revision: "r3", draft: fresh(), pending: { write, reset: false } }),
   );
+  const before = {
+    ...stored,
+    data: {
+      ...stored.data,
+      bottles: stored.data.bottles.map((b) => ({ ...b, locationId: "bar" })),
+    },
+  };
   const send = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json(inventory))
+    .mockResolvedValueOnce(Response.json(before))
     .mockResolvedValueOnce(Response.json({ error: "stale", index: 0, member: 0 }, { status: 409 }))
     .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
+    .mockResolvedValueOnce(Response.json({ ...before, revision: "r4" }));
   render(<CellarSession publishableKey="fixture" />);
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
   const retry = await screen.findByRole("button", { name: "Refresh cellar" });
   screen.getByText(/Nothing saved.*bottle 1.*Refresh failed/u);
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   fireEvent.click(retry);
-  await screen.findByText(/Nothing saved.*bottle 1\.$/u);
+  await screen.findAllByText(/Nothing saved.*bottle 1\.$/u);
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
+  expect(screen.getByLabelText("Destination")).toHaveProperty("value", "bar");
   expect(screen.queryByText(/Review the latest details before saving this addition/u)).toBeNull();
   expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
@@ -301,3 +376,123 @@ it.each([false, true])(
     expect(send).toHaveBeenCalledTimes(1);
   },
 );
+
+function staleEdit(latest = stored) {
+  clerk.session.getToken.mockResolvedValue("current");
+  return vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(stored))
+    .mockResolvedValueOnce(Response.json({ error: "stale" }, { status: 409 }))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json({ ...latest, revision: "r4" }));
+}
+
+async function retryRefresh() {
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh cellar" }));
+  await screen.findAllByText(/Nothing saved.*Review your selection again\.$/u);
+}
+
+it.each([
+  ["Move", "Destination", "bar", "Confirm move"],
+  ["Reserve", "Reserve for", "Party", "Confirm reservation"],
+])(
+  "retains a rejected %s through an interrupted refresh and requires another confirmation",
+  async (action, label, value, confirm) => {
+    const send = staleEdit()
+      .mockResolvedValueOnce(Response.json({ revision: "r5", results: [{ updated: [0] }] }))
+      .mockResolvedValueOnce(Response.json({ ...stored, revision: "r5" }));
+    render(<CellarSession publishableKey="fixture" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Unidentified/u }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: confirm }));
+    await retryRefresh();
+    expect(screen.getByLabelText(label)).toHaveProperty("value", value);
+    expect(send).toHaveBeenCalledTimes(4);
+    fireEvent.click(screen.getByRole("button", { name: confirm }));
+    await screen.findByRole("button", { name: action });
+    const writes = send.mock.calls.flatMap(([, init]) =>
+      typeof init?.body === "string" ? [cellarWrite.parse(JSON.parse(init.body))] : [],
+    );
+    expect(writes).toMatchObject([
+      { expectedRevision: "r3", actions: [{ ids: ["first"] }] },
+      { expectedRevision: "r4", actions: writes[0]?.actions },
+    ]);
+    expect(writes[0]?.requestId).not.toBe(writes[1]?.requestId);
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(screen.getByLabelText(label)).toHaveProperty("value", "");
+  },
+);
+
+async function reserveForParty() {
+  fireEvent.click(await screen.findByRole("button", { name: /Unidentified/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Reserve" }));
+  fireEvent.change(screen.getByLabelText("Reserve for"), { target: { value: "Party" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm reservation" }));
+}
+
+it("does not turn a rejected reservation into a release when someone else reserves the bottle", async () => {
+  const send = staleEdit({
+    ...stored,
+    data: { ...stored.data, bottles: stored.data.bottles.map((b) => ({ ...b, reserved: true })) },
+  });
+  render(<CellarSession publishableKey="fixture" />);
+  await reserveForParty();
+  await retryRefresh();
+  screen.getByRole("button", { name: "Release reservation" });
+  expect(screen.queryByRole("button", { name: "Confirm release" })).toBeNull();
+  expect(screen.queryByLabelText("Reserve for")).toBeNull();
+  expect(send).toHaveBeenCalledTimes(4);
+});
+
+it("keeps a rejected location name through sign-in recovery and clears it after saving", async () => {
+  clerk.session.getToken.mockResolvedValue("current");
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(stored))
+    .mockResolvedValueOnce(Response.json({ error: "stale" }, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ ...stored, revision: "r4" }))
+    .mockResolvedValueOnce(Response.json({ revision: "r5", results: [{ created: ["rack"] }] }))
+    .mockResolvedValueOnce(Response.json({ ...stored, revision: "r5" }));
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Locations" }));
+  fireEvent.change(screen.getByLabelText("New location"), { target: { value: "Rack" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create location" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByLabelText("New location")).toHaveProperty("value", "Rack");
+  expect(send).toHaveBeenCalledTimes(4);
+  fireEvent.click(screen.getByRole("button", { name: "Create location" }));
+  await screen.findByText("Saved.");
+  expect(screen.getByLabelText("New location")).toHaveProperty("value", "");
+});
+
+it("recovers a reservation even when the bottle has moved outside the location filter", async () => {
+  clerk.session.getToken.mockResolvedValue("current");
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(stored))
+    .mockResolvedValueOnce(Response.json({ error: "stale" }, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...stored,
+        revision: "r4",
+        data: {
+          ...stored.data,
+          bottles: stored.data.bottles.map((b) => ({ ...b, locationId: "bar" })),
+        },
+      }),
+    );
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Locations" }));
+  fireEvent.click(screen.getByRole("button", { name: /Unplaced/u }));
+  await reserveForParty();
+  await screen.findAllByText(/Nothing saved.*Review your selection again\.$/u);
+  expect(screen.getByLabelText("Reserve for")).toHaveProperty("value", "Party");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+  fireEvent.click(screen.getByRole("button", { name: /Unidentified/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Reserve" }));
+  expect(screen.getByLabelText("Reserve for")).toHaveProperty("value", "");
+  expect(send).toHaveBeenCalledTimes(3);
+});

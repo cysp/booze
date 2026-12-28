@@ -1,15 +1,18 @@
 // oxlint-disable import/max-dependencies -- Compose authenticated browser and MCP routes.
+import { HTTPException } from "hono/http-exception";
 import { registerPhotoImport } from "../mcp/cellar-import.ts";
 import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-media-api.ts";
 import { cellarWrite } from "../../shared/cellar-change.ts";
 
-import { ChangeError, writeChange } from "../cellar-writer.ts";
+import { ChangeError, limitError } from "../cellar-effects.ts";
+import { writeChange } from "../cellar-writer.ts";
 import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { type ClerkConfig, requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
 import { problemResponseForError } from "../api/http.ts";
 import {
   browserWorkspace,
+  browserPhotoLinks,
   readBottleHistory,
   cellarReader,
   ProgramLimit,
@@ -81,17 +84,36 @@ export function cellarRoutes(
             images: context.env.IMAGES,
           },
           request,
+          mode === "verify",
         );
       }
       if (request.method === "POST") {
         requireMutationJson(request);
-        const body = await readRequestJson(request);
+        let body: unknown;
+        try {
+          body = await readRequestJson(request);
+        } catch (cause) {
+          if (cause instanceof HTTPException && cause.status === 413)
+            throw limitError("requestBytes");
+          throw cause;
+        }
         const input = cellarWrite.safeParse(body);
         const writer = { db, scope, client: "http" as const };
         if (!input.success) throw new ChangeError("invalid");
         return context.json(await writeChange(writer, input.data));
       }
       if (context.req.query("workspace") === "1") {
+        const bottle = context.req.query("photoBottle");
+        if (bottle !== undefined) {
+          if (bottle === "") throw new ChangeError("invalid");
+          const links = await browserPhotoLinks(
+            db,
+            scope,
+            bottle,
+            context.req.query("group") === "1",
+          );
+          return context.json(mode === "verify" ? { ...links, readOnly: true } : links);
+        }
         const availability = context.req.query("availability") ?? "current";
         const exactId = context.req.query("exactId");
         if (

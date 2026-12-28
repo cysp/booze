@@ -2,18 +2,27 @@ import {
   initialFilters,
   locationFilter,
   locationLabel,
+  locationNames,
   stock,
   vintage,
   type Filters,
   type StockGroup,
 } from "./cellar-stock.ts";
 import { CellarIcon } from "./CellarIcon.tsx";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useMemo, useId, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { cellarDatasets } from "../shared/cellar.ts";
 import type { CellarAction } from "../shared/cellar-change.ts";
-import { api, media, reviewsQuery, useWorkspaceView, type Cellar } from "./useCellar.ts";
 import {
+  api,
+  media,
+  reviewsQuery,
+  useWorkspaceView,
+  usePhotoLinks,
+  type Cellar,
+} from "./useCellar.ts";
+import {
+  hasDraft,
   correctIdentity,
   distinguish,
   markings,
@@ -40,7 +49,13 @@ function save(cellar: Cellar, action: CellarAction) {
   );
 }
 function Place({ cellar, id, name }: { cellar: Cellar; id?: string; name: string }) {
-  const [value, setValue] = useState(name);
+  const edit = cellar.outcome?.rejectedEdit;
+  const [typed, setValue] = useState<string>();
+  const value =
+    typed ??
+    (edit?.type === "location" && (edit.kind === "create" ? undefined : edit.id) === id
+      ? edit.fields.name
+      : name);
   return (
     <div className="actions">
       <label>
@@ -77,12 +92,13 @@ export function Places({
   browse: (id: string | null) => void;
 }): React.ReactElement {
   const { data, revision } = cellar.workspace;
-  const [editing, edit] = useState<string>();
-  const { locations: labels, locationCounts: counts } = stock(
-    data,
-    initialFilters,
-    cellar.catalogue,
-  );
+  const [selected, edit] = useState<string>();
+  const rejected = cellar.outcome?.rejectedEdit;
+  const editing =
+    selected ??
+    (rejected?.type === "location" && rejected.kind === "update" ? rejected.id : undefined);
+  const labels = locationNames(data.locations);
+  const counts = cellar.counts.locations;
   const places = [
     ...data.locations.toSorted((a, b) => a.name.localeCompare(b.name)),
     { id: null, name: "Unplaced" },
@@ -115,6 +131,7 @@ export function Places({
                     aria-label={"Rename " + label}
                     aria-expanded={editing === id}
                     onClick={() => {
+                      cellar.discardEdit();
                       edit(editing === id ? undefined : id);
                     }}
                   >
@@ -318,7 +335,18 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
     </>
   );
 }
-type Action = "reserve" | "move";
+type Action = { kind: "move" | "reserve"; value: string };
+
+function rejectedBottle(edit: CellarAction | undefined) {
+  if (edit?.type !== "bottle" || edit.kind !== "update" || edit.ids.length !== 1) return null;
+  const { locationId, reservedFor } = edit.fields;
+  const [id] = edit.ids;
+  if (id === undefined) return null;
+  if (locationId === null || typeof locationId === "string")
+    return { id, kind: "move" as const, value: locationId ?? "" };
+  if (typeof reservedFor === "string") return { id, kind: "reserve" as const, value: reservedFor };
+  return null;
+}
 type BottleProps = Props & { b: Bottle; locations: Map<string, string>; close: () => void };
 
 function BottleAction({
@@ -328,22 +356,21 @@ function BottleAction({
   action,
   cancel,
 }: Pick<BottleProps, "cellar" | "b" | "locations"> & { action: Action; cancel: () => void }) {
-  const [place, setPlace] = useState(b.locationId ?? "");
-  const [reason, setReason] = useState("");
+  const [value, setValue] = useState(action.value);
   function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
     save(cellar, { kind: "update", type: "bottle", ids: [b.id], selection: "identified", fields });
     cancel();
   }
   return (
     <>
-      {action === "move" && (
+      {action.kind === "move" && (
         <>
           <label>
             Destination
             <select
-              value={place}
+              value={value}
               onChange={(e) => {
-                setPlace(e.target.value);
+                setValue(e.target.value);
               }}
             >
               <option value="">Unplaced</option>
@@ -356,16 +383,16 @@ function BottleAction({
           </label>
           <button
             className="primary"
-            disabled={place === (b.locationId ?? "")}
+            disabled={value === (b.locationId ?? "")}
             onClick={() => {
-              update({ locationId: place || null });
+              update({ locationId: value || null });
             }}
           >
             Confirm move
           </button>
         </>
       )}
-      {action === "reserve" &&
+      {action.kind === "reserve" &&
         (b.reserved ? (
           <button
             className="primary"
@@ -380,17 +407,17 @@ function BottleAction({
             <label>
               Reserve for
               <input
-                value={reason}
+                value={value}
                 onChange={(e) => {
-                  setReason(e.target.value);
+                  setValue(e.target.value);
                 }}
               />
             </label>
             <button
               className="primary"
-              disabled={!reason.trim()}
+              disabled={!value.trim()}
               onClick={() => {
-                update({ reservedFor: reason.trim() });
+                update({ reservedFor: value.trim() });
               }}
             >
               Confirm reservation
@@ -411,16 +438,19 @@ function BottleSheet({
   drink,
   description,
   windows,
-  photos,
 }: BottleProps & {
   description: string;
   drink: () => void;
   windows: string[];
-  photos: ReturnType<typeof useWorkspaceView>;
 }) {
   const sheet = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [action, choose] = useState<Action | null>(null);
+  const [action, choose] = useState<Action | null>(() => {
+    const edit = rejectedBottle(cellar.outcome?.rejectedEdit);
+    if (edit?.id !== b.id) return null;
+    if (edit.kind === "reserve") return b.reserved ? null : edit;
+    return edit.value === "" || locations.has(edit.value) ? edit : null;
+  });
   const release = cellar.catalogue.get(b.beverageId ?? "");
   useLayoutEffect(() => {
     const dialog = sheet.current;
@@ -465,6 +495,7 @@ function BottleSheet({
             locations={locations}
             action={action}
             cancel={() => {
+              cellar.discardEdit();
               choose(null);
             }}
           />
@@ -478,26 +509,28 @@ function BottleSheet({
                   </button>
                   <button
                     onClick={() => {
-                      choose("move");
+                      choose({ kind: "move", value: b.locationId ?? "" });
                     }}
                   >
                     Move
                   </button>
                   <button
                     onClick={() => {
-                      choose("reserve");
+                      choose({ kind: "reserve", value: "" });
                     }}
                   >
                     {b.reserved ? "Release reservation" : "Reserve"}
                   </button>
-                  <button
-                    onClick={() => {
-                      close();
-                      start(repeat([b], cellar.draft.location));
-                    }}
-                  >
-                    Add more
-                  </button>
+                  {b.beverageId !== null && (
+                    <button
+                      onClick={() => {
+                        close();
+                        start(repeat([b], cellar.draft.location));
+                      }}
+                    >
+                      Add more
+                    </button>
+                  )}
                 </div>
                 <button
                   className="correct-bottle"
@@ -511,7 +544,7 @@ function BottleSheet({
                 </button>
               </>
             )}
-            <BottlePhotos view={photos} bottles={[b]} />
+            <BottlePhotos cellar={cellar} bottles={[b]} />
             <History cellar={cellar} id={b.id} />
             <details>
               <summary>Technical details</summary>
@@ -523,14 +556,25 @@ function BottleSheet({
     </dialog>
   );
 }
-function BottlePhotos({
-  view,
-  bottles,
-}: {
-  view: ReturnType<typeof useWorkspaceView>;
-  bottles: Bottle[];
-}) {
+function BottlePhotos({ cellar, bottles }: { cellar: Cellar; bottles: Bottle[] }) {
+  const [shown, show] = useState(false);
+  const [first] = bottles;
+  const query =
+    first && shown
+      ? "photoBottle=" + encodeURIComponent(first.id) + (bottles.length > 1 ? "&group=1" : "")
+      : undefined;
+  const view = usePhotoLinks(cellar, query);
   const { data } = view;
+  if (!shown)
+    return (
+      <button
+        onClick={() => {
+          show(true);
+        }}
+      >
+        Show photos
+      </button>
+    );
   if (!data)
     return view.failed ? (
       <p role="alert">
@@ -540,10 +584,8 @@ function BottlePhotos({
       <p role="status">Checking bottle photos…</p>
     );
   const ids = new Set(bottles.map((b) => b.id));
-  const photos = data.evidence.filter(
-    (p) => !p.withdrawn && p.removal === null && p.bottleIds.some((id) => ids.has(id)),
-  );
-  if (photos.length === 0) return null;
+  const photos = data.evidence.filter((p) => p.bottleIds.some((id) => ids.has(id)));
+  if (photos.length === 0) return <p role="status">No linked photos.</p>;
   return (
     <section aria-label="Bottle photos">
       <div className="images">
@@ -552,7 +594,7 @@ function BottlePhotos({
         ))}
       </div>
       {photos.some((p) => p.bottleIds.length > 1) && (
-        <small>Shared photos may show other bottles from the same addition.</small>
+        <small>Shared photos may show other bottles from this scan.</small>
       )}
     </section>
   );
@@ -662,7 +704,6 @@ function bottlePlaces(row: StockGroup) {
     .map(([id, bottles]) => ({
       id,
       name: row.places.get(id)?.name ?? "Unplaced",
-      bottles,
       choices: distinguish(
         bottles.map((b) => ({
           id: b.id,
@@ -678,44 +719,74 @@ function bottlePlaces(row: StockGroup) {
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
+function AddMore({
+  row,
+  summaryId,
+  start,
+  workingLocation,
+}: {
+  row: StockGroup;
+  summaryId: string;
+  start: Props["start"];
+  workingLocation: string;
+}) {
+  const [first] = row.bottles;
+  if (!first || first.status !== "inStock" || first.beverageId === null) return null;
+  if (row.places.size === 1)
+    return (
+      <button
+        className="stock-repeat"
+        aria-describedby={summaryId}
+        onClick={() => {
+          start(repeat(row.bottles, workingLocation));
+        }}
+      >
+        Add more
+      </button>
+    );
+  return (
+    <select
+      className="stock-repeat"
+      aria-label="Add more"
+      aria-describedby={summaryId}
+      value=""
+      onChange={(event) => {
+        const value = event.target.value;
+        const bottles =
+          value === "other"
+            ? row.bottles
+            : row.bottles.filter((b) => locationFilter(b.locationId) === value);
+        start(repeat(bottles, workingLocation));
+      }}
+    >
+      <option value="" disabled>
+        Add more
+      </option>
+      {[...row.places]
+        .toSorted(([, a], [, b]) => a.name.localeCompare(b.name))
+        .map(([id, place]) => (
+          <option key={locationFilter(id)} value={locationFilter(id)}>
+            {place.name}
+          </option>
+        ))}
+      <option value="other">Choose in form</option>
+    </select>
+  );
+}
 function BottlePicker({
   places,
   select,
-  row,
-  add,
 }: {
   places: ReturnType<typeof bottlePlaces>;
   select: (id: string) => void;
-  row: StockGroup;
-  add: (bottles: Bottle[]) => void;
 }) {
-  const current = row.bottles[0]?.status === "inStock";
   return (
     <div className="bottle-picker" role="group" aria-label="Choose a bottle">
-      {current && (
-        <button
-          onClick={() => {
-            add(row.bottles);
-          }}
-        >
-          Add more
-        </button>
-      )}
-      {places.map(({ id, name, choices, bottles }) => (
+      {places.map(({ id, name, choices }) => (
         <div key={locationFilter(id)}>
           <div className="picker-place">
             <CellarIcon name="pin" />
             {name}
-            {current && places.length > 1 && (
-              <button
-                aria-label={"Add more in " + name}
-                onClick={() => {
-                  add(bottles);
-                }}
-              >
-                Add more here
-              </button>
-            )}
           </div>
           {choices.map((choice) => (
             <button
@@ -770,6 +841,30 @@ function stockTotal(count: number, inStock: number, availability: string) {
     : count + (count === 1 ? " bottle" : " bottles");
 }
 
+type Expanded = { id: string; selected: boolean };
+function stockSelection(
+  data: Workspace["data"],
+  groups: StockGroup[],
+  locations: Map<string, string>,
+  expanded: Expanded | null,
+) {
+  // Keep an exact, still-current edit visible even if the bottle moved
+  // out of the filtered list or is beyond the first page after recovery.
+  const activeRow = expanded && groups.find((row) => row.bottles.some((b) => b.id === expanded.id));
+  const places = activeRow ? bottlePlaces(activeRow) : [];
+  const chosen =
+    expanded?.selected === true ? data.bottles.find((b) => b.id === expanded.id) : undefined;
+  const place = places.find((p) => p.id === chosen?.locationId);
+  const choice = place?.choices.find((c) => c.id === chosen?.id);
+  const description =
+    place && choice
+      ? place.name + " · " + choice.text
+      : chosen
+        ? bottleSummary(chosen, locations.get(chosen.locationId ?? "") ?? "Unplaced")
+        : "";
+  return { activeRow, places, chosen, description };
+}
+
 export function Stock({
   cellar,
   start,
@@ -777,18 +872,34 @@ export function Stock({
   setFilters,
 }: { filters: Filters; setFilters: (next: Filters) => void } & Props): React.ReactElement {
   const { revision } = cellar.workspace;
+  const listId = useId();
   const { data, ready, status, failed, canLookup, setExact } = useStockView(cellar, filters);
-  const [expanded, expand] = useState<{ id: string; selected: boolean } | null>(null);
-  const photos = useWorkspaceView(cellar, expanded ? "photos=1" : undefined);
+  const [expanded, expand] = useState<Expanded | null>(null);
+  // Recovery or a failed refresh can unmount Stock while saving.
+  const { outcome, busy } = cellar;
+  useLayoutEffect(() => {
+    const edit = rejectedBottle(outcome?.rejectedEdit);
+    if (edit && !busy) expand({ id: edit.id, selected: true });
+  }, [outcome, busy]);
   const [limit, setLimit] = useState(30);
   const countFilters = [filters.vintage, filters.location, filters.availability].filter(
     Boolean,
   ).length;
   const [showFilters, show] = useState(!!(filters.vintage || filters.availability));
-  const { groups, count, inStock, windows, locations } = stock(data, filters, cellar.catalogue);
+  const { groups, count, inStock, windows, locations } = useMemo(
+    () => stock(data, filters, cellar.catalogue),
+    [data, filters, cellar.catalogue],
+  );
+  const { activeRow, places, chosen, description } = stockSelection(
+    data,
+    groups,
+    locations,
+    expanded,
+  );
   const scopedPlace = locationLabel(filters.location, locations);
   const candidate = cellar.catalogue.get(filters.beverageId);
   function change(patch: Partial<Filters>) {
+    cellar.discardEdit();
     expand(null);
     setLimit(30);
     setExact(false);
@@ -887,72 +998,77 @@ export function Stock({
               <span>Notes</span>
               <span>Qty</span>
             </div>
-            {groups.slice(0, limit).map((row) => {
+            {groups.slice(0, limit).map((row, index) => {
               const [first] = row.bottles;
               if (!first) return null;
-              const active = row.bottles.find((b) => b.id === expanded?.id);
+              const active = row === activeRow;
               const single = row.bottles.length === 1;
-              const places = active ? bottlePlaces(row) : [];
-              const chosen = expanded?.selected === true ? active : undefined;
-              const place = places.find((p) => p.id === chosen?.locationId);
-              const choice = place?.choices.find((c) => c.id === chosen?.id);
+              const summaryId = listId + "-" + index;
               return (
                 <div key={row.key} className="stock-row">
                   <button
+                    id={summaryId}
                     className="stock-summary"
                     aria-haspopup={single ? "dialog" : undefined}
-                    aria-expanded={single ? undefined : !!active}
+                    aria-expanded={single ? undefined : active}
                     onClick={() => {
+                      cellar.discardEdit();
                       expand(active ? null : { id: first.id, selected: single });
                     }}
                   >
                     <GroupSummary row={row} first={first} />
                   </button>
+                  {(!active || !chosen) && (
+                    <AddMore
+                      row={row}
+                      summaryId={summaryId}
+                      start={start}
+                      workingLocation={cellar.draft.location}
+                    />
+                  )}
                   {active && !single && (
                     <div className="stock-detail">
                       <BottlePicker
                         places={places}
-                        row={row}
-                        add={(bottles) => {
-                          start(repeat(bottles, cellar.draft.location));
-                        }}
                         select={(id) => {
                           expand({ id, selected: true });
                         }}
                       />
-                      {!chosen && <BottlePhotos view={photos} bottles={row.bottles} />}
+                      {!chosen && <BottlePhotos cellar={cellar} bottles={row.bottles} />}
                     </div>
-                  )}
-                  {chosen && place && choice && (
-                    <BottleSheet
-                      key={JSON.stringify([chosen.id, revision])}
-                      cellar={cellar}
-                      b={chosen}
-                      start={start}
-                      locations={locations}
-                      description={place.name + " · " + choice.text}
-                      photos={photos}
-                      windows={windows(chosen)}
-                      drink={() => {
-                        expand(null);
-                        save(cellar, {
-                          kind: "update",
-                          type: "bottle",
-                          ids: [chosen.id],
-                          selection: "identified",
-                          fields: { removal: { outcome: "consumed" } },
-                        });
-                      }}
-                      close={() => {
-                        expand(single ? null : { id: chosen.id, selected: false });
-                      }}
-                    />
                   )}
                 </div>
               );
             })}
           </div>
         ))}
+      {chosen && (
+        <BottleSheet
+          key={JSON.stringify([chosen.id, revision])}
+          cellar={cellar}
+          b={chosen}
+          start={start}
+          locations={locations}
+          description={description}
+          windows={windows(chosen)}
+          drink={() => {
+            expand(null);
+            save(cellar, {
+              kind: "update",
+              type: "bottle",
+              ids: [chosen.id],
+              selection: "identified",
+              fields: { removal: { outcome: "consumed" } },
+            });
+          }}
+          close={() => {
+            cellar.discardEdit();
+            expand(
+              activeRow && activeRow.bottles.length > 1 ? { id: chosen.id, selected: false } : null,
+            );
+          }}
+        />
+      )}
       {ready && limit < groups.length && (
         <button
           className="more-stock"
@@ -967,10 +1083,18 @@ export function Stock({
   );
 }
 
-function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: number }) {
-  const { data } = cellar.workspace;
-  const photo = data.evidence.find((e) => e.id === id);
-  const readings = data.readings.filter((r) => r.evidenceIds.includes(id));
+function PhotoTools({
+  cellar,
+  photo,
+  index,
+  readings,
+}: {
+  cellar: Cellar;
+  photo: Workspace["data"]["evidence"][number];
+  index: number;
+  readings: Workspace["data"]["readings"];
+}) {
+  const { id } = photo;
   const [impact, setImpact] = useState<string[]>();
   async function inspect() {
     try {
@@ -985,7 +1109,6 @@ function PhotoTools({ cellar, id, index }: { cellar: Cellar; id: string; index: 
       cellar.setMessage("Could not check linked readings. Try again.");
     }
   }
-  if (!photo) return null;
   return (
     <details>
       <summary>
@@ -1064,93 +1187,99 @@ export function Reviews({
   start,
   linked,
 }: Props & { linked: string | null }): React.ReactElement {
-  const { data } = cellar.workspace;
-  const targets = recordedBottles(data);
-  const unknowns = data.bottles.some((b) => b.status === "inStock" && b.beverageId === null);
   const [filter, setFilter] = useState(linked);
-  const { resume, notice, blocked } = useResume(cellar, start, reviewsQuery);
-  const submissions = Map.groupBy(data.evidence, (photo) => photo.captureId);
-  if (cellar.busy) return <p role="status">Loading reviews…</p>;
-  return (
-    <div className="panel">
-      <button
-        onClick={() => {
-          void cellar.refresh(reviewsQuery);
-        }}
-      >
-        Refresh reviews
-      </button>
-      {notice}
-      {filter !== null && (
-        <>
-          {submissions.has(filter) ? (
-            <p>Linked photo review</p>
-          ) : z.uuid().safeParse(filter).success ? (
+  const linkedId = filter === null ? undefined : z.uuid().safeParse(filter).data;
+  const autoOpen = linkedId !== undefined && !cellar.outcome && !hasDraft(cellar.draft);
+  const { resume, notice, blocked } = useResume(cellar, start, autoOpen ? linkedId : undefined);
+  const { data, failed, retry } = useWorkspaceView(
+    cellar,
+    filter === null ? reviewsQuery : undefined,
+  );
+  if (filter !== null)
+    return (
+      <div className="panel">
+        {notice}
+        {!blocked &&
+          (linkedId === undefined ? (
+            <p>This review is unavailable.</p>
+          ) : (
             <button
-              disabled={blocked}
               onClick={() => {
-                void resume(filter);
+                void resume(linkedId);
               }}
             >
               Open linked review
             </button>
-          ) : (
-            <p>This review is unavailable.</p>
-          )}
-          <button
-            onClick={() => {
-              setFilter(null);
-            }}
-          >
-            Show all photos
-          </button>
-        </>
-      )}
+          ))}
+        <button
+          disabled={blocked}
+          onClick={() => {
+            setFilter(null);
+          }}
+        >
+          Show all photos
+        </button>
+      </div>
+    );
+  if ((!data && !failed) || cellar.busy) return <p role="status">Loading reviews…</p>;
+  if (!data)
+    return (
+      <div className="panel">
+        <p role="alert">Could not load photos.</p>
+        <button onClick={retry}>Refresh reviews</button>
+      </div>
+    );
+  const targets = recordedBottles(data);
+  const unknowns = data.bottles.some((b) => b.status === "inStock" && b.beverageId === null);
+  const submissions = Map.groupBy(data.evidence, (photo) => photo.captureId);
+  const readings = Map.groupBy(data.readings, (r) => r.captureId);
+  return (
+    <div className="panel">
+      <button disabled={blocked} onClick={retry}>
+        Refresh reviews
+      </button>
+      {notice}
       {submissions.size === 0 && <p>No retained photos yet.</p>}
-      {[...submissions]
-        .filter(([id]) => filter === null || filter === id)
-        .map(([id, photos]) => {
-          let latest = "";
-          for (const photo of photos) if (photo.recordedAt > latest) latest = photo.recordedAt;
-          const { title, action } = photoReview(
-            targets.get(id),
-            photos.some((p) => !p.withdrawn),
-            unknowns,
-          );
-          const current = data.readings.find((r) => r.captureId === id && r.current);
-          return (
-            <section className="review" key={id}>
-              <h2>{title}</h2>
-              <time dateTime={latest}>Last photo added {photoTime.format(new Date(latest))}</time>
-              <p>
-                {current?.lines?.join(" · ") ??
-                  (current?.failed === true
-                    ? "Recognition failed"
-                    : current
-                      ? "Reading…"
-                      : "Photos")}
-              </p>
-              {action !== null && (
-                <button
-                  disabled={blocked}
-                  onClick={() => {
-                    void resume(id);
-                  }}
-                >
-                  {action}
-                </button>
-              )}
-              {photos.map((p, i) => (
-                <PhotoTools
-                  key={p.id + String(p.withdrawn) + String(p.removal)}
-                  cellar={cellar}
-                  id={p.id}
-                  index={i + 1}
-                />
-              ))}
-            </section>
-          );
-        })}
+      {[...submissions].map(([id, photos]) => {
+        let latest = "";
+        for (const photo of photos) if (photo.recordedAt > latest) latest = photo.recordedAt;
+        const { title, action } = photoReview(
+          targets.get(id),
+          photos.some((p) => !p.withdrawn),
+          unknowns,
+        );
+        const linkedReadings = readings.get(id) ?? [];
+        const current = linkedReadings.find((r) => r.current);
+        return (
+          <section className="review" key={id}>
+            <h2>{title}</h2>
+            <time dateTime={latest}>Last photo added {photoTime.format(new Date(latest))}</time>
+            <p>
+              {current?.lines?.join(" · ") ??
+                (current?.failed === true ? "Recognition failed" : current ? "Reading…" : "Photos")}
+            </p>
+            {action !== null && (
+              <button
+                disabled={blocked}
+                onClick={() => {
+                  void resume(id);
+                }}
+              >
+                {action}
+              </button>
+            )}
+            {photos.map((p, i) => (
+              <PhotoTools
+                key={p.id + String(p.withdrawn) + String(p.removal)}
+                cellar={cellar}
+                photo={p}
+                readings={linkedReadings.filter((r) => r.evidenceIds.includes(p.id))}
+                index={i + 1}
+              />
+            ))}
+          </section>
+        );
+      })}
     </div>
   );
 }

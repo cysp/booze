@@ -27,7 +27,6 @@ function workspace(): Workspace {
       beverages: [],
       readings: [],
       evidence: [],
-      annotations: [],
       assessments: [],
     },
   });

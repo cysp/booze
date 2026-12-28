@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
-import { inventory, reviewsQuery, useCellar, useWorkspaceView, type Cellar } from "./useCellar.ts";
+import { inventory, useCellar, useWorkspaceView, type Cellar } from "./useCellar.ts";
 import { initialFilters, locationFilter, type Filters } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
@@ -67,13 +67,11 @@ type Screen = (typeof screens)[number];
 function SaveStatus({
   cellar,
   receipt,
-  screen,
   view,
   openStock,
 }: {
   cellar: Cellar;
   receipt: React.Ref<HTMLDivElement>;
-  screen: Screen;
   view: (ids: string[]) => void;
   openStock: () => void;
 }) {
@@ -138,7 +136,7 @@ function SaveStatus({
         <button
           disabled={busy}
           onClick={() => {
-            void cellar.refresh(screen === "Photos" ? reviewsQuery : "");
+            void cellar.refresh();
           }}
         >
           Refresh cellar
@@ -173,6 +171,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   );
   const [screen, selectScreen] = useState<Screen>(() => {
     if (pending || draft.upload || cellar.refreshRequired) return "Add bottles";
+    const rejected = cellar.outcome?.rejectedEdit;
+    if (rejected) return rejected.type === "location" ? "Locations" : "Stock";
     if (linked !== null) return "Photos";
     return hasDraft(draft) ? "Add bottles" : "Stock";
   });
@@ -180,6 +180,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   const [replacement, setReplacement] = useState<Draft>();
   const [filters, setFilters] = useState<Filters>(initialFilters);
   function setScreen(next: Screen) {
+    cellar.discardEdit();
     if (next !== "Stock" && filters.ids) setFilters(initialFilters);
     selectScreen(next);
   }
@@ -217,6 +218,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       (cellar.refreshRequired ||
         unfinished(draft) ||
         draft.launch !== undefined ||
+        (draft.temporary === true && next.captureId !== undefined) ||
         (draft.find && draft.captureId !== undefined))
     ) {
       setReplacement(next);
@@ -297,11 +299,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         <strong>
           <CellarIcon name="storage" size={26} /> Booze
         </strong>
-        {!cellar.deferred && (
-          <span>
-            {workspace.data.bottles.filter((b) => b.status === "inStock").length} in stock
-          </span>
-        )}
+        {!cellar.deferred && <span>{cellar.counts.total} in stock</span>}
       </header>
       <nav aria-label="Cellar">
         {screens.map((s) => (
@@ -312,8 +310,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
-              if (s === "Photos") void cellar.refresh(reviewsQuery);
-              else if (s !== "Add bottles" && cellar.deferred) void cellar.refresh();
+              if (s !== "Add bottles" && cellar.deferred) void cellar.refresh();
             }}
           >
             {s === "Add bottles" && <CellarIcon name="plus" />}
@@ -330,7 +327,6 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       <SaveStatus
         cellar={cellar}
         receipt={receipt}
-        screen={screen}
         view={view}
         openStock={() => {
           setScreen("Stock");
@@ -345,6 +341,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             className="primary"
             onClick={() => {
               showReceipt();
+              if (!pending.reset)
+                setScreen(pending.write.actions[0]?.type === "location" ? "Locations" : "Stock");
               void cellar.submit(pending.write, pending.reset);
             }}
           >
@@ -407,10 +405,7 @@ export function CellarBrowser({ request = fetch }: { request?: typeof fetch }): 
     let active = true;
     async function open() {
       try {
-        const data = await inventory(
-          request,
-          new URLSearchParams(window.location.search).has("captureId") ? reviewsQuery : "",
-        );
+        const data = await inventory(request);
         if (active) {
           if (data.readOnly !== true) void purgeExpiredPhotos();
           setInitial(data);

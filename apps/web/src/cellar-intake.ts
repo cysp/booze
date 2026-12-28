@@ -6,34 +6,29 @@ import {
   actionSize,
   maximumActions,
   cellarWrite,
+  cellarAction,
   type CellarAction,
 } from "../shared/cellar-change.ts";
 import { capturePlan } from "../shared/cellar-capture.ts";
-import { labelRegion, note } from "../shared/cellar-facts.ts";
+import { labelRegion } from "../shared/cellar-facts.ts";
 
 export const snapshot = z.object({
   scope: z.string(),
   readOnly: z.boolean().optional(),
   revision: z.string().nullable(),
-  data: cellarDatasets
-    .pick({
-      bottles: true,
-      locations: true,
-      beverages: true,
-      assessments: true,
-      readings: true,
-      evidence: true,
-    })
-    .extend({
-      annotations: z.array(
-        z.object({ id: z.string(), kind: z.literal("note"), current: z.boolean(), body: note }),
-      ),
-    }),
+  data: cellarDatasets.pick({
+    bottles: true,
+    locations: true,
+    beverages: true,
+    assessments: true,
+    readings: true,
+    evidence: true,
+  }),
 });
 export const stockSnapshot = snapshot.extend({
-  data: snapshot.shape.data.omit({ annotations: true, readings: true, evidence: true }),
+  data: snapshot.shape.data.omit({ readings: true, evidence: true }),
 });
-export type Workspace = z.infer<typeof snapshot> & { photosLoaded?: true };
+export type Workspace = z.infer<typeof snapshot>;
 export type Bottle = CellarData["bottles"][number];
 export type Beverage = CellarData["beverages"][number];
 export type Write = z.infer<typeof cellarWrite>;
@@ -101,7 +96,7 @@ export const draftSchema = z.object({
       replaceId: z.uuid().optional(),
       purpose: z.enum(["find", "retain"]),
       localId: z.uuid().optional(),
-      competing: z.int().positive().optional(),
+      competing: z.object({ count: z.int().positive(), reviewed: z.boolean() }).optional(),
       mode: capturePlan.shape.mode,
     })
     .optional(),
@@ -314,15 +309,6 @@ export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> 
   return records;
 }
 
-// The exact review can still supply the original IDs after the photos expire.
-export function claimedIds(draft: Draft, data: Workspace["data"]): string[] | undefined {
-  if (draft.captureId === undefined) return undefined;
-  return (
-    draft.claim?.ids ??
-    data.evidence.find((e) => e.captureId === draft.captureId && e.bottleIds.length > 0)?.bottleIds
-  );
-}
-
 export function label(g: Allocation, catalogue: CatalogueDisplay): string {
   if (g.beverage === "") return identityLabels.choose;
   if (isNewBeverage(g.beverage))
@@ -430,10 +416,11 @@ export function submitDraft(
 ): Write {
   const captureId = draft.claim && draft.evidenceIds.length === 0 ? undefined : draft.captureId;
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
-  const claimed = claimedIds(draft, workspace.data) !== undefined;
-  const targets = new Map(
-    workspace.data.bottles.filter((b) => b.status === "inStock").map((b) => [b.id, b.beverageId]),
-  );
+  const claimed = draft.claim !== undefined;
+  const targets = new Map<string, string | null>();
+  if (draft.groups.some((g) => g.existing))
+    for (const b of workspace.data.bottles)
+      if (b.status === "inStock") targets.set(b.id, b.beverageId);
   const actions: CellarAction[] = [];
   for (const g of draft.groups) {
     const { existing } = g;
@@ -461,6 +448,7 @@ export const saved = z.object({
   outcome: z
     .object({
       message: z.string(),
+      rejectedEdit: cellarAction.optional(),
       ids: z.array(z.string()),
       identified: z.array(z.string()).optional(),
       undo: z.object({ id: z.string(), corrects: z.string() }).optional(),

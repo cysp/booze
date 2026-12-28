@@ -8,7 +8,7 @@ import { submitDraft, fresh, group, newBeverage, snapshot } from "../src/cellar-
 import { createdIds } from "./d1-support.ts";
 import { ChangeError, writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
-import { browserWorkspace } from "./cellar-reader.ts";
+import { browserPhotoLinks, browserWorkspace } from "./cellar-reader.ts";
 
 await test("two owner-entered releases guide the next front without seeding an ideal catalogue", async (t) => {
   const { ctx, raw, read } = fixture(t);
@@ -433,6 +433,40 @@ await test("Identify losing to Add learns the committed IDs without blocking lat
   assert.deepEqual(later.results, [{ updated: [0] }]);
   await assert.rejects(writeChange(ctx, { ...next, requestId: crypto.randomUUID() }), /stale/u);
 });
+await test("Stock links a retained scan to later identifications without changing the original claim", async (t) => {
+  const { ctx } = fixture(t);
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  let expectedRevision: string | null = "change";
+  for (const id of ["two", "three"]) {
+    const receipt = await writeChange(ctx, {
+      requestId: crypto.randomUUID(),
+      expectedRevision,
+      captureId,
+      actions: [identify([id])],
+    });
+    expectedRevision = receipt.revision;
+  }
+  for (const grouped of [false, true]) {
+    const links = await browserPhotoLinks(ctx.db, ctx.scope, "three", grouped);
+    assert.deepEqual(links.data, {
+      evidence: evidenceIds.map((id) => ({ id, bottleIds: ["three", "two"] })),
+    });
+  }
+  const { result } = await captureReview(ctx, { captureId });
+  assert.ok("bottles" in result);
+  assert.deepEqual(
+    result.bottles.map((b) => b.id),
+    ["two"],
+  );
+});
+
 await test("the first scan can identify existing stock alone or with additions and closes Add even after expiry", async (t) => {
   const { ctx, raw } = fixture(t);
   let revision: string | null = "change";

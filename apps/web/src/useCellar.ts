@@ -1,3 +1,4 @@
+import { locationNames, stockCounts } from "./cellar-stock.ts";
 import { describeReceipt } from "./cellar-receipt.ts";
 import { maximumActions, writeReceipt } from "../shared/cellar-change.ts";
 import { uploadReceipt } from "../shared/cellar-capture.ts";
@@ -10,6 +11,7 @@ import {
   savePhotos,
 } from "./capture-photo-store.ts";
 import {
+  bottleSummary,
   fresh,
   hasDraft,
   catalogueDisplay,
@@ -38,58 +40,117 @@ export function json(body: object): RequestInit {
 }
 export const reviewsQuery = "availability=all&photos=1";
 
-export async function inventory(
+async function workspaceResponse(
   request: typeof fetch,
   query = "",
   signal?: AbortSignal,
-): Promise<Workspace> {
+): Promise<unknown> {
   const response = await request(api + "?workspace=1" + (query && "&" + query), {
     cache: "no-store",
     signal: signal ?? null,
   });
   if (!response.ok) throw new Error("Cellar unavailable.");
-  const body: unknown = await response.json();
-  if (query === reviewsQuery || query === "photos=1")
-    return { ...snapshot.parse(body), photosLoaded: true };
+  return response.json();
+}
+export async function inventory(
+  request: typeof fetch,
+  query = "",
+  signal?: AbortSignal,
+): Promise<Workspace> {
+  const body = await workspaceResponse(request, query, signal);
+  if (query === reviewsQuery || query === "photos=1") return snapshot.parse(body);
   const base = stockSnapshot.parse(body);
-  return { ...base, data: { ...base.data, evidence: [], readings: [], annotations: [] } };
+  return { ...base, data: { ...base.data, evidence: [], readings: [] } };
+}
+
+const photoLinks = snapshot.extend({
+  data: z.object({
+    evidence: z.array(
+      snapshot.shape.data.shape.evidence.element.pick({ id: true, bottleIds: true }),
+    ),
+  }),
+});
+async function loadLinks(request: typeof fetch, query: string, signal: AbortSignal) {
+  return photoLinks.parse(await workspaceResponse(request, query, signal));
+}
+type ViewContext = Pick<Cellar, "workspace" | "request"> &
+  Partial<Pick<Cellar, "revision" | "refresh">>;
+type ViewHeader = Pick<Workspace, "scope" | "revision" | "readOnly">;
+export function sameWorkspace(
+  workspace: Workspace,
+  next: ViewHeader,
+  revision = workspace.revision,
+): boolean {
+  return (
+    next.scope === workspace.scope &&
+    next.readOnly === workspace.readOnly &&
+    next.revision === revision
+  );
+}
+type View<T> = { data?: T; failed: boolean; retry: () => void };
+export function useWorkspaceView(
+  cellar: ViewContext,
+  query: string | undefined,
+): View<Workspace["data"]> {
+  return useView(cellar, query, inventory);
+}
+export function useCaptureReview(cellar: Cellar): {
+  loading: boolean;
+  failed: boolean;
+  corrections: CaptureContext["corrections"] | undefined;
+} {
+  const { draft, capture, restoreReview } = cellar;
+  const known = capture?.captureId === draft.captureId;
+  const requested =
+    known ||
+    cellar.pending ||
+    cellar.refreshRequired ||
+    cellar.stale ||
+    (draft.upload && draft.upload.competing?.reviewed !== true)
+      ? undefined
+      : draft.captureId;
+  const context = useView(cellar, requested, loadReview);
+  useLayoutEffect(() => {
+    if (context.data) restoreReview(context.data);
+  }, [context.data, restoreReview]);
+  const loading = requested !== undefined && !context.failed;
+  return { loading, failed: context.failed, corrections: known ? capture?.corrections : undefined };
+}
+export function usePhotoLinks(
+  cellar: Cellar,
+  query: string | undefined,
+): View<z.infer<typeof photoLinks>["data"]> {
+  return useView(cellar, query, loadLinks);
 }
 
 // Keep optional views local to their consumer. A late response for a previous
 // selection or inventory revision must never replace the current selection.
-export function useWorkspaceView(
-  {
-    workspace,
-    request,
-    revision = workspace.revision,
-    refresh,
-  }: Pick<Cellar, "workspace" | "request"> & Partial<Pick<Cellar, "revision" | "refresh">>,
+function useView<T>(
+  { workspace, request, revision = workspace.revision, refresh }: ViewContext,
   query: string | undefined,
-  selection = "",
-): { data?: Workspace["data"]; failed: boolean; retry: () => void } {
+  load: (
+    request: typeof fetch,
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<ViewHeader & { data: T }>,
+): View<T> {
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<{
     workspace: Workspace;
     query: string;
-    selection: string;
     changed?: boolean;
-    data?: Workspace["data"];
+    data?: T;
   }>();
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     async function open(params: string) {
-      const key = { workspace, query: params, selection };
+      const key = { workspace, query: params };
       try {
-        const next = await inventory(request, params, signal);
+        const next = await load(request, params, signal);
         if (signal.aborted) return;
-        if (
-          next.scope !== workspace.scope ||
-          next.revision !== revision ||
-          next.readOnly !== workspace.readOnly
-        )
-          setView({ ...key, changed: true });
-        else setView({ ...key, data: next.data });
+        if (sameWorkspace(workspace, next, revision)) setView({ ...key, data: next.data });
+        else setView({ ...key, changed: true });
       } catch {
         if (!signal.aborted) setView(key);
       }
@@ -99,7 +160,7 @@ export function useWorkspaceView(
     return () => {
       controller.abort();
     };
-  }, [workspace, request, query, selection, revision, attempt]);
+  }, [workspace, request, query, revision, attempt, load]);
   function retry() {
     if (view?.changed === true) {
       if (refresh) void refresh();
@@ -109,9 +170,10 @@ export function useWorkspaceView(
     setView(undefined);
     setAttempt((n) => n + 1);
   }
-  if (view?.workspace !== workspace || view.query !== query || view.selection !== selection)
-    return { failed: false, retry };
-  return view.data ? { data: view.data, failed: false, retry } : { failed: true, retry };
+  if (view?.workspace !== workspace || view.query !== query) return { failed: false, retry };
+  return view.data === undefined
+    ? { failed: true, retry }
+    : { data: view.data, failed: false, retry };
 }
 
 const rejection = z.object({
@@ -128,6 +190,21 @@ const rejection = z.object({
     .optional(),
 });
 
+async function rejectedWrite(response: Response) {
+  if (response.status >= 500) throw new Error("Unknown result");
+  const problem = rejection.parse(await response.json());
+  // A generic proxy rejection does not settle an earlier uncertain delivery.
+  if (response.status === 413 && (problem.error !== "limit" || problem.limit === undefined))
+    throw new Error("Unknown limit");
+  return problem;
+}
+
+async function staleSelection(response: Response) {
+  return (
+    response.status === 409 && rejection.safeParse(await response.json()).data?.error === "stale"
+  );
+}
+
 function limitMessage(limit: string | undefined) {
   switch (limit ?? "") {
     case "actions":
@@ -136,6 +213,8 @@ function limitMessage(limit: string | undefined) {
       );
     case "mutations":
       return "Use at most " + maximumActions + " changes, including links to notes.";
+    case "requestBytes":
+      return "The request is too large. Shorten the description or save fewer changes together.";
     case "effectBytes":
       return "The history for these changes is too large. Try fewer bottles or shorter notes.";
     case "receiptBytes":
@@ -201,11 +280,15 @@ function rejectionOutcome(
 
 const launch = z.object({ readingId: z.uuid() });
 class MissingCapture extends Error {}
+const browserReview = resumed.extend({
+  corrections: z.array(z.object({ id: z.string(), text: z.string() })),
+});
+type CaptureContext = Pick<z.infer<typeof browserReview>, "captureId" | "corrections">;
 export async function loadReview(
   request: typeof fetch,
   captureId: string,
   signal?: AbortSignal,
-): Promise<{ revision: string | null; result: z.infer<typeof resumed> }> {
+): Promise<ViewHeader & { data: z.infer<typeof browserReview> }> {
   const response = await request(media + "?captureId=" + captureId, {
     cache: "no-store",
     signal: signal ?? null,
@@ -217,10 +300,15 @@ export async function loadReview(
     throw new MissingCapture();
   if (!response.ok) throw new Error("Review unavailable");
   const body = z
-    .object({ revision: z.string().nullable(), result: resumed })
+    .object({
+      scope: z.string(),
+      readOnly: z.boolean().optional(),
+      revision: z.string().nullable(),
+      result: browserReview,
+    })
     .parse(await response.json());
   if (body.result.captureId !== captureId) throw new Error("Different capture");
-  return body;
+  return { scope: body.scope, readOnly: body.readOnly, revision: body.revision, data: body.result };
 }
 // Only unfinished choices depend on the revision the owner saw.
 function atRevision(session: Session, revision: string | null) {
@@ -228,24 +316,52 @@ function atRevision(session: Session, revision: string | null) {
     ? session
     : { ...session, revision };
 }
-function changedChoices(draft: Draft, previous: Workspace, latest: Workspace) {
+function selectionSummary(workspace: Workspace) {
+  const names = locationNames(workspace.data.locations);
+  return (id: string) => {
+    const b = workspace.data.bottles.find((bottle) => bottle.id === id);
+    return (
+      b && {
+        text: bottleSummary(b, names.get(b.locationId ?? "") ?? "Unplaced"),
+        reserved: b.reserved,
+      }
+    );
+  };
+}
+function changedChoices({ draft, revision }: Session, original: Workspace, latest: Workspace) {
+  const previous = original.revision === revision ? original : undefined;
   const messages = new Set<string>();
-  for (const group of draft.groups) {
+  const beforeBottle = previous && selectionSummary(previous);
+  const afterBottle = selectionSummary(latest);
+  for (const [index, group] of draft.groups.entries()) {
     const id = group.beverage;
-    const before = previous.data.beverages.find((v) => v.id === id);
+    const before = previous?.data.beverages.find((v) => v.id === id);
     const after = latest.data.beverages.find((v) => v.id === id);
+    if (!previous && after) messages.add("Group " + (index + 1) + " · Check “" + after.name + "”.");
     if (before && JSON.stringify(before) !== JSON.stringify(after)) {
       messages.add(
         after
-          ? "Catalogue entry changed. Check " + after.name + "."
+          ? "Catalogue entry changed to “" + after.name + "” during refresh."
           : "A selected beverage was removed.",
       );
     }
     for (const bottleId of group.existing?.selected ?? []) {
-      const old = previous.data.bottles.find((b) => b.id === bottleId);
-      const updated = latest.data.bottles.find((b) => b.id === bottleId);
-      if (updated?.reserved === true && old?.reserved !== true)
-        messages.add("A selected bottle is now reserved.");
+      const from = beforeBottle?.(bottleId);
+      const to = afterBottle(bottleId);
+      if (!to || from?.text === to.text) continue;
+      const groupLabel = "Group " + (index + 1) + " · ";
+      if (from) {
+        const event = to.reserved && !from.reserved ? "was reserved" : "changed";
+        messages.add(
+          groupLabel +
+            "Selected bottle " +
+            event +
+            " during refresh. " +
+            from.text +
+            " → " +
+            to.text,
+        );
+      } else messages.add(groupLabel + "Check selected bottle · " + to.text);
     }
   }
   return [...messages];
@@ -259,7 +375,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   );
   const deferred = refreshState !== "current";
   const preparing = refreshState === "preparing";
-  const [freshCapture, setFreshCapture] = useState<string>();
+  const [capture, setCapture] = useState<CaptureContext>();
+  const counts = useMemo(() => stockCounts(workspace.data.bottles), [workspace.data.bottles]);
   const catalogue = useMemo(
     () => catalogueDisplay(workspace.data.beverages),
     [workspace.data.beverages],
@@ -329,14 +446,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       lock.current = false;
     }
   }
-  async function reload(query = "") {
+  async function reload() {
     requireActive();
-    const next = await inventory(request, query);
+    const next = await inventory(request);
     requireActive();
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     const updated = atRevision(current.current, next.revision);
     if (updated !== current.current) persist(updated, updated.outcome);
-    setFreshCapture(undefined);
+    setCapture(undefined);
     setWorkspace(next);
     setRefreshState("current");
     return next;
@@ -356,30 +473,53 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       { ...saved, draft: withoutPhotos({ ...saved.draft, refreshRequired: undefined }) },
       {
         message:
+          (saved.draft.refreshRequired === true && saved.outcome
+            ? saved.outcome.message + " "
+            : "") +
           "Photos no longer available. Your edits are still here. Check any choices that used those photos.",
         ids: [],
       },
     );
     return true;
   }
+  async function currentReview(id: string, refreshed?: Workspace) {
+    const body = await loadReview(request, id);
+    requireActive();
+    // A media conflict can also reveal newer stock. Only carry forward
+    // choices we could compare, never an outstanding inventory request.
+    const latest = refreshed ?? (body.revision === workspace.revision ? workspace : await reload());
+    if (!sameWorkspace(latest, body)) throw new Error("Cellar changed during review");
+    const saved = current.current;
+    const detail =
+      !refreshed && latest !== workspace ? changedChoices(saved, workspace, latest) : [];
+    if (
+      !refreshed &&
+      latest !== workspace &&
+      !saved.pending &&
+      saved.revision === workspace.revision &&
+      detail.length === 0
+    )
+      persist({ ...saved, revision: latest.revision }, saved.outcome);
+    setCapture(body.data);
+    return { selection: body.data, detail };
+  }
   async function refreshRejected() {
     const rejected = current.current;
     const { captureId } = rejected.draft;
     try {
       const latest = await reload();
-      let next = rejected.draft;
-      // Photo changes alone do not advance the revision. Reopen the selection
-      // together with stock before letting Save accept the refreshed facts.
-      if (captureId !== undefined) {
-        const body = await loadReview(request, captureId);
-        if (body.revision !== latest.revision) throw new Error("Cellar changed during review");
-        next = reopen(next, body.result);
-      }
-      const detail = changedChoices(rejected.draft, workspace, latest);
+      // Record the comparison while the original workspace is still known.
+      // A failed photo refresh or a reload must not erase these warnings.
+      const detail = changedChoices(rejected, workspace, latest);
       const outcome = rejected.outcome && {
         ...rejected.outcome,
         message: [rejected.outcome.message, ...detail].join(" "),
       };
+      if (captureId !== undefined && detail.length > 0) persist(rejected, outcome);
+      const next =
+        captureId === undefined
+          ? rejected.draft
+          : reopen(rejected.draft, (await currentReview(captureId, latest)).selection);
       persist(
         { ...rejected, revision: latest.revision, draft: { ...next, refreshRequired: undefined } },
         outcome,
@@ -387,12 +527,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       setMessage(outcome?.message ?? "");
     } catch (error) {
       if (recoverMissing(error, captureId)) return;
-      setMessage((rejected.outcome?.message ?? "") + " Refresh failed. Your edits are still here.");
+      setMessage(
+        (current.current.outcome?.message ?? "") + " Refresh failed. Your edits are still here.",
+      );
     }
   }
-  async function refreshWorkspace(query = "") {
+  async function refreshWorkspace() {
     try {
-      await reload(query);
+      await reload();
       setMessage(current.current.outcome?.message ?? "");
     } catch {
       setRefreshState("failed");
@@ -410,9 +552,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       persist({ ...session, pending: { write, reset } });
       const response = await request(api, json(write));
       if (!response.ok) {
-        const result = rejection.safeParse(await response.json());
-        if (!result.success || response.status >= 500) throw new Error("Unknown result");
-        const { error, winner } = result.data;
+        const problem = await rejectedWrite(response);
+        const { error, winner } = problem;
         const claim = winner
           ? { operationId: winner.operationId, ids: winner.bottleIds }
           : draft.claim;
@@ -422,7 +563,12 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             pending: undefined,
             draft: reset && error !== "limit" ? { ...draft, claim, refreshRequired: true } : draft,
           },
-          rejectionOutcome(result.data, write),
+          {
+            ...rejectionOutcome(problem, write),
+            // Keep only the editable action with the owner-scoped message.
+            // A definitive conflict never reuses its previous request key.
+            rejectedEdit: !reset && error === "stale" ? write.actions[0] : undefined,
+          },
         );
         if (error === "limit") return;
         if (reset) await refreshRejected();
@@ -463,33 +609,44 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     if (next.upload) {
       const upload = next.upload;
       const { id, extend, mode, localId = id, replaceId, purpose } = upload;
-      if (upload.competing !== undefined) return;
+      const reviewConflict = async (captureId: string, count: number) => {
+        const { selection, detail } = await currentReview(captureId);
+        if (current.current.draft.upload?.id !== id) return;
+        persist({
+          ...current.current,
+          draft: {
+            ...current.current.draft,
+            ...reviewedViews(selection),
+            upload: { ...upload, competing: { count, reviewed: true } },
+          },
+        });
+        setMessage(
+          [
+            "Photos changed elsewhere. Your selected files are still on this device.",
+            ...detail,
+          ].join(" "),
+        );
+      };
+      if (upload.competing) {
+        const { count, reviewed } = upload.competing;
+        const { captureId } = next;
+        if (!reviewed && captureId !== undefined)
+          await run(async () => reviewConflict(captureId, count));
+        return;
+      }
       const rejected = async (response: Response, count: number) => {
-        if (
-          response.status === 409 &&
-          next.captureId !== undefined &&
-          rejection.safeParse(await response.json()).data?.error === "stale"
-        ) {
-          const { result } = await loadReview(request, next.captureId);
-          requireActive();
-          if (
-            (result.requiresSelection ||
-              (result.version !== undefined && result.version !== next.version)) &&
-            current.current.draft.upload?.id === id
-          ) {
-            // A withdrawal can invalidate the selection without changing its
-            // version. Keep local files until the owner chooses how to proceed.
-            persist({
-              ...current.current,
-              draft: {
-                ...current.current.draft,
-                ...reviewedViews(result),
-                upload: { ...upload, competing: count },
-              },
-            });
-            setMessage("Photos changed elsewhere. Your selected files are still on this device.");
-            return;
-          }
+        if (next.captureId !== undefined && (await staleSelection(response))) {
+          // This transfer was definitively rejected. If review is interrupted,
+          // only refresh the selection, never send these files again on retry.
+          persist({
+            ...current.current,
+            draft: {
+              ...current.current.draft,
+              upload: { ...upload, competing: { count, reviewed: false } },
+            },
+          });
+          await reviewConflict(next.captureId, count);
+          return;
         }
         setMessage(
           purpose === "find" && response.status === 400
@@ -544,7 +701,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       const acknowledge = (ack: z.infer<typeof uploadReceipt>) => {
         // A just-created capture cannot have earlier corrections at this revision.
         // Resume and recovery must still load them.
-        if (files && next.captureId === undefined) setFreshCapture(ack.captureId);
+        if (files && next.captureId === undefined)
+          setCapture({ captureId: ack.captureId, corrections: [] });
         const readingId = ack.selection?.readingId ?? undefined;
         const version = ack.selection?.version;
         persist({
@@ -589,10 +747,16 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         }
         requireActive();
         const ack = await deliver();
-        if (!ack) return;
+        if (!ack) {
+          if (!current.current.draft.upload?.competing) setCapture(undefined);
+          return;
+        }
         if (current.current.draft.upload?.id !== id) return;
         acknowledge(ack);
       } catch (error) {
+        // A lost response can leave a historical receipt. Recheck the live
+        // selection once the owner resolves or cancels this upload.
+        setCapture(undefined);
         if (error instanceof PhotoSelectionUnavailable) {
           setMessage(
             "Local photos unavailable. Retry to check the upload receipt or cancel to choose again.",
@@ -621,7 +785,12 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           }),
         );
         if (!response.ok) {
-          setMessage("Check the latest photo review before retrying.");
+          if (next.captureId !== undefined && (await staleSelection(response))) {
+            await refreshPhotos(
+              { ...next, launch: undefined, predecessor: undefined },
+              next.captureId,
+            );
+          } else setMessage("Check the latest photo review before retrying.");
           return;
         }
         const { readingId } = launch.parse(await response.json());
@@ -638,21 +807,35 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       }
     });
   }
+  async function refreshPhotos(local: Draft, captureId: string) {
+    const notice = "Check the latest photos and readings before trying again.";
+    try {
+      const { selection, detail } = await currentReview(captureId);
+      recordOutcome(
+        { ...current.current, draft: reopen(local, selection) },
+        { message: [notice, ...detail].join(" "), ids: [] },
+      );
+    } catch (error) {
+      if (!recoverMissing(error, captureId))
+        recordOutcome(
+          { ...current.current, draft: { ...local, refreshRequired: true } },
+          { message: notice + " Refresh failed.", ids: [] },
+        );
+    }
+  }
   async function decide(body: object, next: Draft) {
     await run(async () => {
       const response = await request(media, json(body));
       if (!response.ok) {
-        setMessage("Check the latest photos and readings before trying again.");
-        if ("photoId" in body) await reload(reviewsQuery);
-        else if (draft.captureId !== undefined) {
-          const latest = await loadReview(request, draft.captureId);
-          persist({ ...session, draft: reopen(draft, latest.result) });
-        }
+        if ("photoId" in body) {
+          await reload();
+          setMessage("Check the latest photos and readings before trying again.");
+        } else if (draft.captureId !== undefined) await refreshPhotos(draft, draft.captureId);
         return;
       }
       persist({ ...session, draft: next });
       if ("photoId" in body) {
-        await reload(reviewsQuery);
+        await reload();
         setMessage("Evidence updated.");
       } else setMessage("Photos saved.");
     });
@@ -663,16 +846,29 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   }
   return {
     workspace,
+    counts,
     catalogue,
     draft,
     pending,
+    discardEdit: () => {
+      const saved = current.current;
+      if (saved.outcome?.rejectedEdit)
+        persist(saved, { ...saved.outcome, rejectedEdit: undefined });
+    },
     busy,
     uploading,
     previews,
     outcome: session.outcome,
     deferred,
     preparing,
-    freshCapture,
+    capture,
+    setCapture,
+    restoreReview: (selection) => {
+      const saved = current.current;
+      if (saved.pending || saved.draft.captureId !== selection.captureId) return;
+      persist({ ...saved, draft: reopen(saved.draft, selection) }, saved.outcome);
+      setCapture(selection);
+    },
     revision: deferred ? session.revision : workspace.revision,
     refreshRequired,
     message,
@@ -686,22 +882,25 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setMessage,
     stale: !deferred && session.revision !== workspace.revision,
     refreshFailed: refreshState === "failed",
-    refresh: async (query = ""): Promise<void> =>
-      run(refreshRequired ? refreshRejected : async () => refreshWorkspace(query)),
+    refresh: async (): Promise<void> => run(refreshRequired ? refreshRejected : refreshWorkspace),
   };
 }
 export type Cellar = {
   workspace: Workspace;
+  counts: ReturnType<typeof stockCounts>;
   catalogue: CatalogueDisplay;
   draft: Draft;
   pending: Session["pending"];
+  discardEdit: () => void;
   busy: boolean;
   uploading: boolean;
   previews: string[];
   outcome: Session["outcome"];
   deferred: boolean;
   preparing: boolean;
-  freshCapture: string | undefined;
+  capture: CaptureContext | undefined;
+  setCapture: (capture: CaptureContext) => void;
+  restoreReview: (review: z.infer<typeof browserReview>) => void;
   refreshFailed: boolean;
   revision: string | null;
   message: string;
@@ -715,7 +914,7 @@ export type Cellar = {
   decide: (body: object, next: Draft) => Promise<void>;
   request: typeof fetch;
   setMessage: (text: string) => void;
-  refresh: (query?: string) => Promise<void>;
+  refresh: () => Promise<void>;
 };
 
 async function discard(id: string) {

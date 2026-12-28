@@ -68,20 +68,33 @@ const workspace: Workspace = {
     ],
     assessments: [],
     readings: [],
-    annotations: [],
   },
 };
-function reply(data: Workspace["data"], url: RequestInfo | URL) {
-  if (typeof url === "string" && url.includes("?captureId="))
-    return Response.json({
-      revision: "r1",
-      result: {
-        captureId,
-        evidenceIds: data.evidence.map((e) => e.id),
-        requiresSelection: false,
-        reading: null,
-      },
+function reviewResponse(result: object, revision = "r1") {
+  return Response.json({
+    scope: workspace.scope,
+    revision,
+    result: {
+      captureId,
+      corrections: [],
+      evidenceIds: [],
+      requiresSelection: false,
+      reading: null,
+      ...result,
+    },
+  });
+}
+function reply(data: Workspace["data"], url: RequestInfo | URL, selection: object = {}) {
+  if (typeof url === "string" && url.includes("?captureId=")) {
+    const photos = data.evidence.filter((e) => e.captureId === captureId);
+    const ids = photos[0]?.bottleIds ?? [];
+    return reviewResponse({
+      evidenceIds: photos.map((e) => e.id),
+      operationId: ids.length > 0 ? "first" : undefined,
+      bottles: ids.map((id) => ({ id })),
+      ...selection,
     });
+  }
   return Response.json({ ...workspace, data });
 }
 const request = async (url: RequestInfo | URL) => reply(workspace.data, url);
@@ -311,24 +324,39 @@ test("opening the same photo review resumes edits, and switching reviews cannot 
 test("Stock filters count the matching bottles and show only retained images linked to the selection", async () => {
   const [photo] = workspace.data.evidence;
   if (!photo) throw new Error("Missing test photo");
-  const evidence = [
-    photo,
-    { ...photo, id: crypto.randomUUID(), withdrawn: true },
-    { ...photo, id: crypto.randomUUID(), removal: "pending" },
-    { ...photo, id: crypto.randomUUID(), bottleIds: ["bottle_402"] },
-  ];
+  const linked = [photo, { ...photo, id: crypto.randomUUID(), bottleIds: ["bottle_402"] }];
+  const calls: string[] = [];
   render(
     <CellarBrowser
-      request={async () => Response.json({ ...workspace, data: { ...workspace.data, evidence } })}
+      request={async (url) => {
+        if (typeof url !== "string") throw new TypeError("Expected a URL");
+        calls.push(url);
+        if (url === "/api/cellar?workspace=1") return Response.json(workspace);
+        const evidence =
+          url === "/api/cellar?workspace=1&photoBottle=bottle_401&group=1" ? linked : [photo];
+        return Response.json({
+          scope: workspace.scope,
+          revision: workspace.revision,
+          data: { evidence },
+        });
+      }}
     />,
   );
   await screen.findByRole("heading", { name: "Stock" });
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
+  expect(calls).toEqual(["/api/cellar?workspace=1"]);
+  fireEvent.click(screen.getByRole("button", { name: "Show photos" }));
   expect(await screen.findAllByRole("img")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" }));
-  expect(screen.getByRole("img").getAttribute("src")).toBe(
+  fireEvent.click(screen.getByRole("button", { name: "Show photos" }));
+  expect((await screen.findByRole("img")).getAttribute("src")).toBe(
     "/api/cellar/media?size=preview&evidenceId=" + photo.id,
   );
+  expect(calls).toEqual([
+    "/api/cellar?workspace=1",
+    "/api/cellar?workspace=1&photoBottle=bottle_401&group=1",
+    "/api/cellar?workspace=1&photoBottle=bottle_403",
+  ]);
   expect(screen.getByRole("link").getAttribute("href")).toBe(
     "/api/cellar/media?size=original&evidenceId=" + photo.id,
   );
@@ -481,7 +509,6 @@ test("Locations opens the complete in-stock set by ID, including empty and unpla
   expect(calls).toEqual([
     "/api/cellar?workspace=1",
     "/api/cellar?workspace=1&exactId=%20bottle_401%20",
-    "/api/cellar?workspace=1&photos=1",
   ]);
 });
 
@@ -563,9 +590,9 @@ test("a recognised photo opens its exact release even when the producer includes
   render(
     <CellarBrowser
       request={async (url) =>
-        Response.json(
-          typeof url === "string" && url.includes("readingId=") ? reading : { ...workspace, data },
-        )
+        typeof url === "string" && url.includes("readingId=")
+          ? Response.json(reading)
+          : reply(data, url, { reading: { id: readingId } })
       }
     />,
   );
@@ -586,16 +613,60 @@ test("a claimed photo never offers voided bottles for identification or re-addit
     locationId: null,
   }));
   const data = { ...workspace.data, bottles };
-  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  render(<CellarBrowser request={async (url) => reply(data, url)} />);
   await screen.findByText(/No bottles available to identify/u);
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByLabelText("Quantity")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Add \d/u })).toBeNull();
   screen.getByText(/No bottles available to identify/u);
-  expect(() => submitDraft(draft, { ...workspace, data })).toThrow(/Select the exact bottles/u);
+  expect(() => submitDraft(restore(workspace, key).draft, { ...workspace, data })).toThrow(
+    /Select the exact bottles/u,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Photos" }));
   await screen.findByText(/No bottles available to identify/u);
   expect(screen.queryByRole("button", { name: /Identify|Review addition/u })).toBeNull();
+});
+
+test("a claimed scan with no eligible bottles still lets the owner cancel a retake", async () => {
+  const upload = {
+    id: crypto.randomUUID(),
+    extend: true,
+    mode: "skip",
+    purpose: "find",
+    competing: { count: 1, reviewed: true },
+  };
+  const draft = { ...fresh(), captureId, claim: { operationId: "first", ids: bottleIds }, upload };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const data = { ...workspace.data, bottles: [] };
+  render(<CellarBrowser request={async (url) => reply(data, url)} />);
+  const cancel = await screen.findByRole("button", { name: "Cancel upload" });
+  expect(screen.getByAltText("Label view 1").getAttribute("src")).toContain(data.evidence[0]?.id);
+  fireEvent.click(cancel);
+  await screen.findByText(/No bottles available to identify/u);
+  fireEvent.click(screen.getByRole("button", { name: "Next bottle" }));
+  await screen.findByLabelText("Quantity");
+});
+
+test("a temporary retake can still be kept after the last original bottle is voided", async () => {
+  const draft = {
+    ...fresh(),
+    captureId,
+    claim: { operationId: "first", ids: bottleIds },
+    evidenceIds: workspace.data.evidence.map((e) => e.id),
+    temporary: true,
+    version: crypto.randomUUID(),
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const data = { ...workspace.data, bottles: [] };
+  render(
+    <CellarBrowser
+      request={async (url) => reply(data, url, { temporary: true, version: draft.version })}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Keep these photos" }));
+  await screen.findByText("Photos saved.");
+  screen.getByText(/No bottles available to identify/u);
+  expect(screen.queryByLabelText("Quantity")).toBeNull();
 });
 
 test("a competing addition leaves an unidentified draft waiting for a real identity", async () => {
@@ -638,7 +709,7 @@ test("a restored photo draft cannot write a voided bottle, even on a mixed captu
   };
   expect(() => submitDraft(draft, { ...workspace, data })).toThrow(/unavailable/u);
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  render(<CellarBrowser request={async (url) => reply(data, url)} />);
   const clear = await screen.findByRole("button", { name: "Clear unavailable selections" });
   expect(await screen.findAllByRole("checkbox")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Identify 1 bottle" })).toHaveProperty(
@@ -761,15 +832,11 @@ test("withdrawn views allow identification without offering an impossible reread
     <CellarBrowser
       request={async (url) =>
         typeof url === "string" && url.includes("?captureId=")
-          ? Response.json({
-              revision: "r1",
-              result: {
-                captureId,
-                evidenceIds: [],
-                version: crypto.randomUUID(),
-                requiresSelection: true,
-                reading: null,
-              },
+          ? reviewResponse({
+              captureId,
+              evidenceIds: [],
+              version: crypto.randomUUID(),
+              requiresSelection: true,
             })
           : Response.json({ ...workspace, data })
       }
@@ -804,19 +871,26 @@ test("offer a specific second view only while the year can still settle the choi
       { name, uncertainties: [], regions: [{ image_index: 1, x: 0, y: 0, width: 85, height: 85 }] },
     ],
   };
+  const writes: CellarChange[] = [];
   function open(evidenceIds: string[], find = false) {
     const draft = { ...fresh(), captureId, readingId, version, evidenceIds, find };
     sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
     const reading = { captureId, readingId, evidenceIds, current: true, failed: false, result };
     return render(
       <CellarBrowser
-        request={async (url) =>
-          Response.json(
+        request={async (url, init) => {
+          if (typeof init?.body === "string") {
+            writes.push(cellarWrite.parse(JSON.parse(init.body)));
+            return Response.json({ revision: "saved", results: [{ created: ["new"] }] });
+          }
+          if (typeof url === "string" && url.includes("captureId="))
+            return reviewResponse({ evidenceIds, version, reading: { id: readingId } });
+          return Response.json(
             typeof url === "string" && url.includes("readingId=")
               ? reading
               : { ...workspace, data },
-          )
-        }
+          );
+        }}
       />,
     );
   }
@@ -939,6 +1013,12 @@ function openSixPack(
       <CellarBrowser
         request={async (url, init) => {
           if (init?.method === "POST") writes.push(init.body);
+          if (typeof url === "string" && url.includes("captureId="))
+            return reviewResponse({
+              evidenceIds: label.evidenceIds,
+              version: label.evidenceIds[0],
+              reading: { id: label.readingId },
+            });
           return Response.json(
             typeof url === "string" && url.includes("readingId=") ? label : empty,
           );
@@ -1152,23 +1232,19 @@ test("a temporary link opens in Find without retaining it or adding stock", asyn
     render(
       <CellarBrowser
         request={async (url) =>
-          typeof url === "string" && url.endsWith("?captureId=" + id)
-            ? Response.json({
-                revision: "r1",
-                result: {
+          url === "/api/cellar?workspace=1&availability=all&photos=1"
+            ? new Response(null, { status: 413 })
+            : typeof url === "string" && url.endsWith("?captureId=" + id)
+              ? reviewResponse({
                   captureId: id,
                   temporary: true,
                   version: crypto.randomUUID(),
                   evidenceIds: [crypto.randomUUID()],
-                  requiresSelection: false,
-                  reading: null,
-                },
-              })
-            : Response.json(workspace)
+                })
+              : Response.json(workspace)
         }
       />,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Open linked review" }));
     await screen.findByRole("button", { name: "Keep these photos" });
     expect(screen.queryByRole("button", { name: "Save for later" })).toBeNull();
     expect(screen.queryByLabelText("Identity")).toBeNull();
@@ -1224,7 +1300,9 @@ test("reset an edited identity before applying a new subject to the six-pack", a
   render(
     <CellarBrowser
       request={async (url) =>
-        Response.json(typeof url === "string" && url.includes("readingId=") ? reading : empty)
+        typeof url === "string" && url.includes("readingId=")
+          ? Response.json(reading)
+          : reply(empty.data, url, { evidenceIds: [version], version, reading: { id: readingId } })
       }
     />,
   );
@@ -1335,16 +1413,13 @@ test("a rejected addition stays editable but cannot save before refreshing the c
     }
     if (typeof url === "string" && url.includes("?captureId=")) {
       reviews += 1;
-      if (reviews === 1) throw new Error("offline");
-      return Response.json({
-        revision: "r1",
-        result: {
-          captureId,
-          version,
-          evidenceIds: [version],
-          requiresSelection: false,
-          reading: { id: readingId },
-        },
+      if (reviews === 2) throw new Error("offline");
+      return reviewResponse({
+        captureId,
+        version,
+        evidenceIds: [version],
+
+        reading: { id: readingId },
       });
     }
     if (typeof url === "string" && url.includes("?readingId=")) {
@@ -1383,7 +1458,19 @@ test("a rejected addition stays editable but cannot save before refreshing the c
   fireEvent.click(screen.getByRole("button", { name: "Continue without citation" }));
   expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", false);
   expect(posts).toBe(1);
-  expect(reviews).toBe(2);
+  expect(reviews).toBe(3);
+  fireEvent.click(screen.getByRole("button", { name: "Next bottle" }));
+  const replace = screen.getByRole("button", { name: "Replace draft" });
+  replace.addEventListener(
+    "click",
+    (event) => {
+      event.preventDefault();
+    },
+    { once: true },
+  );
+  fireEvent.click(replace);
+  expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "1");
+  expect(reviews).toBe(3);
 });
 
 test("one repeat uses the complete stock snapshot and defers refresh until Stock opens", async () => {
@@ -1594,7 +1681,7 @@ test("expiry leaves manual choices usable and asks only about the photo-dependen
   expect(ready.actions).toHaveLength(3);
   expect(requests).toEqual([
     "/api/cellar?workspace=1",
-    "/api/cellar?workspace=1&photos=1",
+    "/api/cellar/media?captureId=" + captureId,
     "/api/cellar",
     "/api/cellar?workspace=1",
     "/api/cellar/media?captureId=" + captureId,
@@ -1626,7 +1713,8 @@ test.each(["inStock", "void"] as const)(
     };
     sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
     render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
-    expect(await screen.findAllByRole("checkbox", { checked: true })).toHaveLength(1);
+    await screen.findByText(/Could not check previous corrections/u);
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(1);
     expect(screen.getByRole("checkbox", { checked: true })).toHaveProperty("value", "bottle_402");
     expect(screen.getByRole("button", { name: "Identify 1 bottle" })).toHaveProperty(
       "disabled",
@@ -1820,7 +1908,7 @@ test("inspection refreshes a mismatched stock revision and rechecks changed phot
   let revision = "r1";
   let inspect = 0;
   const load: typeof fetch = async (url) => {
-    const checking = typeof url === "string" && url.endsWith("&photos=1");
+    const checking = typeof url === "string" && url.endsWith("&photoBottle=bottle_401&group=1");
     if (checking) {
       inspect += 1;
       revision = "r2";
@@ -1830,11 +1918,14 @@ test("inspection refreshes a mismatched stock revision and rechecks changed phot
   };
   render(<CellarBrowser request={load} />);
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  fireEvent.click(screen.getByRole("button", { name: "Show photos" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry photos" }));
   await screen.findByRole("img");
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
   await screen.findByRole("group", { name: "Choose a bottle" });
+  fireEvent.click(screen.getByRole("button", { name: "Show photos" }));
+  await screen.findByText("No linked photos.");
   expect(screen.queryByRole("img")).toBeNull();
   expect(inspect).toBe(3);
 });
@@ -1872,22 +1963,30 @@ test.each(["corrected", "failed"] as const)(
       bottles: [],
       beverages: [{ id: "red", name: "Farm Red", details: { vintage: 2020 } }],
     };
-    const correction = {
-      id: "note",
-      kind: "note",
-      current: true,
-      body: { text: "Actually 2021", evidence: { captureId } },
-    };
+    const requests: string[] = [];
     const load: typeof fetch = async (url) => {
       if (typeof url !== "string") throw new TypeError("Expected URL string");
-      if (url.endsWith("&photos=1")) {
+      requests.push(url);
+      if (url.endsWith("?captureId=" + captureId)) {
         if (state === "failed") return new Response(null, { status: 503 });
-        return Response.json({ ...workspace, data: { ...data, annotations: [correction] } });
+        return reviewResponse({
+          corrections: [{ id: "note", text: "Actually 2021" }],
+          reading: { id: readingId },
+          evidenceIds,
+        });
       }
       return Response.json(url.includes("readingId=") ? reading : { ...workspace, data });
     };
     render(<CellarBrowser request={load} />);
     await screen.findByText("On the label");
+    expect(requests.toSorted()).toEqual(
+      [
+        "/api/cellar?workspace=1",
+        "/api/cellar/media?captureId=" + captureId,
+        "/api/cellar/media?readingId=" + readingId,
+      ].toSorted(),
+    );
+    expect(sessionStorage.getItem(key)).not.toContain("Actually 2021");
     screen.getByText(
       state === "corrected" ? /Note · Actually 2021/u : /Could not check previous corrections/u,
     );
@@ -1946,48 +2045,76 @@ test("the next entry stays editable during a catalogue refresh, then reuses the 
   expect(reads).toBe(2);
 });
 
-test("a stale identification shows the catalogue and reservation changes, then Save uses a fresh key", async () => {
-  const draft = {
-    ...fresh(),
-    groups: [
-      {
-        ...group(),
-        beverage: "wine",
-
-        bottles: [],
-        existing: { expectedBeverageId: null, selected: ["bottle_401"] },
-      },
-    ],
-  };
-  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const writes: CellarChange[] = [];
-  const send: typeof fetch = async (_, init) => {
-    if (typeof init?.body === "string") {
-      writes.push(cellarWrite.parse(JSON.parse(init.body)));
-      if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
-      return Response.json({ revision: "saved", results: [{ updated: [0] }] });
+test.each(["manual", "retry", "expiry"])(
+  "a stale identification shows the catalogue and reservation changes, then Save uses a fresh key (interrupted photo refresh %s)",
+  async (scenario) => {
+    const photo = scenario !== "manual";
+    const version = crypto.randomUUID();
+    let failed = false;
+    const draft = {
+      ...fresh(),
+      ...(photo ? { captureId, version, evidenceIds: [version] } : {}),
+      groups: [
+        {
+          ...group(),
+          beverage: "wine",
+          bottles: [],
+          existing: { expectedBeverageId: null, selected: ["bottle_401"] },
+        },
+      ],
+    };
+    sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+    const writes: CellarChange[] = [];
+    const send: typeof fetch = async (url, init) => {
+      if (typeof init?.body === "string") {
+        writes.push(cellarWrite.parse(JSON.parse(init.body)));
+        if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
+        return Response.json({ revision: "saved", results: [{ updated: [0] }] });
+      }
+      const changed = writes.length > 0;
+      if (typeof url === "string" && url.includes("?captureId=")) {
+        if (changed && scenario === "expiry")
+          return Response.json({ error: "unavailable" }, { status: 400 });
+        if (changed && !failed) {
+          failed = true;
+          return new Response(null, { status: 503 });
+        }
+        return reviewResponse({ version, evidenceIds: [version] }, changed ? "other" : "r1");
+      }
+      return Response.json({
+        ...workspace,
+        revision: changed ? "other" : "r1",
+        data: {
+          ...workspace.data,
+          evidence: [],
+          bottles: workspace.data.bottles.map((b) => ({
+            ...b,
+            beverageId: null,
+            reserved: changed,
+          })),
+          beverages: workspace.data.beverages.map((v) => (changed ? { ...v, name: "Revised" } : v)),
+        },
+      });
+    };
+    const view = render(<CellarBrowser request={send} />);
+    let save = await screen.findByRole("button", { name: "Identify 1 bottle" });
+    fireEvent.click(save);
+    if (scenario === "expiry") await screen.findByText(/Photos no longer available/u);
+    if (scenario === "retry") {
+      await screen.findByText(/Refresh failed/u);
+      view.unmount();
+      render(<CellarBrowser request={send} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Refresh cellar" }));
+      save = await screen.findByRole("button", { name: "Identify 1 bottle" });
     }
-    const changed = writes.length > 0;
-    return Response.json({
-      ...workspace,
-      revision: changed ? "other" : "r1",
-      data: {
-        ...workspace.data,
-        bottles: workspace.data.bottles.map((b) => ({ ...b, beverageId: null, reserved: changed })),
-        beverages: workspace.data.beverages.map((v) => (changed ? { ...v, name: "Revised" } : v)),
-      },
-    });
-  };
-  render(<CellarBrowser request={send} />);
-  const save = await screen.findByRole("button", { name: "Identify 1 bottle" });
-  fireEvent.click(save);
-  await screen.findByText(/Catalogue entry changed.*Revised.*now reserved/u);
-  expect(save.matches(":disabled")).toBe(false);
-  fireEvent.click(save);
-  await screen.findByText("Identified 1");
-  expect(writes).toMatchObject([{ expectedRevision: "r1" }, { expectedRevision: "other" }]);
-  expect(new Set(writes.map((w) => w.requestId)).size).toBe(2);
-});
+    await screen.findByText(/Catalogue entry changed.*Revised.*was reserved/u);
+    expect(save.matches(":disabled")).toBe(false);
+    fireEvent.click(save);
+    await screen.findByText("Identified 1");
+    expect(writes).toMatchObject([{ expectedRevision: "r1" }, { expectedRevision: "other" }]);
+    expect(new Set(writes.map((w) => w.requestId)).size).toBe(2);
+  },
+);
 
 test("Keep leaves Find open and the same reading offers an explicit size only on the active new row", async () => {
   const readingId = crypto.randomUUID();
@@ -2042,6 +2169,14 @@ test("Keep leaves Find open and the same reading offers an explicit size only on
           posts.push(JSON.parse(init.body));
           return Response.json({});
         }
+        if (typeof url === "string" && url.includes("captureId="))
+          return reviewResponse({
+            captureId: id,
+            temporary: true,
+            evidenceIds: [version],
+            version,
+            reading: { id: readingId },
+          });
         if (typeof url === "string" && url.includes("readingId=")) {
           reads += 1;
           return Response.json(reading);

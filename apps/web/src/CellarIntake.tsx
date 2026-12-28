@@ -21,12 +21,11 @@ import {
   label,
   distinguish,
   bottleSummary,
-  claimedIds,
   identifiable,
   type Bottle,
   type Allocation,
 } from "./cellar-intake.ts";
-import { useWorkspaceView, type Cellar } from "./useCellar.ts";
+import { useCaptureReview, type Cellar } from "./useCellar.ts";
 import { CellarLabels, useLabelReview } from "./CellarLabels.tsx";
 
 function recordedChoices(
@@ -220,9 +219,7 @@ function CurrentStock({ cellar, g }: Pick<Editor, "cellar" | "g">) {
     !cellar.catalogue.has(g.beverage)
   )
     return null;
-  const count = cellar.workspace.data.bottles.filter(
-    (b) => b.status === "inStock" && b.beverageId === g.beverage,
-  ).length;
+  const count = cellar.counts.beverages.get(g.beverage) ?? 0;
   return <small>{count} already in stock for this beverage</small>;
 }
 
@@ -577,15 +574,11 @@ function actionLabel(added: number, identified: number, hasAdd: boolean) {
   return (hasAdd ? "Add " : "Identify ") + count + (count === 1 ? " bottle" : " bottles");
 }
 
-function useCaptureContext(cellar: Cellar) {
-  const { draft, workspace } = cellar;
-  const known = workspace.photosLoaded === true || draft.captureId === cellar.freshCapture;
-  const needsContext = draft.captureId !== undefined && !cellar.refreshRequired && !known;
-  const context = useWorkspaceView(cellar, needsContext ? "photos=1" : undefined, draft.captureId);
-  const data = known ? workspace.data : context.data;
-  const review = useLabelReview(cellar, data?.annotations);
-  const loading = needsContext && !data && !context.failed;
-  const warning = context.failed && (
+function useCaptureContext(cellar: Cellar, recorded: boolean) {
+  const { draft } = cellar;
+  const { loading, failed, corrections } = useCaptureReview(cellar);
+  const review = useLabelReview(cellar, corrections, loading, recorded);
+  const warning = failed && (
     <p role="alert">
       Could not check previous corrections. Enter details manually or{" "}
       <button
@@ -603,9 +596,9 @@ function useCaptureContext(cellar: Cellar) {
       : undefined;
   const canStartNext = draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired;
   return {
-    workspace: data ? { ...workspace, data } : workspace,
     review,
     warning,
+    readOnly: recorded && !draft.upload && draft.temporary !== true,
     loading,
     canStartNext,
     staleCapture,
@@ -750,14 +743,14 @@ function Summary({
   eligible,
   target,
   canStartNext,
+  loading,
   start,
-  workspace,
   showReceipt,
   newRows,
 }: SummaryProps & {
   canStartNext: boolean;
+  loading: boolean;
   start: (draft: Cellar["draft"]) => void;
-  workspace: Cellar["workspace"];
   showReceipt: () => void;
   newRows: Row[];
 }) {
@@ -769,6 +762,7 @@ function Summary({
   const assigned = groups.flatMap((entry) => entry.existing?.selected ?? []);
   const issues = groups.map((entry) => issue(entry, cellar, claimed, review, locations, available));
   const blocked =
+    loading ||
     issues.some(Boolean) ||
     (cellar.stale && draft.captureId !== undefined) ||
     cellar.preparing ||
@@ -779,7 +773,7 @@ function Summary({
   function save() {
     showReceipt();
     try {
-      void submit(submitDraft(draft, workspace, cellar.revision), true);
+      void submit(submitDraft(draft, cellar.workspace, cellar.revision), true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check the details.");
     }
@@ -829,7 +823,11 @@ function Summary({
       })}
       {claimed && <p>This scan has already been used. Only selected identities will change.</p>}
       <button className="primary" disabled={blocked} onClick={save}>
-        {correcting ? "Save identity" : actionLabel(added, assigned.length, newRows.length > 0)}
+        {loading
+          ? "Checking photos…"
+          : correcting
+            ? "Save identity"
+            : actionLabel(added, assigned.length, newRows.length > 0)}
       </button>
       {!correcting && (
         <div className="actions">
@@ -877,70 +875,83 @@ export function CellarIntake({
   start: (draft: Cellar["draft"]) => void;
   cancel: () => void;
 }): React.ReactElement {
-  const { draft, edit } = cellar;
-  const { workspace, review, warning, loading, canStartNext, staleCapture } =
-    useCaptureContext(cellar);
+  const { draft, edit, workspace } = cellar;
   const { data } = workspace;
   const { resume, notice, blocked: opening } = useResume(cellar, start);
   const locations = useMemo(() => locationNames(data.locations), [data.locations]);
-  const linked = claimedIds(draft, data);
+  const linked = draft.claim?.ids;
   const claimed = linked !== undefined;
   const { groups, active } = draft;
   const g = groups[active];
   if (!g) throw new Error("Missing active beverage.");
   const correcting = correction(g);
-  const eligible = useMemo(() => identifiable(data.bottles), [data.bottles]);
+  const eligible = useMemo(
+    () => (correcting ? new Set<string>() : identifiable(data.bottles)),
+    [correcting, data.bottles],
+  );
   const target = correcting
     ? data.bottles.find((b) => b.id === g.existing?.selected[0])
     : undefined;
-  const choices = claimed || g.existing ? recordedChoices(cellar, locations, linked, eligible) : [];
+  const choices =
+    !correcting && (claimed || g.existing)
+      ? recordedChoices(cellar, locations, linked, eligible)
+      : [];
   const newRows = claimed ? [] : groups.flatMap((entry) => entry.bottles);
   const change = (patch: Partial<Allocation>) => {
     edit({ ...draft, groups: groups.with(active, { ...g, ...patch }) });
   };
+  const recorded = claimed && choices.length === 0 && !cellar.refreshRequired;
+  const { review, warning, readOnly, loading, canStartNext, staleCapture } = useCaptureContext(
+    cellar,
+    recorded,
+  );
   const props = { g, cellar, review, change, claimed, locations, eligible, target, choices };
-  if (loading) return <p role="status">Checking previous photo review…</p>;
-  if (claimed && choices.length === 0 && !cellar.refreshRequired)
-    return (
-      <div className="panel">
-        <h2>No bottles available to identify</h2>
-        <p>This addition is already recorded.</p>
+  const labels = loading ? (
+    <p role="status">Checking previous photo review…</p>
+  ) : (
+    <CellarLabels
+      readOnly={readOnly}
+      claimed={claimed}
+      cellar={cellar}
+      review={review}
+      findMatches={findMatches}
+    />
+  );
+  const reviewControls = (
+    <>
+      {notice}
+      {staleCapture !== undefined && !opening && (
         <button
+          disabled={!!draft.upload}
           onClick={() => {
-            start(fresh(draft.location));
+            void resume(staleCapture);
           }}
         >
-          Next bottle
+          Review latest choices
         </button>
-      </div>
+      )}
+    </>
+  );
+  if (recorded)
+    return (
+      <fieldset disabled={opening}>
+        <RecordedScan draft={draft} start={start}>
+          {reviewControls}
+          {warning}
+          {labels}
+        </RecordedScan>
+      </fieldset>
     );
   return (
     <fieldset className="layout" disabled={opening}>
       <div className="panel">
-        {notice}
-        {staleCapture !== undefined && !opening && (
-          <button
-            disabled={!!draft.upload}
-            onClick={() => {
-              void resume(staleCapture);
-            }}
-          >
-            Review latest choices
-          </button>
-        )}
+        {reviewControls}
         <div className="body">
           {warning}
           {!draft.find && !claimed && !correcting && (
             <NewRows {...props} locations={locations} rowCount={newRows.length} />
           )}
-          {!correcting && (
-            <CellarLabels
-              claimed={claimed}
-              cellar={cellar}
-              review={review}
-              findMatches={findMatches}
-            />
-          )}
+          {!correcting && labels}
           {!draft.find && <ActiveChoice {...props} cancel={cancel} />}
         </div>
       </div>
@@ -951,14 +962,41 @@ export function CellarIntake({
         </aside>
       ) : (
         <Summary
+          loading={loading}
           {...props}
           start={start}
           canStartNext={canStartNext}
-          workspace={workspace}
           showReceipt={showReceipt}
           newRows={newRows}
         />
       )}
     </fieldset>
+  );
+}
+
+function RecordedScan({
+  draft,
+  start,
+  children,
+}: {
+  draft: Cellar["draft"];
+  start: (draft: Cellar["draft"]) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="panel">
+      <h2>No bottles available to identify</h2>
+      <p>This addition is already recorded.</p>
+      {children}
+      {!draft.upload && (
+        <button
+          onClick={() => {
+            start(fresh(draft.location));
+          }}
+        >
+          Next bottle
+        </button>
+      )}
+    </div>
   );
 }
