@@ -155,7 +155,7 @@ function rejectedMessage(
       winner.createdCount +
       " and identified " +
       (winner.bottleIds.length - winner.createdCount) +
-      ". Check the winning IDs. Your edits were not saved."
+      ". Your edits were not saved."
     );
   const messages = ["Nothing saved."];
   if (error === "limit") messages.push(limitMessage(limit));
@@ -165,8 +165,6 @@ function rejectedMessage(
     let target = "Check change " + (index + 1);
     if (member !== undefined && action?.type === "bottle" && action.kind === "update") {
       target += ", bottle " + (member + 1);
-      const id = action.ids[member];
-      if (id !== undefined) target += " (" + id + ")";
     }
     messages.push(target + ".");
   }
@@ -180,7 +178,7 @@ export async function loadReview(
   request: typeof fetch,
   captureId: string,
   signal?: AbortSignal,
-): Promise<{ revision: string; result: z.infer<typeof resumed> }> {
+): Promise<{ revision: string | null; result: z.infer<typeof resumed> }> {
   const response = await request(media + "?captureId=" + captureId, {
     cache: "no-store",
     signal: signal ?? null,
@@ -191,21 +189,50 @@ export async function loadReview(
   )
     throw new MissingCapture();
   if (!response.ok) throw new Error("Review unavailable");
-  const body = z.object({ revision: z.string(), result: resumed }).parse(await response.json());
+  const body = z
+    .object({ revision: z.string().nullable(), result: resumed })
+    .parse(await response.json());
   if (body.result.captureId !== captureId) throw new Error("Different capture");
   return body;
 }
 // Only unfinished choices depend on the revision the owner saw.
-function atRevision(session: Session, revision: string) {
+function atRevision(session: Session, revision: string | null) {
   return session.revision === revision || session.pending || hasDraft(session.draft)
     ? session
     : { ...session, revision };
 }
+function changedChoices(draft: Draft, previous: Workspace, latest: Workspace) {
+  const messages = new Set<string>();
+  for (const group of draft.groups) {
+    const id = group.beverage;
+    const before = previous.data.beverages.find((v) => v.id === id);
+    const after = latest.data.beverages.find((v) => v.id === id);
+    if (before && JSON.stringify(before) !== JSON.stringify(after)) {
+      messages.add(
+        after
+          ? "Catalogue entry changed. Check " + after.name + "."
+          : "A selected beverage was removed.",
+      );
+    }
+    for (const bottleId of group.bottles.flatMap((b) => b.selected)) {
+      const old = previous.data.bottles.find((b) => b.id === bottleId);
+      const updated = latest.data.bottles.find((b) => b.id === bottleId);
+      if (updated?.reserved === true && old?.reserved !== true)
+        messages.add("A selected bottle is now reserved.");
+    }
+  }
+  return [...messages];
+}
+
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   const key = "booze:cellar:2:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
-  const [refreshState, setRefreshState] = useState<"current" | "deferred" | "failed">("current");
+  const [refreshState, setRefreshState] = useState<"current" | "deferred" | "preparing" | "failed">(
+    "current",
+  );
   const deferred = refreshState !== "current";
+  const preparing = refreshState === "preparing";
+  const [freshCapture, setFreshCapture] = useState<string>();
   const catalogue = useMemo(
     () => catalogueDisplay(workspace.data.beverages),
     [workspace.data.beverages],
@@ -252,8 +279,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setMessage(outcome.message);
   }
   function edit(next: Draft) {
-    if (!lock.current && !pending) {
+    if ((!lock.current || preparing) && !pending) {
       if (transfer.current && next.upload?.id !== current.current.draft.upload?.id) return;
+      if (current.current.outcome && next.refreshRequired !== true) setMessage("");
       persist(
         { ...current.current, draft: next },
         next.refreshRequired === true ? current.current.outcome : undefined,
@@ -281,6 +309,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     const updated = atRevision(current.current, next.revision);
     if (updated !== current.current) persist(updated, updated.outcome);
+    setFreshCapture(undefined);
     setWorkspace(next);
     setRefreshState("current");
     return next;
@@ -312,28 +341,40 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     try {
       const latest = await reload();
       let next = rejected.draft;
-      // Stock changes require explicit review. Photo changes alone do not
-      // advance the revision, so recover the capture before unlocking Save.
-      if (captureId !== undefined && latest.revision === rejected.revision) {
+      // Photo changes alone do not advance the revision. Reopen the selection
+      // together with stock before letting Save accept the refreshed facts.
+      if (captureId !== undefined && !rejected.draft.claim) {
         const body = await loadReview(request, captureId);
         if (body.revision !== latest.revision) throw new Error("Cellar changed during review");
         next = reopen(next, body.result);
       }
-      persist({ ...rejected, draft: { ...next, refreshRequired: undefined } }, rejected.outcome);
-      setMessage(rejected.outcome?.message ?? "");
+      const detail = changedChoices(rejected.draft, workspace, latest);
+      const outcome = rejected.outcome && {
+        ...rejected.outcome,
+        message: [rejected.outcome.message, ...detail].join(" "),
+      };
+      persist(
+        { ...rejected, revision: latest.revision, draft: { ...next, refreshRequired: undefined } },
+        outcome,
+      );
+      setMessage(outcome?.message ?? "");
     } catch (error) {
       if (recoverMissing(error, captureId)) return;
       setMessage((rejected.outcome?.message ?? "") + " Refresh failed. Your edits are still here.");
     }
   }
   async function refreshWorkspace(query = "") {
-    const outcome = current.current.outcome?.message ?? "";
     try {
       await reload(query);
-      setMessage(outcome);
+      setMessage(current.current.outcome?.message ?? "");
     } catch {
       setRefreshState("failed");
-      setMessage(outcome + " Refresh failed. Try again.");
+      const outcome = current.current.outcome;
+      setMessage(
+        outcome?.revision === undefined
+          ? (outcome?.message ?? "") + " Refresh failed. Try again."
+          : outcome.message + " · Stock unavailable",
+      );
     }
   }
   async function submit(write: Write, reset: boolean) {
@@ -357,7 +398,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           {
             message: rejectedMessage(result.data, write),
             ids: winner?.bottleIds ?? [],
-            operationId: winner?.operationId,
+            revision: winner?.operationId,
           },
         );
         if (error === "limit") return;
@@ -366,13 +407,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         return;
       }
       const ack = writeReceipt.parse(await response.json());
-      const outcome = describeReceipt(
-        ack,
-        write,
-        workspace,
-        catalogue,
-        refreshState === "deferred" && !pending,
-      );
+      const outcome = describeReceipt(ack, write, workspace);
       recordOutcome(
         {
           revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
@@ -393,6 +428,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         setRefreshState("deferred");
         return;
       }
+      // Keep quantity, size and text editable while the new catalogue or
+      // changed identities load. Dependent choices wait for that snapshot.
+      if (reset) setRefreshState("preparing");
       await refreshWorkspace();
     });
   }
@@ -480,6 +518,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         return ack;
       };
       const acknowledge = (ack: z.infer<typeof uploadReceipt>) => {
+        // A just-created capture cannot have earlier corrections at this revision.
+        // Resume and recovery must still load them.
+        if (files && next.captureId === undefined) setFreshCapture(ack.captureId);
         const readingId = ack.selection?.readingId ?? undefined;
         const version = ack.selection?.version;
         persist({
@@ -605,6 +646,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     previews,
     outcome: session.outcome,
     deferred,
+    preparing,
+    freshCapture,
     revision: deferred ? session.revision : workspace.revision,
     refreshRequired,
     message,
@@ -632,8 +675,10 @@ export type Cellar = {
   previews: string[];
   outcome: Session["outcome"];
   deferred: boolean;
+  preparing: boolean;
+  freshCapture: string | undefined;
   refreshFailed: boolean;
-  revision: string;
+  revision: string | null;
   message: string;
   stale: boolean;
   refreshRequired: boolean;

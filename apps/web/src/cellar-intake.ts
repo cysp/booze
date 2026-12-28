@@ -14,7 +14,7 @@ import { labelRegion, note } from "../shared/cellar-facts.ts";
 export const snapshot = z.object({
   scope: z.string(),
   readOnly: z.boolean().optional(),
-  revision: z.string(),
+  revision: z.string().nullable(),
   data: cellarDatasets
     .pick({
       bottles: true,
@@ -410,14 +410,13 @@ export function submitDraft(
 
 export const saved = z.object({
   draft: draftSchema,
-  revision: z.string(),
+  revision: z.string().nullable(),
   outcome: z
     .object({
       message: z.string(),
       ids: z.array(z.string()),
-      counts: z.array(z.string()).optional(),
-      operationId: z.string().nullable().optional(),
-      revision: z.string().optional(),
+      identified: z.array(z.string()).optional(),
+      revision: z.string().nullable().optional(),
     })
     .optional(),
   pending: z.object({ write: cellarWrite, reset: z.boolean() }).optional(),

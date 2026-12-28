@@ -9,7 +9,7 @@ export const initialFilters = {
   vintage: "",
   availability: "",
 };
-export type Filters = typeof initialFilters;
+export type Filters = typeof initialFilters & { ids?: ReadonlySet<string> };
 
 export type StockGroup = {
   key: string;
@@ -103,6 +103,7 @@ function stockFilter(bottles: Bottle[], filters: Filters) {
   const exact = query ? bottles.find((b) => b.id === query) : undefined;
   const matches = stockSearch(query);
   return (b: Bottle, beverage: Beverage | undefined, place: string) => {
+    if (filters.ids && !filters.ids.has(b.id)) return false;
     if (filters.beverageId && filters.beverageId !== b.beverageId) return false;
     if (exact && b !== exact) return false;
     if (!visible(b, filters.availability, !!exact)) return false;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
 import { inventory, reviewsQuery, useCellar, useWorkspaceView, type Cellar } from "./useCellar.ts";
-import { initialFilters, locationFilter } from "./cellar-stock.ts";
+import { initialFilters, locationFilter, type Filters } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
 import { Photo } from "./CellarLabels.tsx";
@@ -68,29 +68,41 @@ function SaveStatus({
   cellar,
   receipt,
   screen,
+  view,
 }: {
   cellar: Cellar;
   receipt: React.Ref<HTMLDivElement>;
   screen: Screen;
+  view: (ids: string[]) => void;
 }) {
   const { busy, message, outcome } = cellar;
+  const added = outcome?.ids ?? [];
+  const identified = outcome?.identified ?? [];
+  const mixed = added.length > 0 && identified.length > 0;
   return (
     <>
       <div ref={receipt} tabIndex={-1} role="status" className="status">
         {busy && !message ? "Saving or refreshing…" : message}
       </div>
-      {outcome?.counts?.map((count) => (
-        <p key={count}>{count}</p>
-      ))}
-      {outcome && (outcome.ids.length > 0 || typeof outcome.operationId === "string") && (
-        <details>
-          <summary>Recorded bottle IDs</summary>
-          {typeof outcome.operationId === "string" && <p>Operation {outcome.operationId}</p>}
-          {outcome.revision !== undefined && <p>Revision {outcome.revision}</p>}
-          {outcome.ids.map((id) => (
-            <div key={id}>{id}</div>
-          ))}
-        </details>
+      {added.length > 0 && (
+        <button
+          disabled={busy || cellar.refreshRequired}
+          onClick={() => {
+            view(added);
+          }}
+        >
+          {mixed ? "View added bottles" : "View bottles"}
+        </button>
+      )}
+      {identified.length > 0 && (
+        <button
+          disabled={busy || cellar.refreshRequired}
+          onClick={() => {
+            view(identified);
+          }}
+        >
+          {mixed ? "View identified bottles" : "View bottles"}
+        </button>
       )}
       {(cellar.refreshRequired || cellar.refreshFailed) && (
         <button
@@ -106,20 +118,33 @@ function SaveStatus({
   );
 }
 
+function choosing(screen: Screen, draft: Draft) {
+  return screen === "Add bottles" && draft.captureId === undefined;
+}
+
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit } = cellar;
   const [linked, setLinked] = useState(() =>
     new URLSearchParams(window.location.search).get("captureId"),
   );
-  const [screen, setScreen] = useState<Screen>(() => {
+  const [screen, selectScreen] = useState<Screen>(() => {
     if (pending || draft.upload || cellar.refreshRequired) return "Add bottles";
     if (linked !== null) return "Photos";
     return hasDraft(draft) ? "Add bottles" : "Stock";
   });
   const confirmation = useRef<HTMLDialogElement>(null);
   const [replacement, setReplacement] = useState<Draft>();
-  const [filters, setFilters] = useState(initialFilters);
+  const [filters, setFilters] = useState<Filters>(initialFilters);
+  function setScreen(next: Screen) {
+    if (next !== "Stock" && filters.ids) setFilters(initialFilters);
+    selectScreen(next);
+  }
+  function view(ids: string[]) {
+    setFilters({ ...initialFilters, ids: new Set(ids) });
+    setScreen("Stock");
+    if (cellar.deferred) void cellar.refresh();
+  }
   const receipt = useRef<HTMLDivElement>(null);
   function showReceipt() {
     receipt.current?.focus({ preventScroll: true });
@@ -132,7 +157,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     previous.current = screen;
   }, [screen]);
   if (workspace.readOnly === true) return <Verification workspace={workspace} request={request} />;
-  const choosingBottles = screen === "Add bottles" && draft.captureId === undefined;
+  const choosingBottles = choosing(screen, draft);
   const canClear = choosingBottles && !draft.find && !draft.upload;
   function start(next: Draft) {
     if (draft.upload !== undefined) {
@@ -255,7 +280,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </h1>
         {headingAction()}
       </div>
-      <SaveStatus cellar={cellar} receipt={receipt} screen={screen} />
+      <SaveStatus cellar={cellar} receipt={receipt} screen={screen} view={view} />
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -272,10 +297,10 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           </button>
         </section>
       ) : cellar.deferred && screen !== "Add bottles" ? null : (
-        <fieldset className="body" disabled={busy}>
+        <fieldset className="body" disabled={busy && !cellar.preparing}>
           {screen === "Add bottles" && cellar.stale && (
             <p role="alert">
-              The cellar changed. Review the latest details before saving this addition.
+              The cellar changed. Check the latest details. Save will use these choices.
             </p>
           )}
           {screen === "Add bottles" && (

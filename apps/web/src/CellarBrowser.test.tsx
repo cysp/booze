@@ -1,3 +1,4 @@
+import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
 import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
@@ -1106,15 +1107,8 @@ test("a guided addition recovers the exact uncertain request across reload", asy
     if (typeof init.body === "string") writes.push(init.body);
     if (writes.length === 1) throw new Error("lost response");
     return Response.json({
-      changed: 6,
-      operationId: "ack",
-      updated: [],
       revision: "r2",
-      created: Array.from({ length: 6 }, () => ({
-        index: 0,
-        type: "bottle",
-        id: crypto.randomUUID(),
-      })),
+      results: [{ created: Array.from({ length: 6 }, () => crypto.randomUUID()) }],
     });
   };
   const view = render(<CellarBrowser request={send} />);
@@ -1123,7 +1117,7 @@ test("a guided addition recovers the exact uncertain request across reload", asy
   view.unmount();
   render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
-  await screen.findByText("Added 6 bottles.");
+  await screen.findByText("Added 6 · Bar");
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
   expect(writes[0]).toContain('"quantity":6');
@@ -1235,7 +1229,7 @@ test("reset an edited identity before applying a new subject to the six-pack", a
       },
     ],
   });
-  expect(JSON.stringify(write)).not.toMatch(/Old|2019/u);
+  expect(JSON.stringify(write.actions[0]?.fields)).not.toMatch(/Old|2019/u);
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Grove Gin" } });
   fireEvent.change(screen.getByLabelText("Vintage or NV"), { target: { value: "2020" } });
   expect(screen.queryByRole("button", { name: "Review as new" })).toBeNull();
@@ -1385,15 +1379,8 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
     if (typeof init?.body === "string") {
       writes.push(init.body);
       return Response.json({
-        operationId: "addition",
         revision: "r2",
-        changed: 6,
-        created: Array.from({ length: 6 }, (_, index) => ({
-          index: 0,
-          type: "bottle",
-          id: "new-" + index,
-        })),
-        updated: [],
+        results: [{ created: Array.from({ length: 6 }, (_, i) => "new-" + i) }],
       });
     }
     reads += 1;
@@ -1402,8 +1389,8 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
   };
   render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Add 6 bottles" }));
-  await screen.findByText("Added 6 bottles.");
-  screen.getByText("Rosé · 2019 · Reserve · 750 mL · Bar · 3 → 9 in stock");
+  await screen.findByText("Added 6 · Bar");
+  screen.getByRole("button", { name: "View bottles" });
   expect(reads).toBe(1);
   expect(writes).toHaveLength(1);
   expect(JSON.parse(writes[0] ?? "")).toEqual({
@@ -1424,11 +1411,10 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
   });
   expect(screen.getByLabelText("Location")).toHaveProperty("value", "bar");
   fireEvent.click(screen.getByRole("button", { name: "Stock" }));
-  await screen.findByText("Added 6 bottles. Refresh failed. Try again.");
+  await screen.findByText("Added 6 · Bar · Stock unavailable");
   expect(reads).toBe(2);
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
-  screen.getByText("Operation addition");
-  screen.getByText("Revision r2");
+  expect(restore(workspace, key).outcome?.revision).toBe("r2");
   expect(screen.queryByText("3 in stock")).toBeNull();
 });
 
@@ -1457,18 +1443,13 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
     if (typeof init?.body === "string") {
       writes.push(init.body);
       return Response.json({
-        operationId: "mixed",
         revision: "r2",
-        changed: 9,
-        created: [
-          { index: 0, type: "beverage", id: "farm" },
-          ...Array.from({ length: 6 }, (_, i) => ({
-            index: i < 4 ? 1 : 2,
-            type: "bottle",
-            id: "new-" + i,
-          })),
+        results: [
+          { created: ["farm"] },
+          { created: ["new-0", "new-1", "new-2", "new-3"] },
+          { created: ["new-4", "new-5"] },
+          { updated: [0, 1] },
         ],
-        updated: [{ index: 3, members: [0, 1] }],
       });
     }
     return Response.json({ ...workspace, data, revision: writes.length > 0 ? "r2" : "r1" });
@@ -1482,7 +1463,7 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
   const targets = screen.getAllByRole("checkbox", { name: /Unidentified · Bar/u });
   for (const target of targets.slice(0, 2)) fireEvent.click(target);
   fireEvent.click(screen.getByRole("button", { name: "Add 6 and identify 2" }));
-  await screen.findByText("Added 6 bottles. Identified 2 bottles.");
+  await screen.findByText("Added 6 · Identified 2");
   expect(writes).toHaveLength(1);
   expect(JSON.parse(writes[0] ?? "")).toEqual({
     captureId,
@@ -1519,9 +1500,12 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
       },
     ],
   });
-  screen.getByText("Farm · 375 mL · Bar · 0 → 4 in stock");
-  screen.getByText("Farm · 750 mL · Unplaced · 0 → 2 in stock");
-  screen.getByText("Rosé · 2019 · Reserve · 750 mL · Bar · 0 → 2 in stock");
+  screen.getByRole("button", { name: "View added bottles" });
+  screen.getByRole("button", { name: "View identified bottles" });
+  expect(restore(workspace, key).outcome).toMatchObject({
+    ids: ["new-0", "new-1", "new-2", "new-3", "new-4", "new-5"],
+    identified: ["bottle_401", "bottle_402"],
+  });
 });
 
 test("an Identify-only winner closes Add when no photo survives", async () => {
@@ -1545,8 +1529,8 @@ test("an Identify-only winner closes Add when no photo survives", async () => {
   };
   render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Add 1 bottle" }));
-  await screen.findByText("Operation other");
-  screen.getByText("bottle_401");
+  await screen.findByRole("button", { name: "View bottles" });
+  expect(restore(workspace, key).outcome).toMatchObject({ revision: "other", ids: ["bottle_401"] });
   expect(screen.queryByRole("button", { name: "Add 1 bottle" })).toBeNull();
   expect(screen.getByRole("status").textContent).toContain("Added 0 and identified 1");
 });
@@ -1648,11 +1632,9 @@ test("a stale restored draft survives expiry and still requires stock review", a
     />,
   );
   fireEvent.click(await screen.findByRole("button", { name: "Review latest choices" }));
-  const review = await screen.findByRole("button", { name: "I reviewed the latest cellar" });
+  await screen.findByText(/Photos no longer available/u);
   expect(screen.getByLabelText("Description")).toHaveProperty("value", "Manually recorded");
   const save = screen.getByRole("button", { name: "Add 1 bottle" });
-  expect(save).toHaveProperty("disabled", true);
-  fireEvent.click(review);
   expect(save).toHaveProperty("disabled", false);
 });
 
@@ -1706,12 +1688,9 @@ test.each([
   ],
   [
     { error: "stale", index: 1, member: 0 },
-    "Nothing saved. The cellar changed. Review your selection again. Check change 2, bottle 1 (bottle_402).",
+    "Nothing saved. The cellar changed. Review your selection again. Check change 2, bottle 1.",
   ],
-  [
-    { error: "unavailable", index: 1, member: 1 },
-    "Nothing saved. Check change 2, bottle 2 (bottle_401).",
-  ],
+  [{ error: "unavailable", index: 1, member: 1 }, "Nothing saved. Check change 2, bottle 2."],
 ] as const)(
   "shows the rejected change or limit and keeps the draft for %j",
   async (problem, message) => {
@@ -1895,3 +1874,91 @@ test.each(["corrected", "failed"] as const)(
     expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", false);
   },
 );
+
+test("the next entry stays editable during a catalogue refresh, then reuses the new release without an intermediate read", async () => {
+  const next = Promise.withResolvers<Response>();
+  const requests: unknown[] = [];
+  let reads = 0;
+  const send: typeof fetch = async (_, init) => {
+    if (typeof init?.body === "string") {
+      requests.push(JSON.parse(init.body));
+      return Response.json(
+        requests.length === 1
+          ? { revision: "addition", results: [{ created: ["release"] }, { created: ["first"] }] }
+          : { revision: "repeat", results: [{ created: ["second", "third"] }] },
+      );
+    }
+    reads += 1;
+    if (reads === 1) return Response.json({ ...workspace, revision: null });
+    return next.promise;
+  };
+  render(<CellarBrowser request={send} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add bottles" }));
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Fresh" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
+  await screen.findByText("Added 1 · Unplaced");
+  const quantity = screen.getByLabelText<HTMLInputElement>("Quantity");
+  expect(quantity.matches(":disabled")).toBe(false);
+  expect(screen.getByLabelText("Identity").matches(":disabled")).toBe(true);
+  fireEvent.change(quantity, { target: { value: "2" } });
+  next.resolve(
+    Response.json({
+      ...workspace,
+      revision: "addition",
+      data: { ...workspace.data, beverages: [{ id: "release", name: "Fresh", details: null }] },
+    }),
+  );
+  await screen.findByRole("option", { name: "Fresh" });
+  expect(quantity.value).toBe("2");
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "release" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add 2 bottles" }));
+  await screen.findByText("Added 2 · Unplaced");
+  expect(requests).toMatchObject([
+    { expectedRevision: null },
+    { expectedRevision: "addition", actions: [{ quantity: 2, fields: { beverageId: "release" } }] },
+  ]);
+  expect(reads).toBe(2);
+});
+
+test("a stale identification shows the catalogue and reservation changes, then Save uses a fresh key", async () => {
+  const draft = {
+    ...fresh(),
+    groups: [
+      {
+        ...group(),
+        beverage: "wine",
+        identify: true,
+        bottles: [{ ...part(), selected: ["bottle_401"] }],
+      },
+    ],
+  };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const writes: CellarChange[] = [];
+  const send: typeof fetch = async (_, init) => {
+    if (typeof init?.body === "string") {
+      writes.push(cellarWrite.parse(JSON.parse(init.body)));
+      if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
+      return Response.json({ revision: "saved", results: [{ updated: [0] }] });
+    }
+    const changed = writes.length > 0;
+    return Response.json({
+      ...workspace,
+      revision: changed ? "other" : "r1",
+      data: {
+        ...workspace.data,
+        bottles: workspace.data.bottles.map((b) => ({ ...b, beverageId: null, reserved: changed })),
+        beverages: workspace.data.beverages.map((v) => (changed ? { ...v, name: "Revised" } : v)),
+      },
+    });
+  };
+  render(<CellarBrowser request={send} />);
+  const save = await screen.findByRole("button", { name: "Identify 1 bottle" });
+  fireEvent.click(save);
+  await screen.findByText(/Catalogue entry changed.*Revised.*now reserved/u);
+  expect(save.matches(":disabled")).toBe(false);
+  fireEvent.click(save);
+  await screen.findByText("Identified 1");
+  expect(writes).toMatchObject([{ expectedRevision: "r1" }, { expectedRevision: "other" }]);
+  expect(new Set(writes.map((w) => w.requestId)).size).toBe(2);
+});

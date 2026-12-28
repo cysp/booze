@@ -286,6 +286,7 @@ function Group({
   }
   const multiple = g.bottles.length > 1 || draft.groups.length > 1;
   const { missing, outside } = selection(g, cellar);
+  const waiting = cellar.preparing || cellar.refreshFailed;
   const options = useMemo(() => {
     const matches = searchFor(g.search);
     return data.beverages
@@ -304,6 +305,7 @@ function Group({
           <label className="choice">
             <input
               type="checkbox"
+              disabled={waiting}
               checked={identify}
               onChange={(event) => {
                 change({
@@ -328,6 +330,7 @@ function Group({
       <label>
         Identity
         <select
+          disabled={waiting}
           value={g.beverage ?? (identify ? "" : "unidentified")}
           onChange={(e) => {
             choose({ beverage: e.target.value === "unidentified" ? null : e.target.value });
@@ -582,10 +585,10 @@ function actionLabel(added: number, identified: number, hasAdd: boolean) {
 
 function useCaptureContext(cellar: Cellar) {
   const { draft, workspace } = cellar;
-  const needsContext =
-    draft.captureId !== undefined && !cellar.refreshRequired && workspace.photosLoaded !== true;
+  const known = workspace.photosLoaded === true || draft.captureId === cellar.freshCapture;
+  const needsContext = draft.captureId !== undefined && !cellar.refreshRequired && !known;
   const context = useWorkspaceView(cellar, needsContext ? "photos=1" : undefined, draft.captureId);
-  const data = workspace.photosLoaded === true ? workspace.data : context.data;
+  const data = known ? workspace.data : context.data;
   const review = useLabelReview(cellar, data?.annotations);
   const loading = needsContext && !data && !context.failed;
   const warning = context.failed && (
@@ -664,7 +667,9 @@ export function CellarIntake({
     invalidChoice,
     emptySelection,
     opening,
-    cellar.stale,
+    cellar.stale && draft.captureId !== undefined,
+    cellar.preparing,
+    cellar.refreshFailed,
     cellar.refreshRequired,
     draft.upload !== undefined,
     needsReview,
@@ -795,9 +800,6 @@ export function CellarIntake({
             ))
           )}
           {claimed && <p>This scan has already been used. Only selected identities will change.</p>}
-          {cellar.stale && draft.captureId === undefined && (
-            <button onClick={cellar.review}>I reviewed the latest cellar</button>
-          )}
           <button key={namedAction} className="primary" disabled={blocked} onClick={save}>
             {namedAction ?? actionLabel(added, assigned.size, hasAdd)}
           </button>

@@ -61,7 +61,7 @@ export async function exerciseBrowser(
         .getByRole("combobox", { name: "Identity" })
         .selectOption({ label: "Unidentified" });
       await button(page, "Add 6 bottles").click();
-      await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+      await expect(page.locator(".status")).toHaveText("Added 6 · Unplaced");
       assert.deepEqual(rows("SELECT COUNT(*) n FROM cellar_bottles WHERE beverage_id IS NULL"), [
         { n: 6 },
       ]);
@@ -126,7 +126,7 @@ export async function exerciseBrowser(
     assert.equal(original.length, 2);
     await page.reload();
     await click("Recover save");
-    await expect(page.locator(".status")).toHaveText("Added 2 bottles.");
+    await expect(page.locator(".status")).toHaveText("Added 2 · Rack A");
     assert.deepEqual(rows("select id from cellar_bottles order by id"), original);
     await expect(field("Quantity")).toHaveValue("1");
     await expect(field("Location").locator("option:checked")).toHaveText("Rack A");
@@ -150,10 +150,10 @@ export async function exerciseBrowser(
     await expect(field("Description")).toHaveCount(0);
     await expect(field("Size (mL)")).toHaveValue("750");
     await click("Add 1 bottle");
-    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
-    await expect(
-      page.getByText("Producer Reserve · 2020 · 750 mL · Rack A · 2 → 3 in stock"),
-    ).toBeVisible();
+    await expect(page.locator(".status")).toHaveText("Added 1 · Rack A");
+    await click("View bottles");
+    await expect(page.getByRole("heading", { name: "1 bottle", exact: true })).toBeVisible();
+    await click("Add bottles");
     assert.deepEqual(
       rows("select count(distinct id) n,count(distinct beverage_id) v from cellar_bottles"),
       [{ n: 3, v: 1 }],
@@ -187,7 +187,7 @@ export async function exerciseBrowser(
     await keepPhotos(page);
     assert.deepEqual(originals(), retained);
     await click("Add 6 bottles");
-    await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+    await expect(page.locator(".status")).toHaveText("Added 6 · Rack A");
     assert.deepEqual(rows("select count(*) n from cellar_bottles where beverage_id is null"), [
       { n: 6 },
     ]);
@@ -324,7 +324,7 @@ async function reviewStock(
   ].toSorted();
   const existing = rows("select id from cellar_bottles where beverage_id is not null order by id");
   await button(page, "Identify 2 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Identified 2 bottles.");
+  await expect(page.locator(".status")).toHaveText("Identified 2");
   assert.deepEqual(rows("select count(*) n,count(beverage_id) known from cellar_bottles"), [
     { n: 9, known: 5 },
   ]);
@@ -388,7 +388,7 @@ async function mixed(page: Page, rows: Rows, label: Label) {
   await page.getByLabel("Correction or review note").fill("Back label confirms 2019");
   const confirmed = performance.now();
   await button(page, "Add 12 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Added 12 bottles.");
+  await expect(page.locator(".status")).toHaveText("Added 12 · Rack A");
   assert.deepEqual(
     rows(`select e.value->>'$.region.width' width, count(*) n, count(e.value->>'readingId') cited
       from cellar_operations o, json_each(o.effects_json) e
@@ -479,8 +479,13 @@ async function maintain(page: Page, rows: Rows) {
   await expect(moved).toHaveAttribute("value", chosen);
   await moved.click();
   await button(page, "Show history").click();
-  await expect(page.getByRole("listitem")).toHaveCount(4);
-  await expect(page.getByRole("listitem").last()).toContainText("Location cleared");
+  await expect(page.getByRole("listitem")).toHaveText([
+    /Catalogue updated · Tea/u,
+    /Added to stock · Tea · Rack A/u,
+    /Reserved/u,
+    /Reservation released/u,
+    /Location cleared/u,
+  ]);
   await button(page, "Drink").click();
   await expect(sheet.getByRole("heading", { name: "Tea", exact: true })).toBeInViewport();
   await expect(sheet.getByText("Unplaced · Bottle")).toBeInViewport();
@@ -560,7 +565,7 @@ async function interrupted(
   await other.getByLabel("Quantity").fill("2");
   await Promise.all([button(page, "Add 1 bottle").click(), button(other, "Add 2 bottles").click()]);
   for (const tab of [page, other])
-    await expect(tab.locator(".status")).toHaveText(/Added [12] bottle|Scan already used/u);
+    await expect(tab.locator(".status")).toHaveText(/Added [12] · |Scan already used/u);
   const [winner, loser] = (await page.locator(".status").innerText()).startsWith("Added")
     ? [page, other]
     : [other, page];
@@ -569,10 +574,23 @@ async function interrupted(
   const actual = winner === page ? 1 : 2;
   assert.equal(corrections().length, winner === page ? 1 : 0);
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 21 + actual }]);
-  for (const tab of [winner, loser]) await tab.getByText("Recorded bottle IDs").click();
-  const committed = await winner.locator("main > details div").allTextContents();
+  const linkedIds = async (tab: Page) => {
+    await button(tab, "View bottles").click();
+    await expect(
+      tab.getByRole("heading", { name: actual === 1 ? "1 bottle" : "2 bottles", exact: true }),
+    ).toBeVisible();
+    const ids = [];
+    for (const row of await tab.locator(".stock-summary").all()) {
+      await row.click();
+      ids.push(await tab.getByText(/Bottle ID ·/u).innerText());
+      await button(tab, "Close").click();
+    }
+    await button(tab, "Add bottles").click();
+    return ids.toSorted((a, b) => a.localeCompare(b));
+  };
+  const committed = await linkedIds(winner);
   assert.equal(committed.length, actual);
-  assert.deepEqual(await loser.locator("main > details div").allTextContents(), committed);
+  assert.deepEqual(await linkedIds(loser), committed);
   if (page === loser) {
     await button(page, "Next bottle").click();
     await button(page, "Replace draft").click();
@@ -633,7 +651,7 @@ async function delayed(
     await expect.poll(() => arrived).toBe(true);
     await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Tea" });
     await button(page, "Add 1 bottle").click();
-    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await expect(page.locator(".status")).toHaveText("Added 1 · Unplaced");
     await search.fill("Next bottle");
   } finally {
     hold.resolve(true);
@@ -735,12 +753,9 @@ async function conflictingEdit(
   await button(other, "Create location").click();
   await expect(button(other, "Spare shelf 0 bottles")).toBeVisible();
   await other.close();
-  await button(page, "Add 3 bottles").click();
-  await expect(page.locator(".status")).toContainText("cellar changed");
-  await expect(page.getByLabel("Correction or review note")).toHaveValue("My local correction");
-  await expect(button(page, "Add 3 bottles")).toBeDisabled();
   await holdRequest(page, "**/media?captureId=*", async () => {
-    await button(page, "Review latest choices").click();
+    await button(page, "Add 3 bottles").click();
+    await expect(page.locator(".status")).toContainText("cellar changed");
     await expect(page.getByLabel("Correction or review note")).toBeDisabled();
     await expect(page.getByRole("combobox", { name: "Location", exact: true })).toBeDisabled();
   });
@@ -768,7 +783,7 @@ async function reviewChoices(
   await expect(button(page, "Choose existing")).toBeVisible();
   await expect(identity.locator("option:checked")).toHaveText("Unidentified");
   await add.click();
-  await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+  await expect(page.locator(".status")).toHaveText("Added 1 · Unplaced");
   assert.deepEqual(rows("select beverage_id from cellar_bottles order by rowid desc limit 1"), [
     { beverage_id: null },
   ]);
@@ -842,7 +857,7 @@ async function timeReview(page: Page, rows: Rows) {
       await identity.selectOption({ label: "Tea" });
       await button(page, "Add 1 bottle").click();
     } else await button(page, "Add 1 × Producer Reserve · 2020 · Unplaced").click();
-    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await expect(page.locator(".status")).toHaveText("Added 1 · Unplaced");
     const savedMs = Math.round(performance.now() - start);
     assert.equal(rows("select id from cellar_bottles").length, before + 1);
     assert.deepEqual(
@@ -889,7 +904,7 @@ async function guideVintage(page: Page, rows: Rows) {
       await page.getByLabel("Vintage or NV").fill(year);
     }
     await button(page, "Add 1 bottle").click();
-    await expect(page.locator(".status")).toHaveText("Added 1 bottle.");
+    await expect(page.locator(".status")).toHaveText("Added 1 · Unplaced");
     await expect(identity).toHaveValue("");
     // The receipt precedes the catalogue refresh. setInputFiles can
     // otherwise fire on a disabled fieldset, unlike the owner's picker.
@@ -940,10 +955,10 @@ async function guideVintage(page: Page, rows: Rows) {
   );
   const confirmed = performance.now();
   await direct.click();
-  await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+  await expect(page.locator(".status")).toHaveText("Added 6 · Unplaced");
   await expect(page.locator(".status")).toBeFocused();
   await expect(page.locator(".status")).toBeInViewport();
-  await expect(page.getByText("Farm Red · 2020 · Unplaced", { exact: true })).toBeInViewport();
+  await expect(button(page, "View bottles")).toBeInViewport();
   await expect(page.getByLabel("Read label", { exact: true })).toBeInViewport();
   process.stdout.write(
     "Ambiguous fixture " +
@@ -972,7 +987,7 @@ async function guideVintage(page: Page, rows: Rows) {
   await expect(identity.locator("option:checked")).toHaveText("Farm Red · 2021");
   assert.deepEqual(inputs().slice(start), [{ n: 1 }, { n: 2 }, { n: 1 }]);
   await button(page, "Add 1 bottle").click();
-  await expect(page.getByText("Farm Red · 2021 · Unplaced", { exact: true })).toBeInViewport();
+  await expect(page.locator(".status")).toHaveText("Added 1 · Unplaced");
   await identity.selectOption("new");
   await button(page, "Add 1 bottle").click();
   await expect(page.locator(".status")).toHaveText("Describe the new beverage.");
@@ -1075,7 +1090,7 @@ async function draftSizes(
   await expect(page.getByLabel("Quantity").last()).toHaveValue("2");
   await button(page, "Confirm my choice").click();
   await button(page, "Add 6 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Added 6 bottles.");
+  await expect(page.locator(".status")).toHaveText("Added 6 · Unplaced");
   assert.deepEqual(
     rows(
       "select count(distinct v.id) releases,sum(b.volume_ml=375) small,sum(b.volume_ml=750) large from cellar_bottles b join cellar_beverages v on b.beverage_id=v.id where v.name='Two sizes'",
@@ -1112,7 +1127,7 @@ async function assignSix(page: Page, rows: Rows) {
     await assignments.nth(i).selectOption({ label: "Group " + (i + 1) + " · " + name });
   const confirmed = performance.now();
   await button(page, "Identify 6 bottles").click();
-  await expect(page.locator(".status")).toHaveText("Identified 6 bottles.");
+  await expect(page.locator(".status")).toHaveText("Identified 6");
   const saveMs = Math.round(performance.now() - confirmed);
   assert.deepEqual(
     rows(
