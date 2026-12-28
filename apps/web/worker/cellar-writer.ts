@@ -107,11 +107,24 @@ function bound(value: unknown, maximum: number, resource: string) {
   return text;
 }
 
-async function claimFor({ db, scope }: WriterContext, captureId: string, adding: boolean) {
+async function claimFor(
+  { db, scope }: WriterContext,
+  captureId: string,
+  adding: boolean,
+  newerThan?: string | null,
+) {
   const existing = await db
     .select({ id: log.id, json: log.effectsJson })
     .from(log)
-    .where(and(inPersonalCellar(scope, log.siteId), eq(log.captureId, captureId)))
+    .where(
+      and(
+        inPersonalCellar(scope, log.siteId),
+        eq(log.captureId, captureId),
+        typeof newerThan === "string"
+          ? sql`${log.revision}>(select revision from cellar_operations where site_id=${scope.siteId} and id=${newerThan})`
+          : undefined,
+      ),
+    )
     .get();
   if (!existing) return captureId;
   if (!adding) return null;
@@ -376,10 +389,12 @@ export async function writeChange(
 
     if (
       captureId !== undefined &&
-      adding &&
+      (adding || winner.head !== request.expectedRevision) &&
       !(error instanceof ChangeError && error.message === "captureClaimed")
     )
-      await claimFor(context, captureId, true);
+      // An Identify can follow an earlier claim. Only report a competing
+      // winner if it committed after this client's inspected revision.
+      await claimFor(context, captureId, true, adding ? undefined : request.expectedRevision);
     if (
       operationConstraintFailed(
         error,
