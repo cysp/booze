@@ -235,6 +235,10 @@ function correctedDeparture(
   status?: Bottle["status"],
 ) {
   const cleared = before?.occurredOn !== undefined && event?.occurredOn === undefined;
+  if (status === undefined && event?.outcome === undefined)
+    return ["Corrected departure", cleared ? "Date cleared" : event?.occurredOn]
+      .filter(Boolean)
+      .join(" · ");
   return "Corrected departure · " + departure(event, status) + (cleared ? " · Date cleared" : "");
 }
 function transition({
@@ -247,6 +251,7 @@ function transition({
   const status = after?.status;
   const event = after?.removal ?? original;
   if (editRemoval) return correctedDeparture(before?.removal, event, status ?? before?.status);
+  if (status !== undefined && status === before?.status) return "";
   if (status === "void") return "Voided";
   if (status === "consumed" || status === "removed" || event)
     return (restore ? "Reversed void · " : "") + departure(event, status);

@@ -216,6 +216,22 @@ test("history separates recorded dates from corrected departures and reversing a
     "Recorded 2026-12-28 · Restored to stock",
   ]);
 });
+test("legacy full snapshots and partial date corrections do not invent departures", async () => {
+  const past = { status: "consumed", volumeMl: 500 };
+  const date = { occurredOn: "2026-01-02" };
+  const entries = [
+    { before: past, after: { ...past, volumeMl: 750 } },
+    { before: { removal: null }, after: { removal: date }, editRemoval: {} },
+  ].map((change, index) => ({
+    id: String(index),
+    recordedAt: "2026-12-28T00:00:00Z",
+    change: { type: "bottle", ...change },
+  }));
+  expect(await timeline(entries)).toEqual([
+    "Recorded 2026-12-28 · Bottle details updated",
+    "Recorded 2026-12-28 · Corrected departure · 2026-01-02",
+  ]);
+});
 test("history distinguishes note edits and withdrawals from catalogue relinks", async () => {
   const subject = { type: "beverage", id: "wine" };
   const note = { kind: "note", current: true, subjects: [subject, { ...subject, id: "other" }] };
