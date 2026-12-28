@@ -576,6 +576,10 @@ function useCaptureContext(cellar: Cellar) {
       </button>
     </p>
   );
+  const staleCapture =
+    (cellar.stale || review.reading?.current === false) && !cellar.refreshRequired
+      ? draft.captureId
+      : undefined;
   const canStartNext = draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired;
   return {
     workspace: data ? { ...workspace, data } : workspace,
@@ -583,6 +587,7 @@ function useCaptureContext(cellar: Cellar) {
     warning,
     loading,
     canStartNext,
+    staleCapture,
   };
 }
 
@@ -723,14 +728,12 @@ function Summary({
   locations,
   eligible,
   target,
-  opening,
   canStartNext,
   start,
   workspace,
   showReceipt,
   newRows,
 }: SummaryProps & {
-  opening: boolean;
   canStartNext: boolean;
   start: (draft: Cellar["draft"]) => void;
   workspace: Cellar["workspace"];
@@ -746,7 +749,6 @@ function Summary({
   const issues = groups.map((entry) => issue(entry, cellar, claimed, review, locations, available));
   const blocked =
     issues.some(Boolean) ||
-    opening ||
     (cellar.stale && draft.captureId !== undefined) ||
     cellar.preparing ||
     cellar.refreshFailed ||
@@ -811,7 +813,6 @@ function Summary({
       {!correcting && (
         <div className="actions">
           <button
-            disabled={opening}
             onClick={() => {
               add(claimed ? identify() : group(draft.location));
             }}
@@ -820,7 +821,6 @@ function Summary({
           </button>
           {!claimed && eligible.size > 0 && (
             <button
-              disabled={opening}
               onClick={() => {
                 add(identify());
               }}
@@ -857,7 +857,8 @@ export function CellarIntake({
   cancel: () => void;
 }): React.ReactElement {
   const { draft, edit } = cellar;
-  const { workspace, review, warning, loading, canStartNext } = useCaptureContext(cellar);
+  const { workspace, review, warning, loading, canStartNext, staleCapture } =
+    useCaptureContext(cellar);
   const { data } = workspace;
   const { resume, notice, blocked: opening } = useResume(cellar, start);
   const locations = useMemo(() => locationNames(data.locations), [data.locations]);
@@ -877,7 +878,6 @@ export function CellarIntake({
     edit({ ...draft, groups: groups.with(active, { ...g, ...patch }) });
   };
   const props = { g, cellar, review, change, claimed, locations, eligible, target, choices };
-  const staleCapture = cellar.stale && !cellar.refreshRequired ? draft.captureId : undefined;
   if (loading) return <p role="status">Checking previous photo review…</p>;
   if (claimed && choices.length === 0 && !cellar.refreshRequired)
     return (
@@ -894,7 +894,7 @@ export function CellarIntake({
       </div>
     );
   return (
-    <div className="layout">
+    <fieldset className="layout" disabled={opening}>
       <div className="panel">
         {notice}
         {staleCapture !== undefined && !opening && (
@@ -907,7 +907,7 @@ export function CellarIntake({
             Review latest choices
           </button>
         )}
-        <fieldset className="body" disabled={opening}>
+        <div className="body">
           {warning}
           {!draft.find && !claimed && !correcting && (
             <NewRows {...props} locations={locations} rowCount={newRows.length} />
@@ -921,7 +921,7 @@ export function CellarIntake({
             />
           )}
           {!draft.find && <ActiveChoice {...props} cancel={cancel} />}
-        </fieldset>
+        </div>
       </div>
       {draft.find ? (
         <aside className="panel">
@@ -931,7 +931,6 @@ export function CellarIntake({
       ) : (
         <Summary
           {...props}
-          opening={opening}
           start={start}
           canStartNext={canStartNext}
           workspace={workspace}
@@ -939,6 +938,6 @@ export function CellarIntake({
           newRows={newRows}
         />
       )}
-    </div>
+    </fieldset>
   );
 }

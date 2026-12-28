@@ -269,23 +269,31 @@ function describe(entry: HistoryEntry) {
 }
 function History({ cellar, id }: { cellar: Cellar; id: string }) {
   const [rows, setRows] = useState<z.infer<typeof entries>["entries"]>();
+  const pending = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => pending.current?.abort(), [id, cellar.workspace.revision]);
   async function load() {
+    pending.current?.abort();
+    const check = new AbortController();
+    pending.current = check;
     try {
       const { request } = cellar;
       const response = await request(api + "?bottleId=" + encodeURIComponent(id), {
+        signal: check.signal,
         cache: "no-store",
       });
       if (!response.ok) throw new Error("History unavailable");
       const history = entries.parse(await response.json());
+      if (check.signal.aborted) return;
       if (history.revision !== cellar.workspace.revision) {
         setRows(undefined);
         await cellar.refresh();
-        cellar.setMessage("Cellar changed. Review this bottle before viewing history.");
+        if (!check.signal.aborted)
+          cellar.setMessage("Cellar changed. Review this bottle before viewing history.");
         return;
       }
       setRows(history.entries);
     } catch {
-      cellar.setMessage("History unavailable. Try again.");
+      if (!check.signal.aborted) cellar.setMessage("History unavailable. Try again.");
     }
   }
   return (

@@ -33,7 +33,7 @@ const inventory = {
     assessments: [],
   },
 };
-const key = "booze:cellar:2:personal";
+const key = "booze:cellar:3:personal";
 function startRecovery() {
   clerk.session.getToken.mockResolvedValue("current");
   const write = {
@@ -257,3 +257,47 @@ it("preserves a rejected Stock move and the exact blocker through failed refresh
   expect(screen.queryByText(/Review the latest details before saving this addition/u)).toBeNull();
   expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
+
+it.each([false, true])(
+  "opens an old v2 tab without replaying or overwriting it (pending %s)",
+  async (pending) => {
+    clerk.session.getToken.mockResolvedValue("current");
+    const previous = "booze:cellar:2:personal";
+    const old = JSON.stringify({
+      revision: "r2",
+      draft: {
+        location: "",
+        note: "",
+        find: false,
+        evidenceIds: [],
+        groups: [
+          {
+            search: "",
+            beverage: "",
+            name: "",
+            bottles: [{ quantity: "1", size: "", selected: [] }],
+          },
+        ],
+      },
+      pending: pending
+        ? {
+            reset: true,
+            write: {
+              requestId: crypto.randomUUID(),
+              expectedRevision: "r2",
+              actions: [{ kind: "create", type: "bottle", fields: {} }],
+            },
+          }
+        : undefined,
+    });
+    sessionStorage.setItem(previous, old);
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(inventory));
+    render(<CellarSession publishableKey="fixture" />);
+    await screen.findByText(/Check Stock before repeating/u);
+    expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add bottles" }));
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "6" } });
+    expect(sessionStorage.getItem(previous)).toBe(old);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);

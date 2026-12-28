@@ -84,7 +84,7 @@ function reply(data: Workspace["data"], url: RequestInfo | URL) {
   return Response.json({ ...workspace, data });
 }
 const request = async (url: RequestInfo | URL) => reply(workspace.data, url);
-const key = "booze:cellar:2:labels";
+const key = "booze:cellar:3:labels";
 afterEach(() => {
   sessionStorage.removeItem(key);
 });
@@ -1376,7 +1376,7 @@ test("a rejected addition stays editable but cannot save before refreshing the c
   page.unmount();
   render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Refresh cellar" }));
-  await screen.findByText(/Another reading replaced/u);
+  await screen.findByText(/photos or reading changed/u);
   expect(screen.getByLabelText("Size (mL)")).toHaveProperty("value", "375");
   expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "Continue without citation" }));

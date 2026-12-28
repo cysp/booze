@@ -252,7 +252,7 @@ function changedChoices(draft: Draft, previous: Workspace, latest: Workspace) {
 }
 
 export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
-  const key = "booze:cellar:2:" + initial.scope;
+  const key = "booze:cellar:3:" + initial.scope;
   const [workspace, setWorkspace] = useState(initial);
   const [refreshState, setRefreshState] = useState<"current" | "deferred" | "preparing" | "failed">(
     "current",
@@ -370,7 +370,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       let next = rejected.draft;
       // Photo changes alone do not advance the revision. Reopen the selection
       // together with stock before letting Save accept the refreshed facts.
-      if (captureId !== undefined && !rejected.draft.claim) {
+      if (captureId !== undefined) {
         const body = await loadReview(request, captureId);
         if (body.revision !== latest.revision) throw new Error("Cellar changed during review");
         next = reopen(next, body.result);
@@ -433,7 +433,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       const outcome = describeReceipt(ack, write, workspace);
       recordOutcome(
         {
-          revision: session.revision === write.expectedRevision ? ack.revision : session.revision,
+          revision:
+            reset || session.revision === write.expectedRevision ? ack.revision : session.revision,
           draft: reset ? fresh(draft.location) : draft,
         },
         outcome,
