@@ -20,8 +20,6 @@ export function labelExtractionFixture(): BottleExtractorResult {
       alcoholPercent: textField(null),
       bottleVolumeMl: textField(null),
       addressQualification: textField(null),
-      barcode: textField(null),
-      lotCode: textField(null),
       description: textField(null),
       drinkingAdvice: textField(null),
     },

@@ -22,8 +22,6 @@ const textFields = [
   "alcoholPercent",
   "bottleVolumeMl",
   "addressQualification",
-  "barcode",
-  "lotCode",
   "description",
   "drinkingAdvice",
 ];
@@ -116,6 +114,7 @@ await describe("OCR extractor response validation", async () => {
     const fields = z
       .object({ properties: z.record(z.string(), z.unknown()) })
       .parse(properties["fields"]).properties;
+    assert.ok(!("lotCode" in fields) && !("barcode" in fields));
     const winery = z
       .object({
         properties: z.record(z.string(), z.unknown()),
@@ -140,6 +139,19 @@ await describe("OCR extractor response validation", async () => {
     );
     assert.deepEqual(result.configuration, defaultBottleExtractorConfig);
     assert.equal("rawResponse" in result, false);
+  });
+
+  await it("preserves archived readings with structured codes and new transcriptions without them", () => {
+    const payload = extraction();
+    const raw_text_by_image = [{ image_index: 1, text: "Lot X42 9330011223344", notes: [] }];
+    const code = { value: "X42", confidence: 1, evidence: ["X42"], notes: [] };
+    for (const fields of [
+      payload.fields,
+      { ...payload.fields, lotCode: code, barcode: { ...code, value: "9330011223344" } },
+    ]) {
+      const reading = { ...payload, raw_text_by_image, fields };
+      assert.deepEqual(cellarExtraction.parse(reading), reading);
+    }
   });
 
   await it("preserves nine notes on the second image instead of failing the capture", async (t) => {
@@ -260,7 +272,7 @@ await it("requests grouped subjects and validates their image regions", async (t
   assert.equal(result.model, "google/gemini-3.5-flash-lite");
   assert.equal(result.extractorId, "google-gemini-3.5-flash-lite/cellar-v1");
   assert.deepEqual(result.result.subjects, payload.subjects);
-  assert.equal(result.configuration.promptVersion, "cellar-labels-v2");
+  assert.equal(result.configuration.promptVersion, "cellar-labels-v3");
   const [subject] = payload.subjects;
   const box = subject?.regions[0];
   assert.ok(box);
