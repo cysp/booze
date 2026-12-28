@@ -5,7 +5,7 @@ import { cellarWrite } from "../shared/cellar-change.ts";
 import { bottleHistory } from "../shared/cellar-history.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
 import { writeChange } from "./cellar-writer.ts";
-import { cellarReader } from "./cellar-reader.ts";
+import { cellarReader, readBottleHistory } from "./cellar-reader.ts";
 import { asD1, seededCellar, createdIds } from "./d1-support.ts";
 
 const create = { kind: "create", type: "location", fields: { name: "Fridge" } };
@@ -893,6 +893,17 @@ await test("a merge changes only assignment and ordered links, preserving even w
     { mergeInto: "wine", before: { name: "Duplicate" } },
   );
   assert.match(JSON.stringify(bottleHistory(data.operations ?? [], first)), /Duplicate/u);
+  const { entries } = await readBottleHistory(context.db, context.scope, "one");
+  const relinked = entries.filter((e) => "id" in e && e.id === receipt.revision);
+  for (const [kind, current] of [
+    ["note", false],
+    ["assessment", true],
+    ["observation", true],
+  ] as const) {
+    assert.partialDeepStrictEqual(relinked, [
+      { change: { type: "annotation", kind, current, event: "retargeted" } },
+    ]);
+  }
   assert.deepEqual(db.prepare("pragma foreign_key_check").all(), []);
 });
 

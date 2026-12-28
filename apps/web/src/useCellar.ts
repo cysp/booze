@@ -172,6 +172,33 @@ function rejectedMessage(
   return messages.join(" ");
 }
 
+function rejectionOutcome(
+  problem: z.infer<typeof rejection>,
+  write: Write,
+): NonNullable<Session["outcome"]> {
+  const [action] = write.actions;
+  if (action?.type === "bottle" && action.kind === "update") {
+    const [id] = action.ids;
+    const corrects = action.fields.restore?.corrects;
+    if (id !== undefined && corrects !== undefined) {
+      // Only a stale snapshot permits another attempt. The original departure
+      // stays pinned, including when recovering a previously uncertain Undo.
+      if (problem.error === "stale")
+        return {
+          message: "The cellar changed. Nothing undone. Check Stock before trying Undo again.",
+          ids: [],
+          undo: { id, corrects },
+        };
+      return { message: "Could not undo this drink. Check the bottle’s history.", ids: [] };
+    }
+  }
+  return {
+    message: rejectedMessage(problem, write),
+    ids: problem.winner?.bottleIds ?? [],
+    revision: problem.winner?.operationId,
+  };
+}
+
 const launch = z.object({ readingId: z.uuid() });
 class MissingCapture extends Error {}
 export async function loadReview(
@@ -214,7 +241,7 @@ function changedChoices(draft: Draft, previous: Workspace, latest: Workspace) {
           : "A selected beverage was removed.",
       );
     }
-    for (const bottleId of group.bottles.flatMap((b) => b.selected)) {
+    for (const bottleId of group.existing?.selected ?? []) {
       const old = previous.data.bottles.find((b) => b.id === bottleId);
       const updated = latest.data.bottles.find((b) => b.id === bottleId);
       if (updated?.reserved === true && old?.reserved !== true)
@@ -395,11 +422,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
             pending: undefined,
             draft: reset && error !== "limit" ? { ...draft, claim, refreshRequired: true } : draft,
           },
-          {
-            message: rejectedMessage(result.data, write),
-            ids: winner?.bottleIds ?? [],
-            revision: winner?.operationId,
-          },
+          rejectionOutcome(result.data, write),
         );
         if (error === "limit") return;
         if (reset) await refreshRejected();

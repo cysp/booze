@@ -132,6 +132,16 @@ function relevantChange(change: Change, bottleId: string, before: Assignment, af
   }
 }
 
+// A merge can move a withdrawn note without withdrawing it again.
+// Older catalogue repairs also changed links.
+function annotationChange({ before, after }: Extract<Change, { type: "annotation" }>) {
+  if (!after) return "deleted";
+  if (!before) return "created";
+  if (before.current && !after.current) return "withdrawn";
+  if (JSON.stringify(before.subjects) !== JSON.stringify(after.subjects)) return "retargeted";
+  return "edited";
+}
+
 function timelineChange(change: Change) {
   if (change.type === "beverage") {
     const { bottleIds: _, ...release } = change;
@@ -141,7 +151,12 @@ function timelineChange(change: Change) {
     const { before, after, ...record } = change;
     const state = after ?? before;
     if (!state) throw new Error("Missing annotation");
-    return { ...record, kind: state.kind, current: after?.current ?? false };
+    return {
+      ...record,
+      kind: state.kind,
+      current: after?.current ?? false,
+      event: annotationChange(change),
+    };
   }
   return change;
 }
