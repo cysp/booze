@@ -44,7 +44,7 @@ export class ChangeError extends Error {
 }
 
 type Local = string | { created: number };
-type Beverage = Omit<CellarData["beverages"][number], "id" | "bottleIds">;
+type Beverage = Omit<CellarData["beverages"][number], "id">;
 type Bottle<T> = {
   locationId: T | null;
   beverageId: T | null;
@@ -84,7 +84,7 @@ export type Effect<T = Local> =
   | AnnotationChange<T>
   | DetachedNote
   | Change<T, "location", { name: string }>
-  | (Change<T, "beverage", Beverage, Beverage | null> & { bottleIds: string[] })
+  | Change<T, "beverage", Beverage, Beverage | null>
   | (Change<T, "bottle", Bottle<string>, Bottle<T>> & {
       member?: number;
       captureId?: string;
@@ -370,14 +370,14 @@ function beverageEffect(
       : null;
   const before = existing && { name: existing.name, details: existing.details };
   if ("delete" in action.fields) {
-    if (!existing || existing.bottleIds.length > 0) throw new ChangeError("invalid", index);
-    return { index, type: "beverage", id, before, after: null, bottleIds: [] };
+    if (!existing) throw new ChangeError("invalid", index);
+    return { index, type: "beverage", id, before, after: null };
   }
   const after = {
     name: action.fields.name ?? existing?.name ?? "",
     details: patch(beverageDetails, existing?.details ?? null, action.fields.details),
   };
-  return { index, type: "beverage", id, before, after, bottleIds: existing?.bottleIds ?? [] };
+  return { index, type: "beverage", id, before, after };
 }
 
 export function subjectsOf(

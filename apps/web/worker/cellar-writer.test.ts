@@ -671,7 +671,14 @@ await test("lookalike releases, editions, package sizes and serialised bottles r
     const bottleIds = packageIds.filter((_, j) => packages[j]?.release === i).toSorted();
     assert.deepEqual(
       data.beverages?.find((b) => b.id === ids[i]),
-      { ...label, id: ids[i], bottleIds },
+      { ...label, id: ids[i] },
+    );
+    assert.deepEqual(
+      data.bottles
+        ?.filter((b) => b.beverageId === ids[i])
+        .map((b) => b.id)
+        .toSorted(),
+      bottleIds,
     );
   }
   const bottles = packageIds.map((id) => data.bottles?.find((b) => b.id === id));

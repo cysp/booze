@@ -43,7 +43,7 @@ const historicalChange = z.discriminatedUnion("type", [
     id,
     before: beverage.nullable(),
     after: beverage.nullable(),
-    bottleIds: z.array(id),
+    bottleIds: z.array(id).optional(),
   }),
   z.object({ type: z.literal("location"), id, before: location.nullable(), after: location }),
   z.object({
@@ -78,9 +78,17 @@ export function bottleHistory(operations: z.infer<typeof history>, bottleId: str
   const names = new Map<string, string>();
   const locations = new Map<string, string>();
   const entries: object[] = [];
+  let assignment: string | null | undefined;
   for (const { changes, ...operation } of operations) {
     const stock = changes.find((c) => c.type === "bottle" && c.id === bottleId);
-    const previous = stock?.type === "bottle" ? stock.before?.beverageId : null;
+    const previous =
+      stock?.type === "bottle" && stock.before === null
+        ? null
+        : stock?.type === "bottle" && stock.before?.beverageId !== undefined
+          ? stock.before.beverageId
+          : assignment;
+    if (stock?.type === "bottle" && stock.after.beverageId !== undefined)
+      assignment = stock.after.beverageId;
     const oldName = nameAt(names, previous);
     for (const change of changes) {
       if (change.type === "beverage" && change.after) names.set(change.id, change.after.name);
@@ -96,7 +104,10 @@ export function bottleHistory(operations: z.infer<typeof history>, bottleId: str
           locationName: nameAt(locations, change.after.locationId),
         });
       }
-      if (change.type === "beverage" && change.bottleIds.includes(bottleId)) {
+      if (
+        change.type === "beverage" &&
+        (change.bottleIds?.includes(bottleId) ?? change.id === previous)
+      ) {
         const { bottleIds: _, ...release } = change;
         entries.push({ ...operation, change: release });
       }

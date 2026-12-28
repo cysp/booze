@@ -45,8 +45,8 @@ export async function seedScale(
   const { body } = await programInput(data);
   assert.equal(gunzipSync(body).toString(), JSON.stringify(data));
   assert.equal(
-    (await read(["bottles"], "5db1803b-8d56-4c71-9eb5-000000002400")).coverage.bottles,
-    2400,
+    (await read(["bottles"], "5db1803b-8d56-4c71-9eb5-000000002400")).data.bottles?.length,
+    1,
   );
   await exportOwner(db, scope, multipartBucket().bucket, directory);
   const { bottles, beverages, history } = readExport(directory).data;
@@ -58,13 +58,13 @@ export async function seedScale(
     }) + "\n",
   );
 }
-const auditScale = `({bottles,beverages,history})=>{
+const auditScale = `({currentStock:bottles,beverages,history})=>{
  const entries = new Map(history.flatMap(op=>op.changes.map(c=>[c.id,c.after])));
  const releases = new Map(beverages.map(v=>[v.id,v]));
  return {
    unique: new Set(bottles.map(b=>b.id)).size,
    matched:bottles.every((b,i)=>b.id==='5db1803b-8d56-4c71-9eb5-'+String(i+1).padStart(12,'0')
-     && releases.get(b.beverageId).bottleIds.includes(b.id)
+     && !("bottleIds" in releases.get(b.beverageId))
      && releases.get(b.beverageId).name==='Red '+(1+Math.floor(i/6))
      && entries.get(b.id).beverageId===b.beverageId && entries.get(b.id).details.lot===b.details.lot
      && b.status==='inStock'
@@ -76,16 +76,16 @@ const auditScale = `({bottles,beverages,history})=>{
    private:JSON.stringify({history,bottles,beverages}).includes("PRIVATE")
  };
 }`;
-export async function exerciseScale(port: number, owner: string): Promise<void> {
+export async function exerciseScale(port: number, owner: string, db: D1Database): Promise<void> {
   const url = new URL("http://127.0.0.1:" + port + "/mcp");
   const reply = await mcpCall(url, owner, "cellar.read", {
-    datasets: ["bottles", "beverages", "history"],
+    datasets: ["currentStock", "beverages", "history"],
     code: auditScale,
   });
   assert.ok(reply.structuredContent !== undefined, JSON.stringify(reply.content));
   assert.partialDeepStrictEqual(reply.structuredContent, {
     revision: "r75",
-    coverage: { bottles: 2400, beverages: 400, history: 75 },
+
     result: {
       unique: 2400,
       matched: true,
@@ -106,5 +106,33 @@ export async function exerciseScale(port: number, owner: string): Promise<void> 
   });
   process.stdout.write(
     "Verified 2400 stock IDs, volumes, reservations, 400 releases, lots, history and browser timeline.\n",
+  );
+
+  // Age the same isolated fixture only after checking its original export and history.
+  await db.batch([
+    db.prepare(
+      "update cellar_bottles set status='consumed',reserved_for=null where id > '5db1803b-8d56-4c71-9eb5-000000000005'",
+    ),
+    db.prepare(`with recursive seq(n) as (select 1 union all select n+1 from seq where n<1697)
+      insert into cellar_bottles(site_id,id,status) select 'home','past-'||n,'removed' from seq`),
+  ]);
+  const expected = await db
+    .prepare("select id from cellar_bottles where site_id='home' and status='inStock' order by id")
+    .all<{ id: string }>();
+  assert.equal(expected.results.length, 5);
+  assert.equal(
+    await db
+      .prepare("select count(*) from cellar_bottles where status in ('consumed','removed')")
+      .first("count(*)"),
+    4092,
+  );
+  const stock = await mcpCall(url, owner, "cellar.read", {
+    datasets: ["currentStock"],
+    code: "({currentStock}) => currentStock.map(b => b.id)",
+  });
+  assert.partialDeepStrictEqual(
+    stock.structuredContent,
+    { result: expected.results.map((row) => row.id) },
+    JSON.stringify(stock.content),
   );
 }

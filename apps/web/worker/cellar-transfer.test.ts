@@ -313,6 +313,43 @@ async function frozenExport(t: TestContext, a: ReturnType<typeof fixture>) {
     frozen.close();
   }
 }
+await test("archive counts and links include void bottles and their private facts", async (t) => {
+  const a = fixture(t);
+  a.raw.exec(`
+    INSERT INTO cellar_beverages(site_id,id,name) VALUES ('s','release','Old');
+    INSERT INTO cellar_bottles(site_id,id,status,beverage_id,purchase_json) VALUES
+      ('s','visible','inStock','release',null), ('s','hidden','void','release','{"seller":"PRIVATE"}');
+    INSERT INTO cellar_annotations(site_id,id,author,kind,body_json) VALUES
+      ('s','shared','Owner','note','{"text":"shared"}'), ('s','window','Owner','assessment','{"drinkingWindow":{"fromYear":2021}}');
+    INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,bottle_id) VALUES
+      ('s','shared',0,'hidden'), ('s','shared',1,'visible'), ('s','window',0,'hidden');
+  `);
+  const directory = await frozenExport(t, a);
+  const { data } = readExport(directory);
+  assert.deepEqual(
+    data.bottles.map((b) => [b.id, b.beverageId, b.status]),
+    [
+      ["hidden", "release", "void"],
+      ["visible", "release", "inStock"],
+    ],
+  );
+  assert.deepEqual(
+    data.annotations.find((n) => n.id === "shared")?.subjects.map((s) => s.id),
+    ["hidden", "visible"],
+  );
+  assert.deepEqual(data.purchases, [{ id: "hidden", purchase: { seller: "PRIVATE" } }]);
+  assert.deepEqual(data.assessments[0]?.subject, { type: "bottle", id: "hidden" });
+  const info = manifest.parse(
+    JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8")),
+  );
+  assert.partialDeepStrictEqual(info.coverage, {
+    bottles: 2,
+    annotations: 2,
+    purchases: 1,
+    assessments: 1,
+  });
+});
+
 await test("reading completion at the same revision, saved regions, pending work and deliberate erasure survive export", async (t) => {
   const a = fixture(t);
   const { captureId, evidenceIds, selection } = await stagePhotos(
@@ -716,8 +753,13 @@ await test("committed identification survives photo withdrawal", async (t) => {
   });
   await decidePhoto(a.ctx, { action: "removeWithReadings", photoId, readingIds: [] });
   const { data } = readExport(await frozenExport(t, a));
+  const white = data.beverages.find((v) => v.name === "White");
+  assert.ok(white);
   assert.deepEqual(
-    data.beverages.find((v) => v.name === "White")?.bottleIds.toSorted(),
+    data.bottles
+      .filter((b) => b.beverageId === white.id)
+      .map((b) => b.id)
+      .toSorted(),
     ids.toSorted(),
   );
   assert.equal(data.evidence[0]?.withdrawn, true);

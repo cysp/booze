@@ -61,13 +61,8 @@ async function read(
   return request(42, "tools/call", { name: "cellar.read", arguments: input }, run, reader);
 }
 
-function reply(
-  coverage: Record<string, number>,
-  result: unknown,
-  revision = "r41",
-  asOf = "2026-12-22T01:23:45Z",
-) {
-  const structuredContent = { revision, asOf, coverage, result };
+function reply(result: unknown, revision = "r41", asOf = "2026-12-22T01:23:45Z") {
+  const structuredContent = { revision, asOf, result };
   return {
     content: [{ type: "text", text: JSON.stringify(structuredContent) }],
     structuredContent,
@@ -82,7 +77,7 @@ await test("isolated discovery exposes only cellar.read with four exclusive requ
   assert.equal(tool.name, "cellar.read");
   assert.match(
     tool.description ?? "",
-    /"datasets":\["bottles"\],"code":"\(\{bottles\}\) => bottles.length"/u,
+    /"datasets":\["currentStock"\],"code":"\(\{currentStock\}\) => currentStock.length"/u,
   );
   assert.equal(tool.annotations?.readOnlyHint, true);
   assert.equal(tool.annotations?.openWorldHint, false);
@@ -101,40 +96,36 @@ await test("isolated discovery exposes only cellar.read with four exclusive requ
   assert.equal(tool.inputSchema["additionalProperties"], false);
   assert.deepEqual(tool.outputSchema?.required?.toSorted(), [
     "asOf",
-    "coverage",
+
     "result",
     "revision",
   ]);
 });
 
 await test("a guessed query key gets the supported program form without executing", async () => {
-  const response = await read({ datasets: ["bottles"], query: "() => null" });
+  const response = await read({ datasets: ["currentStock"], query: "() => null" });
   assert.equal(response["isError"], true);
   assert.match(JSON.stringify(response["content"]), /datasets \+ code/u);
 });
 
-await test("the conversation fixture supplies every selected array and only owned beverage links", async () => {
+await test("the conversation fixture supplies every selected array and no inverse beverage links", async () => {
   const result = await read(
     { datasets: ["beverages", "purchases"], code: "data => data" },
     async (_, data) => data,
   );
   assert.deepEqual(
     result,
-    reply(
-      { beverages: 2, purchases: 0 },
-      {
-        beverages: [
-          {
-            id: "due",
-            name: "Test red",
-            details: null,
-            bottleIds: ["gone", "held", "placed", "unplaced"],
-          },
-          { id: "later", name: "Test white", details: null, bottleIds: ["wait"] },
-        ],
-        purchases: [],
-      },
-    ),
+    reply({
+      beverages: [
+        {
+          id: "due",
+          name: "Test red",
+          details: null,
+        },
+        { id: "later", name: "Test white", details: null },
+      ],
+      purchases: [],
+    }),
   );
 });
 
@@ -144,7 +135,7 @@ await test("tools/call returns the exact projected location and snapshot in both
     { id: "garage", name: "Garage" },
   ]) {
     const result = await read({ dataset: "locations", id: location.id });
-    assert.deepEqual(result, reply({ locations: 2 }, location));
+    assert.deepEqual(result, reply(location));
   }
 });
 
@@ -171,9 +162,10 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     { dataset: "actions", id: "one" },
     { datasets: ["actions"], code: "() => null" },
     { ...lookup, schema: ["locations"] },
-    { datasets: ["bottles"] },
-    { datasets: ["bottles", "bottles"], code: "() => null" },
-    { datasets: ["bottles", "notes"], code: "() => null" },
+    { datasets: ["bottles"], code: "() => null" },
+    { datasets: ["currentStock"] },
+    { datasets: ["currentStock", "currentStock"], code: "() => null" },
+    { datasets: ["currentStock", "notes"], code: "() => null" },
     { datasets: [], code: " " },
     { datasets: [], code: "() => null", ownerId: "bob" },
   ]) {
@@ -205,7 +197,7 @@ await test("action types share the schema read and revision without loading any 
   );
   assert.match(result.actions, /unitPrice\?: \{ value: string; currency: string \} \| null/u);
   assert.doesNotMatch(result.actions, /unknown|instruction/u);
-  assert.deepEqual(response, reply({}, result));
+  assert.deepEqual(response, reply(result));
   assert.deepEqual(
     reader.mock.calls.map((c) => c.arguments[0]),
     [[]],
@@ -213,38 +205,32 @@ await test("action types share the schema read and revision without loading any 
 });
 
 await test("schema gives only the requested array definitions, units and null meanings", async () => {
-  const result = await read({ schema: ["bottles", "assessments"] });
+  const result = await read({ schema: ["currentStock", "assessments"] });
   assert.deepEqual(
     result,
-    reply(
-      {},
-      {
-        bottles:
-          'declare const bottles: { id: string; beverageId: string | null /* null if unidentified */; locationId: string | null /* null if unplaced */; position: string | null /* null if unknown */; bottleNumber: string | null /* null if unnumbered */; volumeMl: number | null /* labelled mL, null if unknown */; status: "inStock" | "consumed" | "removed" | "void"; details?: { packaging?: string; lot?: string; identifiers?: { scheme: string; value: string; scope: "tradeItem" | "lot" | "instance" }[]; arrivedOn?: string /* ISO date */ } | null; opened?: boolean; reserved: boolean; eligibleForAllocation: boolean }[];',
-        assessments:
-          'declare const assessments: { id: string; current: boolean; subject: { type: "beverage" | "bottle"; id: string }; drinkingWindow: { fromYear: number | null /* integer calendar year, null if unknown */; toYear: number | null /* integer calendar year, null if unknown */ } | null /* null if no window */ }[];',
-      },
-    ),
+    reply({
+      currentStock:
+        'declare const currentStock: { id: string; beverageId: string | null /* null if unidentified */; locationId: string | null /* null if unplaced */; position: string | null /* null if unknown */; bottleNumber: string | null /* null if unnumbered */; volumeMl: number | null /* labelled mL, null if unknown */; status: "inStock" | "consumed" | "removed" | "void"; details?: { packaging?: string; lot?: string; identifiers?: { scheme: string; value: string; scope: "tradeItem" | "lot" | "instance" }[]; arrivedOn?: string /* ISO date */ } | null; opened?: boolean; reserved: boolean; eligibleForAllocation: boolean }[];',
+      assessments:
+        'declare const assessments: { id: string; current: boolean; subject: { type: "beverage" | "bottle"; id: string }; drinkingWindow: { fromYear: number | null /* integer calendar year, null if unknown */; toYear: number | null /* integer calendar year, null if unknown */ } | null /* null if no window */ }[];',
+    }),
   );
 });
 
 await test("lookup hides the reservation reason and foreign records without running a program", async () => {
   assert.deepEqual(
     await read({ dataset: "bottles", id: "held" }),
-    reply(
-      { bottles: 6 },
-      {
-        id: "held",
-        beverageId: "due",
-        locationId: " garage/棚 ",
-        position: null,
-        bottleNumber: null,
-        volumeMl: null,
-        status: "inStock",
-        reserved: true,
-        eligibleForAllocation: false,
-      },
-    ),
+    reply({
+      id: "held",
+      beverageId: "due",
+      locationId: " garage/棚 ",
+      position: null,
+      bottleNumber: null,
+      volumeMl: null,
+      status: "inStock",
+      reserved: true,
+      eligibleForAllocation: false,
+    }),
   );
   for (const dataset of ["locations", "bottles", "assessments"]) {
     const hidden = await read({ dataset, id: "foreign" });
@@ -254,18 +240,18 @@ await test("lookup hides the reservation reason and foreign records without runn
   const other = { ...snapshot, ownerId: "bob" };
   assert.deepEqual(
     await read({ dataset: "locations", id: "foreign" }, undefined, fixtureReader(other)),
-    reply({ locations: 1 }, { id: "foreign", name: "Other cellar" }),
+    reply({ id: "foreign", name: "Other cellar" }),
   );
 });
 
 await test("the drinking-window example counts bottles once and separates unknown placement", async () => {
-  const query = { datasets: ["bottles", "assessments"], code: drinkingWindow.toString() };
+  const query = { datasets: ["currentStock", "assessments"], code: drinkingWindow.toString() };
   let received: SelectedDatasets | undefined;
   const run: RunProgram = async (code, data) => {
     assert.equal(code, drinkingWindow.toString());
     received = data;
-    assert.ok(data.bottles && data.assessments);
-    return drinkingWindow({ bottles: data.bottles, assessments: data.assessments });
+    assert.ok(data.currentStock && data.assessments);
+    return drinkingWindow({ currentStock: data.currentStock, assessments: data.assessments });
   };
   const result = await read(query, run);
   const later = { type: "beverage", id: "later" } as const;
@@ -285,17 +271,11 @@ await test("the drinking-window example counts bottles once and separates unknow
     drinkingWindow: { fromYear: null, toYear: 2026 },
   };
   assert.deepEqual(received, {
-    bottles: [
+    currentStock: [
       { ...available, id: "placed" },
       { ...available, id: "unplaced", locationId: null },
       { ...available, id: "held", reserved: true, eligibleForAllocation: false },
-      {
-        ...available,
-        id: "gone",
-        status: "consumed",
-        locationId: null,
-        eligibleForAllocation: false,
-      },
+
       { ...available, id: "wait", beverageId: "later" },
       { ...available, id: "unknown", beverageId: null },
     ],
@@ -310,7 +290,7 @@ await test("the drinking-window example counts bottles once and separates unknow
   });
   assert.deepEqual(
     result,
-    reply({ bottles: 6, assessments: 6 }, [
+    reply([
       { locationId: " garage/棚 ", count: 1 },
       { locationId: null, count: 1 },
     ]),
@@ -328,7 +308,6 @@ await test("the drinking-window example counts bottles once and separates unknow
   assert.deepEqual(
     await read(query, run, fixtureReader(changed)),
     reply(
-      { bottles: 6, assessments: 7 },
       [
         { locationId: " garage/棚 ", count: 2 },
         { locationId: null, count: 1 },
@@ -340,12 +319,12 @@ await test("the drinking-window example counts bottles once and separates unknow
 });
 
 await test("a program cannot replace host metadata or read unselected datasets", async () => {
-  const forged = { revision: "client", asOf: "never", coverage: { bottles: 99 }, result: [] };
+  const forged = { revision: "client", asOf: "never", coverage: { currentStock: 99 }, result: [] };
   const result = await read({ datasets: [], code: "() => null" }, async (_, data) => {
     assert.deepEqual(data, {});
     return forged;
   });
-  assert.deepEqual(result, reply({}, forged));
+  assert.deepEqual(result, reply(forged));
 });
 
 await test("the guest suppresses console output before loading the query", async () => {

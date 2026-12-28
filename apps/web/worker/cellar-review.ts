@@ -88,7 +88,7 @@ export async function captureReview(
 ): Promise<{
   revision: string;
   asOf: string;
-  coverage: Record<string, never>;
+
   result:
     | Awaited<ReturnType<typeof receipt>>
     | Awaited<ReturnType<typeof reviewState>>
@@ -97,7 +97,7 @@ export async function captureReview(
   const read = cellarReader(ctx.db, ctx.scope);
   if ("uploadId" in query) {
     const { revision, asOf } = await read([]);
-    return { revision, asOf, coverage: {}, result: await receipt(ctx, query.uploadId) };
+    return { revision, asOf, result: await receipt(ctx, query.uploadId) };
   }
   const current = await waitForReading(ctx, query.captureId, query.waitFor, signal);
   const { revision, asOf } = await read([]);
@@ -106,12 +106,12 @@ export async function captureReview(
     return {
       revision,
       asOf,
-      coverage: {},
+
       result: { captureId: query.captureId, reading: { id: current.id, status: "pending" } },
     };
   const result = await reviewState(ctx, query.captureId, current, browser);
   if ((await read([])).revision !== revision) throw new ChangeError("stale");
-  return { revision, asOf, coverage: {}, result };
+  return { revision, asOf, result };
 }
 async function waitForReading(
   ctx: MediaContext,

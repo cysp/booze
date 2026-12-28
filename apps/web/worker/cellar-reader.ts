@@ -11,7 +11,7 @@ import {
   sites,
   type BoozeDatabase,
 } from "@chikachow/booze-db";
-import { and, count, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { bottleHistory } from "../shared/cellar-history.ts";
 import { HTTPException } from "hono/http-exception";
 import { selectedDatasets, type SelectedDatasets, type Dataset } from "../shared/cellar.ts";
@@ -25,7 +25,6 @@ export type CellarReader = (
   data: SelectedDatasets;
   revision: string;
   asOf: string;
-  coverage: Partial<Record<Dataset, number>>;
 }>;
 export const maximumResultBytes = 8 * 1024;
 // Bound the trusted JSON before compression and the request sent to the guest separately.
@@ -42,9 +41,74 @@ export class ProgramLimit extends Error {
   }
 }
 
+const orderedSubjects = sql`json_group_array(json_object('type',
+  case when bottle_id is not null then 'bottle' when location_id is not null then 'location' else 'beverage' end,
+  'id',coalesce(bottle_id,location_id,beverage_id)) order by ordinal)`;
 export function annotationSubjects(siteId: SQL, id: SQL): SQL {
-  return sql`(select json_group_array(json_object('type',case when t.bottle_id is not null then 'bottle' when t.location_id is not null then 'location' else 'beverage' end,'id',coalesce(t.bottle_id,t.location_id,t.beverage_id)) order by t.ordinal)
+  return sql`(select ${orderedSubjects}
        from cellar_annotation_targets t where t.site_id=${siteId} and t.annotation_id=${id})`;
+}
+
+const targetLink = and(
+  eq(annotations.siteId, targets.siteId),
+  eq(annotations.id, targets.annotationId),
+);
+const visibleTarget = sql`not exists(select 1 from cellar_bottles b where b.site_id=${targets.siteId} and b.id=${targets.bottleId} and b.status='void')`;
+
+const currentStock = eq(bottles.status, "inStock");
+const pastStock = inArray(bottles.status, ["consumed", "removed"]);
+const nonvoid = sql`${bottles.status} != 'void'`;
+type BrowserStock = "current" | "past" | "all" | { exactId: string };
+type Audience = "program" | "archive" | { browser: true; stock?: BrowserStock };
+
+function stockFilter(stock: BrowserStock) {
+  switch (stock) {
+    case "current":
+      return currentStock;
+    case "past":
+      return pastStock;
+    case "all":
+      return nonvoid;
+    default:
+      return eq(bottles.id, stock.exactId);
+  }
+}
+
+function bottleFilter(name: Dataset, stock: BrowserStock | undefined, complete: boolean) {
+  if (name === "currentStock") return currentStock;
+  if (name === "pastStock") return pastStock;
+  if (stock !== undefined) return stockFilter(stock);
+  return complete ? undefined : nonvoid;
+}
+
+function assessmentFilter(siteId: string, stock: BrowserStock | undefined, complete: boolean) {
+  if (stock === undefined) return complete ? undefined : visibleTarget;
+  const filter = and(eq(bottles.siteId, siteId), stockFilter(stock));
+  return sql`${annotations.withdrawnAt} is null and json_type(${annotations.bodyJson}, '$.drinkingWindow')='object'
+    and (${targets.bottleId} in (select id from cellar_bottles where ${filter})
+      or ${targets.beverageId} in (select beverage_id from cellar_bottles where ${filter}))`;
+}
+
+// Keep genuinely cellar-wide notes, but never turn a hidden link into one.
+// Filter before applying the row limit and preserve the original target order.
+function annotationRows(db: BoozeDatabase, condition: SQL | undefined, complete: boolean) {
+  const include = and(isNotNull(targets.ordinal), complete ? undefined : visibleTarget);
+  return db
+    .select({
+      id: annotations.id,
+      kind: annotations.kind,
+      author: annotations.author,
+      recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%SZ',recorded_at)`.as("recorded"),
+      current: sql`withdrawn_at is null`.mapWith(Boolean).as("current"),
+      body: sql`body_json`.mapWith(parseJson).as("body"),
+      subjects: sql`${orderedSubjects} filter (where ${include})`.mapWith(parseJson).as("subjects"),
+    })
+    .from(annotations)
+    .leftJoin(targets, targetLink)
+    .where(condition)
+    .groupBy(annotations.siteId, annotations.id)
+    .having(complete ? undefined : sql`count(${targets.ordinal}) = 0 or subjects != '[]'`)
+    .orderBy(annotations.id);
 }
 
 // Never fetch a private column for an ordinary inventory or history query.
@@ -52,9 +116,12 @@ function projection(
   db: BoozeDatabase,
   scope: PersonalCellar,
   name: Dataset,
-  ids?: string[],
-  screen = false,
+  ids: string[] | undefined,
+  audience: Audience,
 ) {
+  const screen = typeof audience === "object";
+  const stock = screen ? audience.stock : undefined;
+  const complete = audience === "archive" || ids !== undefined;
   const visible = (
     table:
       | typeof evidence
@@ -140,10 +207,6 @@ function projection(
         .select({
           id: beverages.id,
           name: beverages.name,
-          bottleIds:
-            sql`(select json_group_array(b.id order by b.id) from cellar_bottles b where b.site_id=cellar_beverages.site_id and b.beverage_id=cellar_beverages.id and b.status!='void')`
-              .mapWith(parseJson)
-              .as("linked"),
           details: sql`details_json`.mapWith(parseJson).as("details"),
         })
         .from(beverages)
@@ -153,7 +216,9 @@ function projection(
       return db
         .select({ id: bottles.id, purchase: sql`purchase_json`.mapWith(parseJson).as("purchase") })
         .from(bottles)
-        .where(visible(bottles, isNotNull(bottles.purchaseJson)))
+        .where(
+          visible(bottles, and(isNotNull(bottles.purchaseJson), complete ? undefined : nonvoid)),
+        )
         .orderBy(bottles.id);
     case "locations":
       return db
@@ -161,6 +226,8 @@ function projection(
         .from(locations)
         .where(visible(locations))
         .orderBy(locations.id);
+    case "currentStock":
+    case "pastStock":
     case "bottles":
       return db
         .select({
@@ -189,7 +256,7 @@ function projection(
               .as("eligible"),
         })
         .from(bottles)
-        .where(visible(bottles))
+        .where(visible(bottles, bottleFilter(name, stock, complete)))
         .orderBy(bottles.id);
     case "reservations":
       return db
@@ -235,28 +302,16 @@ function projection(
         .where(visible(operations, isNotNull(operations.revision)))
         .orderBy(operations.revision);
     case "annotations":
-      return db
-        .select({
-          id: annotations.id,
-          kind: annotations.kind,
-          author: annotations.author,
-          recordedAt: sql`strftime('%Y-%m-%dT%H:%M:%SZ',recorded_at)`.as("recorded"),
-          current: sql`withdrawn_at is null`.mapWith(Boolean).as("current"),
-          body: sql`body_json`.mapWith(parseJson).as("body"),
-          subjects: annotationSubjects(sql`cellar_annotations.site_id`, sql`cellar_annotations.id`)
-            .mapWith(parseJson)
-            .as("subjects"),
-        })
-        .from(annotations)
-        .where(
-          visible(
-            annotations,
-            screen
-              ? sql`kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
-              : undefined,
-          ),
-        )
-        .orderBy(annotations.id);
+      return annotationRows(
+        db,
+        visible(
+          annotations,
+          screen
+            ? sql`kind='note' and json_extract(body_json,'$.instruction') is not 1 and json_type(body_json,'$.evidence')='object'`
+            : undefined,
+        ),
+        complete,
+      );
     case "assessments":
       return db
         .select({
@@ -273,11 +328,16 @@ function projection(
               .as("window"),
         })
         .from(annotations)
-        .leftJoin(
-          targets,
-          and(eq(annotations.siteId, targets.siteId), eq(annotations.id, targets.annotationId)),
+        .leftJoin(targets, targetLink)
+        .where(
+          visible(
+            annotations,
+            and(
+              eq(annotations.kind, "assessment"),
+              assessmentFilter(scope.siteId, stock, complete),
+            ),
+          ),
         )
-        .where(visible(annotations, eq(annotations.kind, "assessment")))
         .orderBy(annotations.id);
     default:
       throw new TypeError("Invalid dataset");
@@ -296,13 +356,13 @@ function omitHistoricalFlags(data: SelectedDatasets) {
   for (const row of data.annotations ?? []) if (row.kind === "note") delete row.body.instruction;
 }
 
-// Read the revision, authority and selected rows together. Exact lookups keep
-// full coverage counts without transferring the rest of the dataset.
+// Read the revision, authority and selected rows together. Writer restrictions,
+// archive reads and exact lookups retain every relationship.
 export function cellarReader(
   db: BoozeDatabase,
   scope: PersonalCellar,
   restrict?: Partial<Record<Dataset, string[]>>,
-  audience: "program" | "browser" | "archive" = "program",
+  audience: Audience = "program",
 ): CellarReader {
   const publicNotes = audience === "program" && !restrict;
   return async (names, lookupId) => {
@@ -319,7 +379,7 @@ export function cellarReader(
     const rowLimit =
       audience === "archive"
         ? Number.MAX_SAFE_INTEGER - 1
-        : audience === "browser"
+        : typeof audience === "object"
           ? 16384
           : maximumProgramRows;
     const queries = names.map((name) =>
@@ -328,28 +388,17 @@ export function cellarReader(
         scope,
         name,
         lookupId === undefined ? restrict?.[name] : [lookupId],
-        audience === "browser",
+        audience,
       ).limit(rowLimit + 1),
     );
-    const totals =
-      lookupId === undefined
-        ? []
-        : names.map((name) =>
-            db.select({ total: count() }).from(projection(db, scope, name).as("records")),
-          );
-    const [metadata, ...results] = await db.batch([header, ...queries, ...totals]);
+    const [metadata, ...results] = await db.batch([header, ...queries]);
     const head = metadata[0];
     if (!head) throw new HTTPException(403);
-    const coverage: Partial<Record<Dataset, number>> = {};
     const rows: Partial<Record<Dataset, unknown>> = {};
     for (const [i, name] of names.entries()) {
       const selected = results[i];
       if (!selected) throw new Error("Missing dataset");
       if (selected.length > rowLimit) throw new ProgramLimit("datasetRows");
-      const total = results[names.length + i]?.[0];
-      if (lookupId === undefined) coverage[name] = selected.length;
-      else if (total && "total" in total) coverage[name] = total.total;
-      else throw new Error("Missing coverage");
       if (name === "evidence") for (const row of selected) omitMissingSelection(row);
       rows[name] = selected;
     }
@@ -359,14 +408,14 @@ export function cellarReader(
     if (
       audience !== "archive" &&
       new TextEncoder().encode(JSON.stringify(parsed.data)).length >
-        (audience === "browser"
+        (typeof audience === "object"
           ? 8 * 1024 * 1024
           : lookupId === undefined
             ? maximumSnapshotBytes
             : maximumDatasetBytes)
     )
       throw new ProgramLimit("datasetBytes");
-    return { ...head, coverage, data: parsed.data };
+    return { ...head, data: parsed.data };
   };
 }
 
@@ -379,16 +428,16 @@ export async function browserHistory(
   return { revision, asOf, entries: bottleHistory(data.history, id) };
 }
 
-export async function browserWorkspace(read: CellarReader, scope: PersonalCellar): Promise<object> {
-  const snapshot = await read([
-    "bottles",
-    "locations",
-    "beverages",
-    "assessments",
-    "evidence",
-    "readings",
-    "annotations",
-  ]);
+export async function browserWorkspace(
+  db: BoozeDatabase,
+  scope: PersonalCellar,
+  stock: BrowserStock,
+  photos: boolean,
+): Promise<object> {
+  const read = cellarReader(db, scope, undefined, { browser: true, stock });
+  const names: Dataset[] = ["bottles", "locations", "beverages", "assessments"];
+  if (photos) names.push("evidence", "readings", "annotations");
+  const snapshot = await read(names);
   return {
     ...snapshot,
     scope: await additionFingerprint([scope.subject, scope.siteId, scope.userId]),

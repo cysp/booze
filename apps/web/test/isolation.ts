@@ -5,9 +5,7 @@ import { z } from "zod";
 import { mcpCall } from "./mcp.ts";
 const limit = (reason: string) => ({
   isError: true,
-  content: [
-    { type: "text", text: JSON.stringify({ error: "limit", limit: reason, coverage: {} }) },
-  ],
+  content: [{ type: "text", text: JSON.stringify({ error: "limit", limit: reason }) }],
 });
 export async function checkIsolation(port: number, owner: string): Promise<void> {
   const url = new URL("http://127.0.0.1:" + port + "/mcp");
@@ -49,11 +47,9 @@ export async function checkIsolation(port: number, owner: string): Promise<void>
     assert.equal(await (await fetch(target)).text(), "reachable");
     const probe = `async () => {try {await fetch("${target}"); return "reachable";} catch {return "blocked";}}`;
     assert.partialDeepStrictEqual((await call(mark))["structuredContent"], {
-      coverage: {},
       result: true,
     });
     assert.partialDeepStrictEqual((await call(fresh))["structuredContent"], {
-      coverage: {},
       result: null,
     });
     for (const code of invalid) assert.deepEqual(await call(code), failure);
@@ -61,7 +57,7 @@ export async function checkIsolation(port: number, owner: string): Promise<void>
     assert.deepEqual(await call(longSource), limit("sourceBytes"));
     assert.deepEqual(await call(slow), limit("wallTime"));
     const denied = await call(probe);
-    assert.partialDeepStrictEqual(denied["structuredContent"], { coverage: {}, result: "blocked" });
+    assert.partialDeepStrictEqual(denied["structuredContent"], { result: "blocked" });
     const connection = await call(socket);
     const reason = z.object({ result: z.string() }).parse(connection["structuredContent"]).result;
     assert.match(reason, /not permitted to access the internet/u);

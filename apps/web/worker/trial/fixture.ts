@@ -1,4 +1,4 @@
-import { cellarDatasets, type CellarData } from "../../shared/cellar.ts";
+import { cellarDatasets, type SelectedDatasets, type CellarData } from "../../shared/cellar.ts";
 import type { CellarReader } from "../cellar-reader.ts";
 type Owned<T> = T & { ownerId: string };
 export type CellarSnapshot = {
@@ -13,19 +13,29 @@ export type CellarSnapshot = {
 };
 export function projectCellar(
   snapshot: CellarSnapshot,
-  names: (keyof CellarData)[],
-): Partial<CellarData> {
+  names: (keyof SelectedDatasets)[],
+): SelectedDatasets {
   const owned = (row: { ownerId: string }) => row.ownerId === snapshot.ownerId;
-  const selected: Partial<CellarData> = {};
+  const selected: SelectedDatasets = {};
   if (names.includes("locations")) {
     selected.locations = cellarDatasets.shape.locations.parse(snapshot.locations.filter(owned));
   }
-  if (names.includes("bottles")) {
-    selected.bottles = cellarDatasets.shape.bottles.parse(
-      snapshot.bottles.filter(owned).map((b) => ({
-        ...b,
-        reserved: b.reservedFor !== null,
-      })),
+  for (const name of ["bottles", "currentStock", "pastStock"] as const) {
+    if (!names.includes(name)) continue;
+    selected[name] = cellarDatasets.shape.bottles.parse(
+      snapshot.bottles
+        .filter(owned)
+        .filter(
+          (b) =>
+            name === "bottles" ||
+            (name === "currentStock"
+              ? b.status === "inStock"
+              : b.status === "removed" || b.status === "consumed"),
+        )
+        .map((b) => ({
+          ...b,
+          reserved: b.reservedFor !== null,
+        })),
     );
   }
   if (names.includes("assessments")) {
@@ -34,17 +44,12 @@ export function projectCellar(
     );
   }
   if (names.includes("beverages")) {
-    const bottles = snapshot.bottles.filter(owned);
     selected.beverages = [
       { id: "due", name: "Test red" },
       { id: "later", name: "Test white" },
     ].map((beverage) => ({
       ...beverage,
       details: null,
-      bottleIds: bottles
-        .filter((b) => b.beverageId === beverage.id && b.status !== "void")
-        .map((b) => b.id)
-        .toSorted(),
     }));
   }
   if (names.includes("reservations"))
@@ -62,7 +67,6 @@ export function fixtureReader(source: CellarSnapshot): CellarReader {
       data,
       revision: source.revision,
       asOf: source.asOf,
-      coverage: Object.fromEntries(Object.entries(data).map(([key, rows]) => [key, rows.length])),
     };
   };
 }
@@ -124,9 +128,12 @@ export const snapshot = {
 
 // The reviewed example from "What Codex sees". Never evaluate the request string.
 export const drinkingWindow = ({
-  bottles,
+  currentStock,
   assessments,
-}: Pick<CellarData, "bottles" | "assessments">): { locationId: string | null; count: number }[] => {
+}: {
+  currentStock: CellarData["bottles"];
+  assessments: CellarData["assessments"];
+}): { locationId: string | null; count: number }[] => {
   const due = new Set<string | null>(
     assessments
       .filter((a) => {
@@ -142,7 +149,7 @@ export const drinkingWindow = ({
       .map((a) => a.subject.id),
   );
   const counts = new Map<string | null, number>();
-  for (const b of bottles) {
+  for (const b of currentStock) {
     if (b.status !== "inStock" || b.reserved || !due.has(b.beverageId)) continue;
     counts.set(b.locationId, (counts.get(b.locationId) ?? 0) + 1);
   }
