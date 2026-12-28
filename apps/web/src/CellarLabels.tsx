@@ -286,19 +286,33 @@ export function useLabelReview(cellar: Cellar): LabelReview {
       settled
         ? []
         : (result?.subjects?.map((s) => {
-            const choice = guidance(s, result, beverages, corrected);
-            const entry = choice.compare && catalogue.get(choice.compare.id);
+            const { compare, ...choice } = guidance(s, result, beverages, corrected);
+            const entry = compare && catalogue.get(compare.id);
             if (entry) {
               // Keep the maker when searchable. A display suffix or a year in a
               // maker's name may not be a release search term.
-              const search = searchFor(entry.title)(entry.v) ? entry.title : releaseName(entry.v);
+              const matches = searchFor(entry.title);
+              const search = matches(entry.v) ? entry.title : releaseName(entry.v);
+              if (find) return { ...choice, compare, search };
+              // A generic label like Chardonnay can point at several catalogue entries.
+              // Never single one out if its vintage is missing from the reading.
+              const year = entry.v.details?.vintage;
+              const vintage = result.fields?.vintage;
+              if (
+                !corrected &&
+                (year === undefined ||
+                  (vintage?.value === String(year) && vintage.notes.length === 0)) &&
+                search === entry.title &&
+                !beverages.some((v) => v.id !== entry.v.id && matches(v))
+              )
+                return { ...choice, compare, search: "" };
               return { ...choice, search };
             }
             if (choice.repeat) return { ...choice, search: "" };
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, result, beverages, catalogue, corrected],
+    [settled, result, beverages, catalogue, corrected, find],
   );
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),
@@ -458,7 +472,7 @@ export function CellarLabels({
       {draft.captureId !== undefined && (
         <>
           {!cellar.refreshRequired && status()}
-          {result && (
+          {result && reading && (
             <div className="reading">
               <h2 aria-live="polite">On the label</h2>
               {result.warnings.map((w) => (
@@ -468,9 +482,19 @@ export function CellarLabels({
                 const region =
                   s.regions.find((r) => r.image_index === choices[i]?.supportingView) ??
                   s.regions[0];
-                if (!region || reading === undefined) return null;
-                const candidate = choices[i]?.repeat;
-                const compare = choices[i]?.search ?? "";
+                if (!region) return null;
+                const choice = choices[i];
+                const { repeat, compare, search = "" } = choice ?? {};
+                const candidate = repeat ?? compare;
+                const select = (beverage: string) => () => {
+                  chooseSubject({
+                    name: suggestedName ?? s.name,
+                    vintage,
+                    beverage,
+                    search,
+                    source: { readingId: reading.readingId, region },
+                  });
+                };
                 return (
                   <div key={JSON.stringify([s.name, s.regions])} className="subject">
                     <strong>{s.name}</strong>
@@ -490,43 +514,30 @@ export function CellarLabels({
                         .join(", ")}
                     </small>
                     {s.uncertainties.length > 0 && <p>{s.uncertainties.join(" ")}</p>}
-                    {choices[i]?.compare && (
-                      <p>
-                        Compare the label with{" "}
-                        {cellar.catalogue.get(choices[i].compare.id)?.title ??
-                          choices[i].compare.name}
-                        .
-                      </p>
-                    )}
                     {candidate && (
                       <p>
-                        In your catalogue ·{" "}
+                        {compare ? "Possible match" : "In your catalogue"} ·{" "}
                         {cellar.catalogue.get(candidate.id)?.title ?? candidate.name}
                       </p>
                     )}
                     {draft.find ? (
                       <button
                         onClick={() => {
-                          findMatches(candidate ? "" : compare || s.name, candidate?.id);
+                          findMatches(repeat ? "" : search || s.name, repeat?.id);
                         }}
                       >
                         Search stock
                       </button>
-                    ) : choices[i] ? (
-                      <button
-                        onClick={() => {
-                          chooseSubject({
-                            name: suggestedName ?? s.name,
-                            vintage,
-                            beverage: candidate?.id ?? (compare ? "" : "new"),
-                            search: compare,
-                            source: { readingId: reading.readingId, region },
-                          });
-                        }}
-                      >
+                    ) : compare ? (
+                      <div className="actions">
+                        <button onClick={select(compare.id)}>Use this beverage</button>
+                        <button onClick={select("new")}>Describe as new</button>
+                      </div>
+                    ) : choice ? (
+                      <button onClick={select(candidate?.id ?? (search ? "" : "new"))}>
                         {candidate
                           ? "Choose existing"
-                          : compare
+                          : search
                             ? "Compare catalogue"
                             : "Review as new"}
                       </button>

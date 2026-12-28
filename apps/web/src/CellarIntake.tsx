@@ -256,6 +256,10 @@ function Group({
   }
   function choose(patch: Partial<Allocation>) {
     const beverage = patch.beverage === undefined ? g.beverage : patch.beverage;
+    // A comparison carries the label's draft until the owner chooses an identity.
+    const describe =
+      patch.beverage === "new" &&
+      g.bottles.some((b) => b.source !== undefined && !needsCitation(b, review));
     change(
       {
         ...patch,
@@ -269,7 +273,14 @@ function Group({
         selectionVersion: manualSelection(draft, beverage),
         bottles: g.bottles.map((b) => (needsCitation(b, review) ? b : { ...b, source: undefined })),
       },
-      beverage === g.beverage ? g : { ...group(), identify: g.identify, search: g.search },
+      beverage === g.beverage
+        ? g
+        : {
+            ...group(),
+            identify: g.identify,
+            search: g.search,
+            ...(describe ? { name: g.name, vintage: g.vintage } : {}),
+          },
     );
   }
   const multiple = g.bottles.length > 1 || draft.groups.length > 1;

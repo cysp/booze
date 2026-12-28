@@ -805,35 +805,49 @@ test("offer a specific second view only while the year can still settle the choi
   await screen.findByRole("button", { name: "Search stock" });
   expect(screen.queryByLabelText("Photograph the year")).toBeNull();
 });
-test("unrecorded label wording keeps the six-pack manual and the release searchable", async () => {
+function openSixPack(scenario: "single" | "split" | "ambiguous" | "undated" = "single") {
+  const split = scenario === "split";
   const readingId = crypto.randomUUID();
   const version = crypto.randomUUID();
+  const evidenceIds = split ? [version, crypto.randomUUID()] : [version];
   const draft = {
     ...fresh("bar"),
     captureId,
     version,
     readingId,
-    evidenceIds: [version],
-    groups: [{ ...group(), bottles: [{ ...part(), quantity: "6" }] }],
+    evidenceIds,
+    groups: [{ ...group(), bottles: [{ ...part(), quantity: "6", size: "750" }] }],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const text = "Hill Farm Red Black Label 2020";
+  const vintage = scenario === "undated" ? null : "2020";
+  const text = ["Hill Farm Red", split ? "" : "Black Label", vintage].filter(Boolean).join(" ");
   const reading = {
     captureId,
     readingId,
-    evidenceIds: [version],
+    evidenceIds,
     current: true,
     failed: false,
     result: {
       warnings: [],
       canonical_label_text_lines: [text],
-      raw_text_by_image: [{ image_index: 1, text, notes: [] }],
-      fields: { brandName: { value: "Hill", notes: [] }, vintage: { value: "2020", notes: [] } },
+      bottle_same_across_images: true,
+      raw_text_by_image: (split ? ["Hill Farm", "Red 2020"] : [text]).map((label, i) => ({
+        image_index: i + 1,
+        text: label,
+        notes: [],
+      })),
+      fields: { brandName: { value: "Hill", notes: [] }, vintage: { value: vintage, notes: [] } },
       subjects: [
         {
           name: text,
           uncertainties: [],
-          regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
+          regions: evidenceIds.map((_, i) => ({
+            image_index: i + 1,
+            x: 0,
+            y: 0,
+            width: 90,
+            height: 90,
+          })),
         },
       ],
     },
@@ -845,7 +859,12 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       bottles: [],
       evidence: [],
       beverages: [
-        { name: "Farm Red", details: { vintage: 2019 }, id: "other", bottleIds: [] },
+        {
+          name: "Hill Farm Red Reserve",
+          details: { vintage: scenario === "ambiguous" ? 2020 : 2019 },
+          id: "other",
+          bottleIds: [],
+        },
         {
           name: "North Farm Red",
           details: { brand: "North", vintage: 2020 },
@@ -856,27 +875,102 @@ test("unrecorded label wording keeps the six-pack manual and the release searcha
       ],
     },
   };
+  const writes: unknown[] = [];
   render(
     <CellarBrowser
-      request={async (url) =>
-        Response.json(typeof url === "string" && url.includes("readingId=") ? reading : empty)
-      }
+      request={async (url, init) => {
+        if (init?.method === "POST") writes.push(init.body);
+        return Response.json(
+          typeof url === "string" && url.includes("readingId=") ? reading : empty,
+        );
+      }}
     />,
   );
-  await screen.findByText(/Compare the label with/u);
+  return {
+    version,
+    readingId,
+    writes,
+    plan: () => submitDraft(restore(empty, key).draft, empty).actions,
+  };
+}
+
+test("a possible release needs one explicit choice before the ordinary six-pack Add", async () => {
+  const { version, readingId, writes, plan } = openSixPack();
+  await screen.findByText(/Possible match.*Hill.*Farm Red.*2020/u);
+  expect(screen.queryByRole("button", { name: /Add 6 ×/u })).toBeNull();
+  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
+  expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "Use this beverage" }));
+  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "red");
+  expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);
+  expect(plan()[0]).toMatchObject({
+    type: "bottle",
+    quantity: 6,
+    selectionVersion: version,
+    fields: { beverageId: "red", locationId: "bar", netContent: { value: 750 }, readingId },
+  });
+  expect(writes).toEqual([]);
+});
+
+test("an owner correction withdraws the direct choice without selecting an identity", async () => {
+  openSixPack();
+  await screen.findByRole("button", { name: "Use this beverage" });
   fireEvent.change(screen.getByLabelText("Correction or review note"), {
     target: { value: "Check edition" },
   });
-  expect(screen.queryByRole("button", { name: /Add 6 ×/u })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
+  expect(screen.queryByRole("button", { name: "Use this beverage" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Compare catalogue" })).toBeDefined();
+  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
+});
+
+test("declining a possible release keeps the label's own name, year and physical details", async () => {
+  const { version, readingId, writes, plan } = openSixPack();
+  fireEvent.click(await screen.findByRole("button", { name: "Describe as new" }));
+  expect(screen.getByLabelText("Description")).toHaveProperty("value", "Hill Farm Red Black Label");
+  expect(screen.getByLabelText("Vintage or NV")).toHaveProperty("value", "2020");
+  expect(plan()).toMatchObject([
+    { type: "beverage", fields: { name: "Hill Farm Red Black Label", details: { vintage: 2020 } } },
+    {
+      type: "bottle",
+      quantity: 6,
+      selectionVersion: version,
+      fields: {
+        beverageId: { created: 0 },
+        locationId: "bar",
+        netContent: { value: 750 },
+        readingId,
+      },
+    },
+  ]);
+  expect(writes).toEqual([]);
+});
+
+test.each(["ambiguous", "undated"] as const)(
+  "keep the catalogue choice open for an %s label",
+  async (scenario) => {
+    openSixPack(scenario);
+    await screen.findByText("On the label");
+    expect(screen.queryByRole("button", { name: "Use this beverage" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
+    expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
+    if (scenario === "ambiguous")
+      expect(screen.getByRole("option", { name: /Reserve/u })).toHaveProperty("value", "other");
+  },
+);
+
+test("a sole search hit stays manual and choosing new from the filtered list keeps the reading", async () => {
+  const { plan } = openSixPack("split");
+  fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
+  expect(screen.queryByRole("button", { name: "Use this beverage" })).toBeNull();
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
   expect(screen.queryByRole("option", { name: /2019/u })).toBeNull();
   expect(screen.queryByRole("option", { name: /North/u })).toBeNull();
   expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "red");
-  expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", true);
-  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "red" } });
-  expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);
-  expect(screen.getByLabelText("Location")).toHaveProperty("value", "bar");
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
+  expect(plan()[0]).toMatchObject({
+    type: "beverage",
+    fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
+  });
 });
 
 test("a guided addition recovers the exact uncertain request across reload", async () => {
