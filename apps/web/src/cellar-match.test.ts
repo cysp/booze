@@ -169,6 +169,9 @@ test("size can stand alone when the title was rearranged, but must agree with ev
       },
     });
   expect(suggestion("75 cL\n0,75 L\n750 mL")).toEqual({ volumeMl: 750 });
+  expect(suggestion("75 cL", "75 cL")).toEqual({ volumeMl: 750 });
+  expect(suggestion("0.75 L", "0.75 L")).toEqual({ volumeMl: 750 });
+  expect(suggestion("0 mL", "0 mL")).toBeUndefined();
   expect(suggestion("75 cL", "750 mL")).toEqual({ volumeMl: 750 });
   expect(suggestion("375 mL", "375ml")).toEqual({ volumeMl: 375 });
   expect(suggestion("750 mL", "750 cL")).toBeUndefined();
@@ -585,7 +588,7 @@ test("a digit in a name and a sibling with missing details cannot prove a releas
     choose("Farm Red 2020", ["Farm Red 2020"], [wine, { ...plain, id: "unknown" }]),
   ).toBeUndefined();
 });
-test("only compatible releases are offered as answers to the next question", () => {
+test("only compatible releases appear in a comparison", () => {
   const front = { name: "Farm Red", regions: [region], uncertainties: [] };
   const reading = {
     warnings: [],
@@ -594,7 +597,7 @@ test("only compatible releases are offered as answers to the next question", () 
   };
   const black = { ...wine, details: { designation: "Black", vintage: 2020 } };
   const gold = { ...wine, id: "gold", details: { designation: "Gold", vintage: 2021 } };
-  expect(guidance(front, reading, [black, gold]).options).toEqual([]);
+  expect(guidance(front, reading, [black, gold]).alternatives).toEqual([]);
   expect(guidance(front, reading, [wine, gold]).repeat?.id).toBe(wine.id);
   expect(
     guidance(front, reading, [wine, gold, { ...wine, id: "missing", details: null }]).repeat,
@@ -603,10 +606,10 @@ test("only compatible releases are offered as answers to the next question", () 
     guidance(front, reading, [
       black,
       { ...gold, details: { designation: "Gold", vintage: 2020 } },
-    ]).options.map((o) => o.id),
+    ]).alternatives.map((o) => o.id),
   ).toEqual(["wine", "gold"]);
 });
-test("one answer must distinguish all plausible releases for this subject", () => {
+test("comparison includes incomplete and differently labelled siblings", () => {
   const subject = { name: "Farm Red", regions: [region], uncertainties: [] };
   const front = {
     warnings: [],
@@ -615,23 +618,33 @@ test("one answer must distinguish all plausible releases for this subject", () =
   };
   const other = { ...wine, id: "other", details: { vintage: 2021 } };
   const siblings = [wine, other];
-  expect(guidance(subject, front, siblings).field).toBe("vintage");
+  const many = [2019, 2020, 2021, 2022].map((vintage) => ({
+    ...wine,
+    id: String(vintage),
+    details: { vintage },
+  }));
+  const broad = guidance(subject, front, many);
+  expect(broad.alternatives).toEqual([]);
+  expect(Array.from(broad.vintages?.keys() ?? [])).toEqual(["2019", "2020", "2021", "2022"]);
+  expect(guidance(subject, front, [...many, { ...wine, details: null }]).vintages).toBeUndefined();
+  expect(guidance(subject, front, many, true).vintages).toBeUndefined();
+  expect(guidance(subject, front, siblings).alternatives).toEqual(siblings);
   for (const options of [
     [...siblings, { ...wine, name: "Farm Red Reserve", id: "reserve", details: null }],
     [wine, { ...other, details: { ...other.details, brand: "Another" } }],
     [...siblings, { ...wine, id: "missing", details: null }],
   ])
-    expect(guidance(subject, front, options).options).toEqual([]);
+    expect(guidance(subject, front, options).alternatives).toEqual(options);
   expect(
     guidance(subject, { ...front, subjects: [subject, { ...subject, name: "Second" }] }, siblings)
-      .options,
+      .alternatives,
   ).toEqual([]);
   expect(
     guidance(
       subject,
       { ...front, raw_text_by_image: [{ image_index: 1, text: "Farm Red 2020", notes: [] }] },
       siblings,
-    ).field,
+    ).repeat,
   ).toBeUndefined();
 });
 test("a repeat cites the supporting view and a contradictory strength vetoes it", () => {

@@ -44,6 +44,7 @@ type Review = z.infer<typeof readingSchema>;
 function useReading({ draft, request, workspace, refreshRequired }: Cellar) {
   const readingId =
     refreshRequired || draft.requiresSelection === true ? undefined : draft.readingId;
+  const orderedViews = draft.evidenceIds.join();
   const [detail, setDetail] = useState<{
     workspace: Cellar["workspace"];
     id: string;
@@ -72,12 +73,13 @@ function useReading({ draft, request, workspace, refreshRequired }: Cellar) {
         });
         if (!response.ok) throw new Error("Reading unavailable");
         const data = readingSchema.parse(await response.json());
+        if (controller.signal.aborted) return;
         if (
-          controller.signal.aborted ||
           data.readingId !== id ||
-          data.captureId !== draft.captureId
+          data.captureId !== draft.captureId ||
+          data.evidenceIds.join() !== orderedViews
         )
-          return;
+          throw new Error("Reading no longer matches the selected views.");
         setDetail({ workspace, id, reading: data });
         if (data.result || data.failed || !data.current) {
           finished = true;
@@ -106,7 +108,7 @@ function useReading({ draft, request, workspace, refreshRequired }: Cellar) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [readingId, request, attempt, draft.captureId, workspace]);
+  }, [readingId, request, attempt, draft.captureId, workspace, orderedViews]);
   const current = detail?.workspace === workspace && detail.id === readingId ? detail : undefined;
   return {
     slow: slow === readingId,
@@ -274,11 +276,9 @@ export function useLabelReview(
     [annotations, captureId],
   );
   // Explicit choices, including edits to a new beverage, take precedence over a reading.
-  const settled =
-    !find &&
-    result?.subjects?.length === 1 &&
-    groups.some((g) => typeof g.beverage === "string" && g.beverage !== "");
-  const corrected = !annotations || notes.length > 0 || cellar.draft.note.trim() !== "";
+  const current = groups[cellar.draft.active];
+  const settled = !find && current?.beverage !== "";
+  const corrected = !annotations || notes.length > 0;
   const choices = useMemo(
     () =>
       settled || !annotations
@@ -303,31 +303,51 @@ export function useLabelReview(
   return { ...status, result, choices, notes, volumeMl: suggestion?.volumeMl, description };
 }
 
-function nextQuestion(draft: Cellar["draft"], { result, choices }: LabelReview) {
-  const subjects = result?.subjects ?? [];
-  const focus = subjects.length === 1 ? subjects[0] : undefined;
-  const question =
-    focus &&
-    !draft.find &&
-    draft.groups.length === 1 &&
-    draft.groups[0]?.beverage === "" &&
-    !draft.groups[0].search
-      ? choices[0]
-      : undefined;
-  const field = question?.field;
-  const cue =
-    field && draft.evidenceIds.length === 1 && draft.version !== undefined
-      ? "Photograph the " + (field === "vintage" ? "year" : field)
-      : undefined;
+function vintageComparison({ draft, edit }: Cellar, { result, choices }: LabelReview) {
+  const subject = result?.subjects?.[0];
+  const active = draft.groups[draft.active];
+  const years = choices[0]?.vintages;
+  if (!active || !subject || draft.find || !years) return null;
+  return (
+    <label>
+      Vintage or NV
+      <input
+        placeholder={
+          years.size > 3
+            ? "Check the neck for the year"
+            : "Check the neck for " + [...years.keys()].join(" or ")
+        }
+        value={active.vintage ?? ""}
+        onChange={(e) => {
+          const vintage = e.target.value;
+          const entry = {
+            ...active,
+            vintage,
+            search: active.search || subject.name,
+          };
+          edit({ ...draft, groups: draft.groups.with(draft.active, entry) });
+        }}
+      />
+    </label>
+  );
+}
 
-  return { focus, question, field, cue };
+function yearCue(draft: Cellar["draft"], active: Allocation | undefined, offer: boolean) {
+  return offer &&
+    (active?.vintage ?? "").trim() === "" &&
+    draft.evidenceIds.length === 1 &&
+    draft.version !== undefined
+    ? "Photograph the year"
+    : undefined;
 }
 
 export function CellarLabels({
   cellar,
   review,
   findMatches,
+  claimed,
 }: {
+  claimed: boolean;
   cellar: Cellar;
   review: LabelReview;
   findMatches: (text: string, beverageId?: string) => void;
@@ -336,45 +356,9 @@ export function CellarLabels({
   const { reading, disconnected, reconnect, slow, result, choices, notes } = review;
   const subjects = result?.subjects ?? [];
   const { volumeMl, description } = review;
-  const { focus, question, field, cue } = nextQuestion(draft, review);
-  function prompt() {
-    return (
-      <>
-        {field !== undefined && question && focus && (
-          <div className="reading question" role="status">
-            <strong>
-              {focus.name} · Which {field}?
-            </strong>
-            <div className="actions">
-              {question.options.map((o) => (
-                <button
-                  key={o.id}
-                  onClick={() => {
-                    chooseSubject({ beverage: o.id, search: "", source: undefined });
-                  }}
-                >
-                  {o.value}
-                </button>
-              ))}
-              <button
-                onClick={() => {
-                  chooseSubject({ beverage: "new", name: focus.name, source: undefined });
-                }}
-              >
-                Something else
-              </button>
-            </div>
-            {cue !== undefined && (
-              <p>Or photograph the name and {field === "vintage" ? "year" : field} together.</p>
-            )}
-          </div>
-        )}
-        {result && subjects.length === 0 && draft.evidenceIds.length === 1 && (
-          <p>Fill the frame with the front label, or choose the drink manually.</p>
-        )}
-      </>
-    );
-  }
+  const active = draft.groups[draft.active];
+  const vintage = vintageComparison(cellar, review);
+  const cue = yearCue(draft, active, vintage !== null);
   function status() {
     return (
       <>
@@ -405,37 +389,23 @@ export function CellarLabels({
     source,
     ...choice
   }: Partial<Allocation> & { source?: Allocation["bottles"][number]["source"] }) {
-    const groups = [...draft.groups];
-    const matches = (b: Allocation["bottles"][number]) =>
-      source !== undefined &&
-      b.source?.readingId === source.readingId &&
-      JSON.stringify(b.source.region) === JSON.stringify(source.region);
-    const match = source ? groups.findIndex((row) => row.bottles.some(matches)) : -1;
-    const last = groups.at(-1);
-    const index =
-      match >= 0
-        ? match
-        : subjects.length === 1 && groups.length === 1
-          ? 0
-          : last?.beverage === "" && !last.bottles.some((b) => b.source)
-            ? groups.length - 1
-            : groups.length;
-    const current = groups[index] ?? group();
-    groups[index] = {
-      ...(match >= 0 && current.beverage === choice.beverage ? current : group()),
+    if (!active || active.beverage !== "") return;
+    const existing =
+      active.existing ?? (claimed ? { expectedBeverageId: null, selected: [] } : undefined);
+    // A label informs only the active decision. A region belongs to one
+    // particular edit, even when other rows share the same identity.
+    const newStock = !claimed && active.bottles.length > 0;
+    const next: Allocation = {
+      ...group(),
       ...choice,
-      identify: current.identify,
-      previewUpload: undefined,
-      // A new size still relies on the chosen identity if the cited size is removed.
       selectionVersion: manualSelection(draft, choice.beverage ?? ""),
-      bottles: current.bottles.map((b, i) => {
-        if (!source) return { ...b, source: undefined };
-        if (match < 0) return { ...b, source: i === 0 ? source : undefined };
-        if (choice.beverage === current.beverage && choice.beverage !== "new") return b;
-        return matches(b) ? b : { ...b, source: undefined };
-      }),
+      bottles: active.bottles.map((b, i) => ({
+        ...b,
+        source: newStock && i === 0 ? source : undefined,
+      })),
+      existing: existing && { ...existing, source: newStock ? undefined : source },
     };
-    edit({ ...draft, groups });
+    edit({ ...draft, groups: draft.groups.with(draft.active, next) });
   }
   const capture = !cellar.refreshRequired && (
     <>
@@ -450,7 +420,10 @@ export function CellarLabels({
     subjects.length > 0 && cue === undefined && !draft.upload && !cellar.refreshRequired;
   return (
     <section className="labels" aria-label="Label photos">
-      {prompt()}
+      {result && subjects.length === 0 && (
+        <p>Fill the frame with the front label, or choose the drink manually.</p>
+      )}
+      {vintage}
       {!optional && capture}
       {draft.captureId !== undefined && (
         <>
@@ -473,7 +446,7 @@ export function CellarLabels({
                   chooseSubject({
                     ...(beverage === "new" ? description(s) : undefined),
                     beverage,
-                    search: compare ? "" : search,
+                    search: beverage ? "" : search,
                     source: { readingId: reading.readingId, region },
                   });
                 };
@@ -496,12 +469,7 @@ export function CellarLabels({
                         .join(", ")}
                     </small>
                     {s.uncertainties.length > 0 && <p>{s.uncertainties.join(" ")}</p>}
-                    {candidate && (
-                      <p>
-                        {compare ? "Possible match" : "In your catalogue"} ·{" "}
-                        {cellar.catalogue.get(candidate.id)?.title ?? candidate.name}
-                      </p>
-                    )}
+                    <Comparison cellar={cellar} choice={choice} />
                     {draft.find ? (
                       <button
                         onClick={() => {
@@ -515,7 +483,7 @@ export function CellarLabels({
                         <button onClick={select(compare.id)}>Use this beverage</button>
                         <button onClick={select("new")}>Describe as new</button>
                       </div>
-                    ) : choice ? (
+                    ) : choice && !vintage ? (
                       <button onClick={select(candidate?.id ?? (search ? "" : "new"))}>
                         {candidate
                           ? "Choose existing"
@@ -561,6 +529,30 @@ export function CellarLabels({
   );
 }
 
+function Comparison({
+  cellar,
+  choice,
+}: {
+  cellar: Cellar;
+  choice: LabelReview["choices"][number] | undefined;
+}) {
+  const candidate = choice?.repeat ?? choice?.compare;
+  if (candidate)
+    return (
+      <p>
+        {choice?.compare ? "Possible match" : "In your catalogue"} ·{" "}
+        {cellar.catalogue.get(candidate.id)?.title ?? candidate.name}
+        {candidate.details?.vintage === undefined && " · Vintage unknown"}
+      </p>
+    );
+  return choice?.alternatives.map((other) => (
+    <p key={other.id}>
+      {cellar.catalogue.get(other.id)?.title}{" "}
+      {other.details?.vintage === undefined && " · Vintage unknown"}
+    </p>
+  ));
+}
+
 function ReviewActions({
   cellar,
   reading,
@@ -586,7 +578,7 @@ function ReviewActions({
                   evidenceIds: draft.evidenceIds,
                   readingId: draft.readingId ?? null,
                 },
-                { ...draft, temporary: false, find: false },
+                { ...draft, temporary: false },
               );
             }}
           >
