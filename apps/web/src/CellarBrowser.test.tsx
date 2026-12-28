@@ -922,6 +922,15 @@ test("offer a specific second view only while the year can still settle the choi
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
   fireEvent.change(screen.getByLabelText("Search catalogue"), { target: { value: "Other" } });
   expect(screen.queryByRole("option", { name: /2023/u })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Search catalogue"), {
+    target: { value: "Producer Farm Red" },
+  });
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "id:2023" } });
+  const add = screen.getByRole("button", { name: "Add 1 bottle" });
+  expect(add.matches(":disabled")).toBe(false);
+  fireEvent.click(add);
+  await screen.findByText("Added 1 · Unplaced");
+  expect(writes).toMatchObject([{ actions: [{ fields: { beverageId: "2023" } }] }]);
   four.unmount();
   const second = open([version, crypto.randomUUID()]);
   await screen.findByLabelText("Vintage or NV");
@@ -1178,6 +1187,28 @@ test("a sole search hit stays manual and choosing new from the filtered list kee
       fields: { readingId, region: { image_index: 1 } },
     },
   ]);
+});
+
+test("an unedited comparison offers the same name and separate vintage by button", async () => {
+  const { plan } = openSixPack("split");
+  fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Describe “Hill Farm Red” as new" }));
+  expect(plan()[0]).toMatchObject({
+    fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
+  });
+});
+
+test("a typed description after label comparison takes precedence over the reading", async () => {
+  const { plan } = openSixPack("split");
+  fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
+  fireEvent.change(screen.getByLabelText("Search catalogue"), {
+    target: { value: "My corrected wording" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Describe “My corrected wording” as new" }));
+  expect(screen.getByLabelText("Description")).toHaveProperty("value", "My corrected wording");
+  expect(plan()[0]).toMatchObject({
+    fields: { name: "My corrected wording", details: { vintage: 2020 } },
+  });
 });
 
 test("typed wording starts a new description, allowing a return to search without loss", async () => {
