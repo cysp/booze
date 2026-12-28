@@ -48,11 +48,8 @@ function startRecovery() {
   return write;
 }
 const success = {
-  operationId: "saved",
-  updated: [],
   revision: "r4",
-  changed: 1,
-  created: [{ index: 0, id: "bottle-one", type: "bottle" }],
+  results: [{ created: ["bottle-one"] }],
 };
 
 afterEach(() => {
@@ -79,16 +76,16 @@ it("keeps the same pending save through failed authentication and waits for expl
   const recover = await screen.findByRole("button", { name: "Recover save" });
   expect(send).toHaveBeenCalledTimes(3);
   fireEvent.click(recover);
-  await screen.findByText("Added 1 bottle.");
+  await screen.findByText("Added 1 · Unplaced");
   expect(send.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(write));
   expect(send.mock.calls[3]?.[1]?.body).toBe(JSON.stringify(write));
   expect(sessionStorage.getItem(key)).not.toContain(write.requestId);
-  screen.getByText("bottle-one");
+  screen.getByRole("button", { name: "View bottles" });
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "unidentified" } });
   send.mockRejectedValueOnce(new Error("lost reply"));
   fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
   await screen.findByRole("button", { name: "Recover save" });
-  expect(screen.queryByText("bottle-one")).toBeNull();
+  expect(screen.queryByRole("button", { name: "View bottles" })).toBeNull();
 });
 
 it("offers retries on outages and an account switch on denial without showing the cellar", async () => {
@@ -122,8 +119,10 @@ it("retains the confirmed result when sign-in fails during the subsequent refres
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await screen.findByRole("navigation");
-  expect(screen.getByRole("status").textContent).toContain("Added 1 bottle.");
-  expect(screen.getByText("bottle-one")).toBeDefined();
+  expect(screen.getByRole("status").textContent).toContain("Added 1 · Unplaced");
+  expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).outcome?.ids).toEqual([
+    "bottle-one",
+  ]);
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   expect(send).toHaveBeenCalledTimes(4);
 });
@@ -221,13 +220,13 @@ it("shows the receipt while the refresh is still pending and keeps it on refresh
     .mockImplementationOnce(async () => refresh.promise);
   render(<CellarSession publishableKey="fixture" />);
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
-  await screen.findByText("Added 1 bottle.");
+  await screen.findByText("Added 1 · Unplaced");
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   await act(async () => {
     refresh.resolve(new Response(null, { status: 500 }));
   });
-  await screen.findByText("Added 1 bottle. Refresh failed. Try again.");
-  screen.getByText("bottle-one");
+  await screen.findByText("Added 1 · Unplaced · Stock unavailable");
+  screen.getByRole("button", { name: "View bottles" });
   expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).pending).toBeUndefined();
 });
 
@@ -251,10 +250,10 @@ it("preserves a rejected Stock move and the exact blocker through failed refresh
   render(<CellarSession publishableKey="fixture" />);
   fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
   const retry = await screen.findByRole("button", { name: "Refresh cellar" });
-  screen.getByText(/Nothing saved.*bottle 1 \(moved\).*Refresh failed/u);
+  screen.getByText(/Nothing saved.*bottle 1.*Refresh failed/u);
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   fireEvent.click(retry);
-  await screen.findByText(/Nothing saved.*bottle 1 \(moved\)\.$/u);
+  await screen.findByText(/Nothing saved.*bottle 1\.$/u);
   expect(screen.queryByText(/Review the latest details before saving this addition/u)).toBeNull();
   expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });

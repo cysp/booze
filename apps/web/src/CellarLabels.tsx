@@ -175,6 +175,7 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
         {label}
         <input
           type="file"
+          disabled={cellar.preparing}
           accept="image/*"
           capture={camera ? "environment" : undefined}
           multiple={!camera && replaceId === undefined}

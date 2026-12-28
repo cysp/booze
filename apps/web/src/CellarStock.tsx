@@ -148,7 +148,7 @@ const statusLabel = {
   consumed: "Consumed",
 };
 const entries = z.object({
-  revision: z.string(),
+  revision: z.string().nullable(),
   entries: z.array(
     z.object({
       imported: z.boolean().optional(),
@@ -689,11 +689,12 @@ function BottlePicker({
 
 function useStockView(cellar: Cellar, filters: Filters) {
   const [exact, setExact] = useState(false);
-  const query = exact
-    ? "exactId=" + encodeURIComponent(filters.query)
-    : filters.availability === "all" || filters.availability === "past"
-      ? "availability=" + filters.availability
-      : undefined;
+  const query =
+    exact && !filters.ids
+      ? "exactId=" + encodeURIComponent(filters.query)
+      : filters.availability === "all" || filters.availability === "past"
+        ? "availability=" + filters.availability
+        : undefined;
   const view = useWorkspaceView(cellar, query);
   const ready = query === undefined || view.data !== undefined;
   const data = view.data ?? cellar.workspace.data;
@@ -701,7 +702,11 @@ function useStockView(cellar: Cellar, filters: Filters) {
   return {
     data,
     ready,
-    canLookup: term !== "" && !exact && !data.bottles.some((b) => b.id === term),
+    canLookup:
+      filters.ids === undefined &&
+      term !== "" &&
+      !exact &&
+      !data.bottles.some((b) => b.id === term),
     status: view.failed ? "Stock unavailable" : "Loading stock…",
     setExact,
     failed: view.failed,
@@ -736,9 +741,9 @@ export function Stock({
     expand(null);
     setLimit(30);
     setExact(false);
-    setFilters({ ...filters, ...patch });
+    setFilters(patch === initialFilters ? initialFilters : { ...filters, ...patch });
   }
-  const searching = filters.query !== "" || countFilters > 0 || !!filters.beverageId;
+  const searching = [filters.query, countFilters, filters.beverageId, filters.ids].some(Boolean);
   return (
     <section className="inventory" aria-label="Inventory">
       <div className="stock-search">
@@ -778,6 +783,7 @@ export function Stock({
           </button>
         </div>
       )}
+      {filters.ids && <strong>Saved bottles</strong>}
       {canLookup && (
         <button
           onClick={() => {
