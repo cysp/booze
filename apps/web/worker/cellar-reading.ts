@@ -232,7 +232,7 @@ function unfinished({ scope }: MediaContext, readingId: string) {
   );
 }
 
-// Only after the Workflow exhausts retries. Never store diagnostic text.
+// Failure recording can retry without resending photos. Never store diagnostic text.
 export async function failReading(ctx: MediaContext, readingId: string): Promise<void> {
   await ctx.db
     .update(evidence)
