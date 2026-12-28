@@ -305,19 +305,19 @@ function physicalFacts(fields: StockAction["fields"], base: Bottle<string>) {
     volumeMl: netContent === undefined ? base.volumeMl : (netContent?.value ?? null),
   };
 }
-function validateAssignment({ before, after, index }: StockChange) {
-  if (after.beverageId === null || before?.beverageId === after.beverageId)
-    throw new ChangeError("invalid", index);
-}
-
+// Validate dependencies on every requested edit, before dropping no-ops.
 function citeReading(change: StockChange, action: StockAction) {
-  if (action.fields.readingId !== undefined) {
-    validateAssignment(change);
-    change.readingId = action.fields.readingId;
-  }
-  if (action.fields.region) {
-    if (change.readingId === undefined) throw new ChangeError("invalid", change.index);
-    change.region = action.fields.region;
+  const { readingId, region } = action.fields;
+  if (readingId === undefined && action.selectionVersion === undefined && region === undefined)
+    return;
+  const { before, after, index } = change;
+  const assignment = after.beverageId !== null && (before === null || before.beverageId === null);
+  const size = before === null && after.volumeMl !== null && readingId !== undefined && !region;
+  if (!assignment && !size) throw new ChangeError("invalid", index);
+  if (readingId !== undefined) change.readingId = readingId;
+  if (region) {
+    if (readingId === undefined) throw new ChangeError("invalid", index);
+    change.region = region;
   }
 }
 function checkIdentity(

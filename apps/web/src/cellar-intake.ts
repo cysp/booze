@@ -37,6 +37,7 @@ const citation = z.object({ readingId: z.uuid(), region: labelRegion }).optional
 const row = z.object({
   quantity: z.string(),
   size: z.string(),
+  sizeReadingId: z.uuid().optional(),
   location: z.string(),
   source: citation,
 });
@@ -344,15 +345,29 @@ export function identifiable(bottles: readonly Bottle[]): Set<string> {
   );
 }
 
+// A cited identity and an accepted size can both rely on the same reading.
+// A split carries the size dependency even when the original keeps the region.
+function bottleSource(draft: Draft, identity: Row["source"], sizeReadingId: string | undefined) {
+  if (
+    (identity !== undefined && identity.readingId !== draft.readingId) ||
+    (sizeReadingId !== undefined &&
+      (sizeReadingId !== draft.readingId || draft.version === undefined))
+  )
+    throw new Error("Check the changed photos before saving.");
+  return identity ?? (sizeReadingId === undefined ? undefined : { readingId: sizeReadingId });
+}
+
 function bottleAction(
   draft: Draft,
   g: Allocation,
   b: Row | NonNullable<Allocation["existing"]>,
   beverageId: string | { created: number } | null,
 ): Extract<CellarAction, { type: "bottle" }> {
-  const source = beverageId === null ? undefined : b.source;
-  if (source !== undefined && source.readingId !== draft.readingId)
-    throw new Error("Check the changed photos before saving.");
+  const source = bottleSource(
+    draft,
+    beverageId === null ? undefined : b.source,
+    "selected" in b ? undefined : b.sizeReadingId,
+  );
   const selectionVersion = source ? draft.version : g.selectionVersion;
   const dependency = selectionVersion === undefined ? {} : { selectionVersion };
   if ("selected" in b) {

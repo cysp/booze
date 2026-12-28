@@ -1063,3 +1063,99 @@ await test("a temporary back cannot extend a standalone reading of a kept front"
     },
   });
 });
+
+await test("a size accepted before identification depends on its reading until deliberately edited", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  for (const retake of [true, false]) {
+    const { captureId, selection } = await stagePhotos(
+      ctx,
+      crypto.randomUUID(),
+      files.slice(0, 1),
+      null,
+      "retain",
+      first,
+    );
+    const { readingId, version } = selection;
+    assert.ok(readingId !== null);
+    const data = extraction();
+    data.result.fields.bottleVolumeMl.value = "750";
+    assert.ok(await publishReading(ctx, readingId, async () => data));
+    const expectedRevision = (await read([])).revision;
+    const save = (dependent: boolean) =>
+      cellarWrite.parse({
+        requestId: crypto.randomUUID(),
+        captureId,
+        expectedRevision,
+        actions: [
+          {
+            kind: "create",
+            type: "bottle",
+            selectionVersion: dependent ? version : undefined,
+            fields: {
+              beverageId: null,
+              netContent: { value: 750, unitCode: "MLT" },
+              readingId: dependent ? readingId : undefined,
+            },
+          },
+        ],
+      });
+    if (retake) {
+      await stagePhotos(ctx, crypto.randomUUID(), files.slice(1), captureId, "retain", {
+        ...skipReading,
+        version,
+      });
+      await assert.rejects(writeChange(ctx, save(true)), /stale/u);
+      assert.equal((await read([])).revision, expectedRevision);
+    }
+    const result = await writeChange(ctx, save(!retake));
+    const [id] = createdIds(result);
+    assert.ok(id !== undefined);
+    assert.partialDeepStrictEqual(raw.prepare("select * from cellar_bottles where id=?").get(id), {
+      volume_ml: 750,
+      beverage_id: null,
+    });
+    assert.equal(
+      raw
+        .prepare(
+          "select effects_json->>'$[0].readingId' as source from cellar_operations where id=?",
+        )
+        .get(result.revision)?.["source"],
+      retake ? null : readingId,
+    );
+  }
+});
+
+await test("an ineffective identity edit cannot hide an invalid evidence dependency in a mixed save", async (t) => {
+  const { ctx, read } = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  for (const cite of [true, false]) {
+    const input = cellarWrite.parse({
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      captureId,
+      actions: [
+        { kind: "create", type: "bottle", fields: {} },
+        {
+          kind: "update",
+          type: "bottle",
+          ids: ["one"],
+          selectionVersion: cite ? undefined : selection.version,
+          fields: {
+            expectedBeverageId: "wine",
+            beverageId: "wine",
+            readingId: cite ? crypto.randomUUID() : undefined,
+          },
+        },
+      ],
+    });
+    await assert.rejects(writeChange(ctx, input), /invalid/u);
+    assert.equal((await read([])).revision, "change");
+  }
+});
