@@ -9,23 +9,31 @@ import {
   type CellarAction,
 } from "../shared/cellar-change.ts";
 import { capturePlan } from "../shared/cellar-capture.ts";
-import { labelRegion } from "../shared/cellar-facts.ts";
+import { labelRegion, note } from "../shared/cellar-facts.ts";
 
 export const snapshot = z.object({
   scope: z.string(),
   readOnly: z.boolean().optional(),
   revision: z.string(),
-  data: cellarDatasets.pick({
-    bottles: true,
-    locations: true,
-    beverages: true,
-    assessments: true,
-    annotations: true,
-    readings: true,
-    evidence: true,
-  }),
+  data: cellarDatasets
+    .pick({
+      bottles: true,
+      locations: true,
+      beverages: true,
+      assessments: true,
+      readings: true,
+      evidence: true,
+    })
+    .extend({
+      annotations: z.array(
+        z.object({ id: z.string(), kind: z.literal("note"), current: z.boolean(), body: note }),
+      ),
+    }),
 });
-export type Workspace = z.infer<typeof snapshot>;
+export const stockSnapshot = snapshot.extend({
+  data: snapshot.shape.data.omit({ annotations: true, readings: true, evidence: true }),
+});
+export type Workspace = z.infer<typeof snapshot> & { photosLoaded?: true };
 export type Bottle = CellarData["bottles"][number];
 export type Beverage = CellarData["beverages"][number];
 export type Write = z.infer<typeof cellarWrite>;
@@ -217,6 +225,7 @@ export function markings(b: Bottle): string {
     b.bottleNumber !== null &&
       (/^no\.?\s|^#/iu.test(b.bottleNumber) ? b.bottleNumber : "No. " + b.bottleNumber),
     b.details?.lot !== undefined && "Lot " + b.details.lot,
+    ...(b.details?.identifiers ?? []).map((id) => id.scope === "instance" && id.value),
   ]
     .filter(Boolean)
     .join(" · ");

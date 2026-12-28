@@ -253,15 +253,18 @@ type LabelReview = ReturnType<typeof useReading> & {
   description: (subject: { name: string }) => Pick<Allocation, "name" | "vintage"> | undefined;
   choices: ReturnType<typeof guidance>[];
 };
-export function useLabelReview(cellar: Cellar): LabelReview {
+export function useLabelReview(
+  cellar: Cellar,
+  annotations: Cellar["workspace"]["data"]["annotations"] | undefined,
+): LabelReview {
   const status = useReading(cellar);
   const { reading } = status;
   const result = reading?.current === true ? reading.result : undefined;
-  const { beverages, annotations } = cellar.workspace.data;
+  const { beverages } = cellar.workspace.data;
   const { captureId, find, groups } = cellar.draft;
   const notes = useMemo(
     () =>
-      captureId === undefined
+      captureId === undefined || !annotations
         ? []
         : annotations.filter(
             (a): a is CaptureNote =>
@@ -274,10 +277,10 @@ export function useLabelReview(cellar: Cellar): LabelReview {
     !find &&
     result?.subjects?.length === 1 &&
     groups.some((g) => typeof g.beverage === "string" && g.beverage !== "");
-  const corrected = notes.length > 0 || cellar.draft.note.trim() !== "";
+  const corrected = !annotations || notes.length > 0 || cellar.draft.note.trim() !== "";
   const choices = useMemo(
     () =>
-      settled
+      settled || !annotations
         ? []
         : (result?.subjects?.map((s) => {
             const choice = guidance(s, result, beverages, corrected);
@@ -285,7 +288,7 @@ export function useLabelReview(cellar: Cellar): LabelReview {
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, result, beverages, corrected, find],
+    [settled, annotations, result, beverages, corrected, find],
   );
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),

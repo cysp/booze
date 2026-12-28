@@ -6,6 +6,7 @@ import { loadReview, type Cellar } from "./useCellar.ts";
 export function useResume(
   cellar: Cellar,
   start: (next: Draft) => void,
+  query?: string,
 ): { resume: (id: string) => Promise<void>; notice: React.ReactElement | null; blocked: boolean } {
   const [loading, setLoading] = useState(false);
 
@@ -30,7 +31,7 @@ export function useResume(
       const body = await loadReview(request, id, controller.signal);
       if (controller.signal.aborted) return;
       if (body.revision !== cellar.workspace.revision) {
-        await cellar.refresh();
+        await cellar.refresh(query);
         cellar.setMessage("Cellar changed. Reopen the latest review.");
         return;
       }

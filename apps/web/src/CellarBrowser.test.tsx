@@ -36,7 +36,6 @@ const workspace: Workspace = {
         id: "wine",
         name: "Rosé",
         details: { vintage: 2019, edition: "Reserve", designation: "Rosé" },
-        bottleIds,
       },
     ],
     bottles: bottleIds.map((id, i) => ({
@@ -109,6 +108,29 @@ test("stock shows distinct title fields and actual numbers, with full IDs still 
   screen.getByText("1 bottle");
 });
 
+test("Stock shows physical serials before falling back to ordinals", async () => {
+  const bottles = workspace.data.bottles.slice(0, 2).map((b, i) => ({
+    ...b,
+    details: {
+      identifiers: [
+        { scheme: "serial", scope: "instance", value: i ? "SERIAL-B" : "SERIAL-A" },
+        { scheme: "code", scope: "tradeItem", value: "shared" },
+      ],
+    },
+  }));
+  render(
+    <CellarBrowser
+      request={async () => Response.json({ ...workspace, data: { ...workspace.data, bottles } })}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  for (const [i, serial] of ["SERIAL-A", "SERIAL-B"].entries()) {
+    const choice = screen.getByRole("button", { name: new RegExp(serial, "u") });
+    expect(choice.textContent).not.toMatch(/shared|of 2/u);
+    expect(choice).toHaveProperty("value", bottleIds[i]);
+  }
+});
+
 test("intake distinguishes otherwise identical choices without truncating their saved IDs", async () => {
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: { ...fresh(), captureId } }));
   render(
@@ -159,7 +181,9 @@ test("bottle history resolves destinations at the move and retains unknown locat
   );
   const entries = bottleHistory(operations, id);
   const fetchHistory = async (url: RequestInfo | URL) =>
-    Response.json(url === "/api/cellar?bottleId=" + id ? { entries } : workspace);
+    Response.json(
+      url === "/api/cellar?bottleId=" + id ? { revision: workspace.revision, entries } : workspace,
+    );
   render(<CellarBrowser request={fetchHistory} />);
   fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
   fireEvent.click(screen.getByRole("button", { name: "Bar · Bottle · 1 of 2" }));
@@ -168,13 +192,10 @@ test("bottle history resolves destinations at the move and retains unknown locat
   screen.getByText(/Added to stock · Unknown location \(lost\)/u);
 });
 
-const renderStock = (releases: Omit<Beverage, "bottleIds">[]) => {
+const renderStock = (beverages: Beverage[]) => {
   const [base] = workspace.data.bottles;
   if (!base) throw new Error("Missing fixture bottle");
-  const beverages = releases.map((v) => ({ ...v, bottleIds: ["bottle_" + v.id] }));
-  const bottles = beverages.flatMap((v) =>
-    v.bottleIds.map((id) => ({ ...base, id, beverageId: v.id })),
-  );
+  const bottles = beverages.map((v) => ({ ...base, id: "bottle_" + v.id, beverageId: v.id }));
   const data = { ...workspace.data, beverages, bottles, evidence: [] };
   render(<CellarBrowser request={async (url) => reply(data, url)} />);
 };
@@ -300,7 +321,7 @@ test("Stock filters count the matching bottles and show only retained images lin
   );
   await screen.findByRole("heading", { name: "Stock" });
   fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
-  expect(screen.getAllByRole("img")).toHaveLength(2);
+  expect(await screen.findAllByRole("img")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Bar · Position Back · No. 17 · Reserved" }));
   expect(screen.getByRole("img").getAttribute("src")).toBe(
     "/api/cellar/media?size=preview&evidenceId=" + photo.id,
@@ -356,10 +377,9 @@ test("one release shows a location breakdown and chooses an exact bottle from th
     {
       id: "wine",
       name: "Pinot Noir",
-      bottleIds: bottles.map((b) => b.id),
       details: { brand: "NORTH RIDGE", vintage: 2021 },
     },
-    { id: "other", name: "White", bottleIds: [], details: { brand: "North Ridge" } },
+    { id: "other", name: "White", details: { brand: "North Ridge" } },
   ];
   const data = { ...workspace.data, bottles, locations, beverages, evidence: [] };
   render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
@@ -412,21 +432,25 @@ test("Locations opens the complete in-stock set by ID, including empty and unpla
       { ...base, id: "loose", locationId: null, beverageId: null },
       { ...base, id: "elsewhere", locationId: "other", opened: true, details: { lot: "ABC" } },
       { ...base, id: "departed", locationId: null, status: "consumed" },
-      { ...base, id: "void_entry", locationId: null, status: "void" },
+      { ...base, id: " bottle_401 ", locationId: null, status: "void" },
     ],
   };
-  let calls = 0;
+  const calls: string[] = [];
   render(
     <CellarBrowser
-      request={async () => {
-        calls += 1;
-        return Response.json({ ...workspace, data });
+      request={async (url) => {
+        if (typeof url !== "string") throw new TypeError("Expected URL string");
+        calls.push(url);
+        const params = new URL(url, location.origin).searchParams;
+        const id = params.get("exactId");
+        const bottles = data.bottles.filter((b) =>
+          id === null ? b.status === "inStock" : b.id === id,
+        );
+        return Response.json({ ...workspace, data: { ...data, bottles } });
       }}
     />,
   );
   fireEvent.change(await screen.findByLabelText("Search stock"), { target: { value: "missing" } });
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.change(screen.getByLabelText("Availability"), { target: { value: "past" } });
   for (const [place, count] of [
     ["Bar (1)", "3 bottles"],
     ["Bar (2)", "1 bottle"],
@@ -443,11 +467,17 @@ test("Locations opens the complete in-stock set by ID, including empty and unpla
   }
   fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
   screen.getByText("5 bottles");
-  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "void_entry" } });
-  fireEvent.click(screen.getByRole("button", { name: /Voided/u }));
-  screen.getByText("Bottle ID · void_entry");
+  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: " bottle_401 " } });
+  expect(calls).toEqual(["/api/cellar?workspace=1"]);
+  fireEvent.click(screen.getByRole("button", { name: "Look up exact bottle ID" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Voided/u }));
+  expect(screen.getByText(/Bottle ID ·/u).textContent).toBe("Bottle ID ·  bottle_401 ");
   expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
-  expect(calls).toBe(1);
+  expect(calls).toEqual([
+    "/api/cellar?workspace=1",
+    "/api/cellar?workspace=1&exactId=%20bottle_401%20",
+    "/api/cellar?workspace=1&photos=1",
+  ]);
 });
 
 test("catalogue search uses release details in any order without assigning an identity", async () => {
@@ -456,7 +486,6 @@ test("catalogue search uses release details in any order without assigning an id
       id: "v",
       name: "Rosé",
       details: { origin: "Rhône", composition: [{ variety: "Syrah" }], vintage: 2021 },
-      bottleIds: [],
     },
   ];
   render(
@@ -520,13 +549,11 @@ test("a recognised photo opens its exact release even when the producer includes
         id: "sibling",
         name: "Shiraz Reserve",
         details: { vintage: 2020 },
-        bottleIds: ["bottle_401"],
       },
       {
         id: "wine",
         name: "Shiraz",
         details: { vintage: 2020, parties: [{ role: "producer", name: "Estate 1877" }] },
-        bottleIds: bottleIds.slice(1),
       },
     ],
   };
@@ -557,7 +584,7 @@ test("a claimed photo never offers voided bottles for identification or re-addit
   }));
   const data = { ...workspace.data, bottles };
   render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
-  await screen.findByRole("heading", { name: "Add bottles" });
+  await screen.findByText(/No bottles available to identify/u);
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByLabelText("Quantity")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Add \d/u })).toBeNull();
@@ -603,7 +630,7 @@ test("a restored photo draft cannot write a voided bottle, even on a mixed captu
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
   render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
   const clear = await screen.findByRole("button", { name: "Clear unavailable selections" });
-  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  expect(await screen.findAllByRole("checkbox")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Identify 1 bottle" })).toHaveProperty(
     "disabled",
     true,
@@ -656,7 +683,6 @@ test("retains a distinguishable choice through search and confirms the selected 
     id,
     name: "Reserve",
     details: { vintage: 2021, origin, composition: [{ variety }] },
-    bottleIds: [],
   }));
   const data = { ...workspace.data, beverages };
   render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
@@ -762,7 +788,6 @@ test("offer a specific second view only while the year can still settle the choi
       id: String(vintage),
       name: "Farm Red",
       details: { vintage },
-      bottleIds: [],
     })),
   };
   const name = "Farm Red";
@@ -872,15 +897,13 @@ function openSixPack(
           name: "Hill Farm Red Reserve",
           details: { vintage: scenario === "ambiguous" ? 2020 : 2019 },
           id: "other",
-          bottleIds: [],
         },
         {
           name: "North Farm Red",
           details: { brand: "North", vintage: 2020 },
           id: "north",
-          bottleIds: [],
         },
-        { name: "Farm Red", details: { brand: "Hill", vintage: 2020 }, id: "red", bottleIds: [] },
+        { name: "Farm Red", details: { brand: "Hill", vintage: 2020 }, id: "red" },
       ],
     },
   };
@@ -1565,7 +1588,13 @@ test("expiry leaves manual choices usable and asks only about the photo-dependen
   const ready = submitDraft(restore(workspace, key).draft, workspace);
   expect(ready.captureId).toBeUndefined();
   expect(ready.actions).toHaveLength(3);
-  expect(requests).toHaveLength(4);
+  expect(requests).toEqual([
+    "/api/cellar?workspace=1",
+    "/api/cellar?workspace=1&photos=1",
+    "/api/cellar",
+    "/api/cellar?workspace=1",
+    "/api/cellar/media?captureId=" + captureId,
+  ]);
 });
 
 test.each(["inStock", "void"] as const)(
@@ -1589,7 +1618,7 @@ test.each(["inStock", "void"] as const)(
     sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
     render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
     await screen.findByRole("heading", { name: "Add bottles" });
-    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(1);
+    expect(await screen.findAllByRole("checkbox", { checked: true })).toHaveLength(1);
     expect(screen.getByRole("checkbox", { checked: true })).toHaveProperty("value", "bottle_402");
     expect(screen.getByRole("button", { name: "Identify 1 bottle" })).toHaveProperty(
       "disabled",
@@ -1737,3 +1766,132 @@ test("Photos offers another unknown when the original scan winner is void", asyn
     "bottle_403",
   ]);
 });
+
+test("requests only the selected stock, keeps searches local and never displays a failed read as zero", async () => {
+  const [example] = workspace.data.bottles;
+  if (!example) throw new Error("Missing fixture bottle");
+  const past = [{ ...example, id: "gone", status: "removed" }];
+  const calls: string[] = [];
+  const requestStock: typeof fetch = async (input) => {
+    if (typeof input !== "string") throw new TypeError("Expected URL string");
+    calls.push(input);
+    const { locations, beverages, assessments, bottles } = workspace.data;
+    const availability = new URL(input, location.origin).searchParams.get("availability");
+    if (calls.length === 2) return Response.json({ error: "limit" }, { status: 413 });
+    return Response.json({
+      scope: workspace.scope,
+      revision: "r1",
+      data: {
+        locations,
+        beverages,
+        assessments,
+        bottles:
+          availability === "past" ? past : availability === "all" ? [...bottles, ...past] : bottles,
+      },
+    });
+  };
+  render(<CellarBrowser request={requestStock} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+  const select = screen.getByLabelText("Availability");
+  fireEvent.change(select, { target: { value: "past" } });
+  await screen.findByText("Stock unavailable");
+  expect(screen.queryByText(/No bottles match/u)).toBeNull();
+  fireEvent.change(select, { target: { value: "all" } });
+  await screen.findByText("3 in stock · 1 past");
+  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "#17" } });
+  screen.getByText("1 in stock · 0 past");
+  fireEvent.change(screen.getByLabelText("Search stock"), { target: { value: "" } });
+  fireEvent.change(select, { target: { value: "past" } });
+  await screen.findByText("1 bottle");
+  screen.getByText("Removed");
+  expect(calls).toEqual([
+    "/api/cellar?workspace=1",
+    "/api/cellar?workspace=1&availability=past",
+    "/api/cellar?workspace=1&availability=all",
+    "/api/cellar?workspace=1&availability=past",
+  ]);
+});
+
+test("inspection refreshes a mismatched stock revision and rechecks changed photos at the same revision", async () => {
+  let revision = "r1";
+  let inspect = 0;
+  const load: typeof fetch = async (url) => {
+    const checking = typeof url === "string" && url.endsWith("&photos=1");
+    if (checking) {
+      inspect += 1;
+      revision = "r2";
+    }
+    const evidence = inspect === 3 ? [] : workspace.data.evidence;
+    return Response.json({ ...workspace, revision, data: { ...workspace.data, evidence } });
+  };
+  render(<CellarBrowser request={load} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry photos" }));
+  await screen.findByRole("img");
+  fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
+  fireEvent.click(screen.getByRole("button", { name: /Rosé/u }));
+  await screen.findByRole("group", { name: "Choose a bottle" });
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(inspect).toBe(3);
+});
+
+test.each(["corrected", "failed"] as const)(
+  "a resumed label with %s correction context withholds the direct match while manual entry works",
+  async (state) => {
+    const readingId = crypto.randomUUID();
+    const evidenceIds = workspace.data.evidence.map((item) => item.id);
+    const draft = { ...fresh(), captureId, readingId, evidenceIds };
+    sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+    const name = "Farm Red 2020";
+    const reading = {
+      captureId,
+      readingId,
+      evidenceIds,
+      failed: false,
+      current: true,
+      result: {
+        warnings: [],
+        canonical_label_text_lines: [name],
+        raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+        subjects: [
+          {
+            name,
+            uncertainties: [],
+            regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
+          },
+        ],
+      },
+    };
+    const data = {
+      ...workspace.data,
+      evidence: [],
+      bottles: [],
+      beverages: [{ id: "red", name: "Farm Red", details: { vintage: 2020 } }],
+    };
+    const correction = {
+      id: "note",
+      kind: "note",
+      current: true,
+      body: { text: "Actually 2021", evidence: { captureId } },
+    };
+    const load: typeof fetch = async (url) => {
+      if (typeof url !== "string") throw new TypeError("Expected URL string");
+      if (url.endsWith("&photos=1")) {
+        if (state === "failed") return new Response(null, { status: 503 });
+        return Response.json({ ...workspace, data: { ...data, annotations: [correction] } });
+      }
+      return Response.json(url.includes("readingId=") ? reading : { ...workspace, data });
+    };
+    render(<CellarBrowser request={load} />);
+    await screen.findByText("On the label");
+    screen.getByText(
+      state === "corrected" ? /Note · Actually 2021/u : /Could not check previous corrections/u,
+    );
+    expect(screen.queryByRole("button", { name: "Choose existing" })).toBeNull();
+    expect(screen.queryByText(/In your catalogue/u)).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Identity" }), {
+      target: { value: "red" },
+    });
+    expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", false);
+  },
+);

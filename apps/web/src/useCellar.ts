@@ -1,7 +1,7 @@
 import { describeReceipt } from "./cellar-receipt.ts";
 import { maximumActions, writeReceipt } from "../shared/cellar-change.ts";
 import { uploadReceipt } from "../shared/cellar-capture.ts";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
   deletePhotos,
@@ -20,6 +20,7 @@ import {
   reviewedViews,
   withoutPhotos,
   snapshot,
+  stockSnapshot,
   type Draft,
   type Session,
   type Workspace,
@@ -35,11 +36,84 @@ export function json(body: object): RequestInit {
     body: JSON.stringify(body),
   };
 }
-export async function inventory(request: typeof fetch): Promise<Workspace> {
-  const response = await request(api + "?workspace=1", { cache: "no-store" });
+export const reviewsQuery = "availability=all&photos=1";
+
+export async function inventory(
+  request: typeof fetch,
+  query = "",
+  signal?: AbortSignal,
+): Promise<Workspace> {
+  const response = await request(api + "?workspace=1" + (query && "&" + query), {
+    cache: "no-store",
+    signal: signal ?? null,
+  });
   if (!response.ok) throw new Error("Cellar unavailable.");
-  return snapshot.parse(await response.json());
+  const body: unknown = await response.json();
+  if (query === reviewsQuery || query === "photos=1")
+    return { ...snapshot.parse(body), photosLoaded: true };
+  const base = stockSnapshot.parse(body);
+  return { ...base, data: { ...base.data, evidence: [], readings: [], annotations: [] } };
 }
+
+// Keep optional views local to their consumer. A late response for a previous
+// selection or inventory revision must never replace the current selection.
+export function useWorkspaceView(
+  {
+    workspace,
+    request,
+    revision = workspace.revision,
+    refresh,
+  }: Pick<Cellar, "workspace" | "request"> & Partial<Pick<Cellar, "revision" | "refresh">>,
+  query: string | undefined,
+  selection = "",
+): { data?: Workspace["data"]; failed: boolean; retry: () => void } {
+  const [attempt, setAttempt] = useState(0);
+  const [view, setView] = useState<{
+    workspace: Workspace;
+    query: string;
+    selection: string;
+    changed?: boolean;
+    data?: Workspace["data"];
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function open(params: string) {
+      const key = { workspace, query: params, selection };
+      try {
+        const next = await inventory(request, params, signal);
+        if (signal.aborted) return;
+        if (
+          next.scope !== workspace.scope ||
+          next.revision !== revision ||
+          next.readOnly !== workspace.readOnly
+        )
+          setView({ ...key, changed: true });
+        else setView({ ...key, data: next.data });
+      } catch {
+        if (!signal.aborted) setView(key);
+      }
+    }
+    if (query === undefined) setView(undefined);
+    else void open(query);
+    return () => {
+      controller.abort();
+    };
+  }, [workspace, request, query, selection, revision, attempt]);
+  function retry() {
+    if (view?.changed === true) {
+      if (refresh) void refresh();
+      else window.location.reload();
+      return;
+    }
+    setView(undefined);
+    setAttempt((n) => n + 1);
+  }
+  if (view?.workspace !== workspace || view.query !== query || view.selection !== selection)
+    return { failed: false, retry };
+  return view.data ? { data: view.data, failed: false, retry } : { failed: true, retry };
+}
+
 const rejection = z.object({
   error: z.string(),
   limit: z.string().optional(),
@@ -200,9 +274,10 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       lock.current = false;
     }
   }
-  async function reload() {
+  async function reload(query = "") {
     requireActive();
-    const next = await inventory(request);
+    const next = await inventory(request, query);
+    requireActive();
     if (next.scope !== initial.scope) throw new Error("Wrong owner");
     const updated = atRevision(current.current, next.revision);
     if (updated !== current.current) persist(updated, updated.outcome);
@@ -251,10 +326,10 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       setMessage((rejected.outcome?.message ?? "") + " Refresh failed. Your edits are still here.");
     }
   }
-  async function refreshWorkspace() {
+  async function refreshWorkspace(query = "") {
     const outcome = current.current.outcome?.message ?? "";
     try {
-      await reload();
+      await reload(query);
       setMessage(outcome);
     } catch {
       setRefreshState("failed");
@@ -502,7 +577,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       const response = await request(media, json(body));
       if (!response.ok) {
         setMessage("Check the latest photos and readings before trying again.");
-        if ("photoId" in body) await reload();
+        if ("photoId" in body) await reload(reviewsQuery);
         else if (draft.captureId !== undefined) {
           const latest = await loadReview(request, draft.captureId);
           persist({ ...session, draft: reopen(draft, latest.result) });
@@ -511,7 +586,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       }
       persist({ ...session, draft: next });
       if ("photoId" in body) {
-        await reload();
+        await reload(reviewsQuery);
         setMessage("Evidence updated.");
       } else setMessage("Photos saved.");
     });
@@ -543,7 +618,8 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     setMessage,
     stale: !deferred && session.revision !== workspace.revision,
     refreshFailed: refreshState === "failed",
-    refresh: async (): Promise<void> => run(refreshRequired ? refreshRejected : refreshWorkspace),
+    refresh: async (query = ""): Promise<void> =>
+      run(refreshRequired ? refreshRejected : async () => refreshWorkspace(query)),
   };
 }
 export type Cellar = {
@@ -569,7 +645,7 @@ export type Cellar = {
   decide: (body: object, next: Draft) => Promise<void>;
   request: typeof fetch;
   setMessage: (text: string) => void;
-  refresh: () => Promise<void>;
+  refresh: (query?: string) => Promise<void>;
 };
 
 async function discard(id: string) {

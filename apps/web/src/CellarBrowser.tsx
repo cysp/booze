@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
-import { inventory, useCellar, type Cellar } from "./useCellar.ts";
+import { inventory, reviewsQuery, useCellar, useWorkspaceView, type Cellar } from "./useCellar.ts";
 import { initialFilters, locationFilter } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
@@ -10,11 +10,12 @@ import { CellarIcon } from "./CellarIcon.tsx";
 // oxlint-disable-next-line import/no-unassigned-import -- Isolated entry stylesheet.
 import "./CellarBrowser.css";
 
-function Verification({ workspace }: { workspace: Workspace }) {
+function Verification({ workspace, request }: Pick<Cellar, "workspace" | "request">) {
+  const view = useWorkspaceView({ workspace, request }, "photos=1");
   const [selected, select] = useState("");
   const { data, revision } = workspace;
-  const photos = data.evidence.filter((p) => !p.withdrawn && p.removal === null);
-  const photo = photos.find((p) => p.id === selected);
+  const photos = view.data?.evidence.filter((p) => !p.withdrawn && p.removal === null);
+  const photo = photos?.find((p) => p.id === selected);
   return (
     <main className="personal">
       <h1>Read-only verification</h1>
@@ -22,7 +23,15 @@ function Verification({ workspace }: { workspace: Workspace }) {
       <section className="panel">
         <h2>{data.bottles.filter((b) => b.status === "inStock").length} in stock</h2>
         <p>Revision {revision}</p>
-        {photos.length === 0 ? (
+        {photos === undefined ? (
+          view.failed ? (
+            <p role="alert">
+              Photos unavailable. <button onClick={view.retry}>Retry</button>
+            </p>
+          ) : (
+            <p role="status">Loading photos…</p>
+          )
+        ) : photos.length === 0 ? (
           <p>No retained photos available.</p>
         ) : (
           <label>
@@ -55,7 +64,15 @@ function Verification({ workspace }: { workspace: Workspace }) {
 
 const screens = ["Stock", "Photos", "Locations", "Add bottles"] as const;
 type Screen = (typeof screens)[number];
-function SaveStatus({ cellar, receipt }: { cellar: Cellar; receipt: React.Ref<HTMLDivElement> }) {
+function SaveStatus({
+  cellar,
+  receipt,
+  screen,
+}: {
+  cellar: Cellar;
+  receipt: React.Ref<HTMLDivElement>;
+  screen: Screen;
+}) {
   const { busy, message, outcome } = cellar;
   return (
     <>
@@ -79,7 +96,7 @@ function SaveStatus({ cellar, receipt }: { cellar: Cellar; receipt: React.Ref<HT
         <button
           disabled={busy}
           onClick={() => {
-            void cellar.refresh();
+            void cellar.refresh(screen === "Photos" ? reviewsQuery : "");
           }}
         >
           Refresh cellar
@@ -114,7 +131,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     if (previous.current !== screen) heading.current?.focus();
     previous.current = screen;
   }, [screen]);
-  if (workspace.readOnly === true) return <Verification workspace={workspace} />;
+  if (workspace.readOnly === true) return <Verification workspace={workspace} request={request} />;
   const choosingBottles = screen === "Add bottles" && draft.captureId === undefined;
   const canClear = choosingBottles && !draft.find && !draft.upload;
   function start(next: Draft) {
@@ -223,7 +240,8 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             aria-current={s === screen ? "page" : undefined}
             onClick={() => {
               setScreen(s);
-              if (s === "Photos" || (s !== "Add bottles" && cellar.deferred)) void cellar.refresh();
+              if (s === "Photos") void cellar.refresh(reviewsQuery);
+              else if (s !== "Add bottles" && cellar.deferred) void cellar.refresh();
             }}
           >
             {s === "Add bottles" && <CellarIcon name="plus" />}
@@ -237,7 +255,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </h1>
         {headingAction()}
       </div>
-      <SaveStatus cellar={cellar} receipt={receipt} />
+      <SaveStatus cellar={cellar} receipt={receipt} screen={screen} />
       {pending && !busy ? (
         <section className="panel">
           <h2>Check the last save</h2>
@@ -304,7 +322,10 @@ export function CellarBrowser({ request = fetch }: { request?: typeof fetch }): 
     let active = true;
     async function open() {
       try {
-        const data = await inventory(request);
+        const data = await inventory(
+          request,
+          new URLSearchParams(window.location.search).has("captureId") ? reviewsQuery : "",
+        );
         if (active) {
           if (data.readOnly !== true) void purgeExpiredPhotos();
           setInitial(data);
@@ -318,7 +339,7 @@ export function CellarBrowser({ request = fetch }: { request?: typeof fetch }): 
       active = false;
     };
   }, [request, attempt]);
-  if (initial?.readOnly === true) return <Verification workspace={initial} />;
+  if (initial?.readOnly === true) return <Verification workspace={initial} request={request} />;
   return initial ? (
     <Browser key={initial.scope} initial={initial} request={request} />
   ) : (

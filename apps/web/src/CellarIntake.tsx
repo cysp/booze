@@ -19,7 +19,7 @@ import {
   type Bottle,
   type Allocation,
 } from "./cellar-intake.ts";
-import type { Cellar } from "./useCellar.ts";
+import { useWorkspaceView, type Cellar } from "./useCellar.ts";
 import { CellarLabels, useLabelReview } from "./CellarLabels.tsx";
 
 function recordedChoices(
@@ -580,6 +580,36 @@ function actionLabel(added: number, identified: number, hasAdd: boolean) {
   return (hasAdd ? "Add " : "Identify ") + count + (count === 1 ? " bottle" : " bottles");
 }
 
+function useCaptureContext(cellar: Cellar) {
+  const { draft, workspace } = cellar;
+  const needsContext =
+    draft.captureId !== undefined && !cellar.refreshRequired && workspace.photosLoaded !== true;
+  const context = useWorkspaceView(cellar, needsContext ? "photos=1" : undefined, draft.captureId);
+  const data = workspace.photosLoaded === true ? workspace.data : context.data;
+  const review = useLabelReview(cellar, data?.annotations);
+  const loading = needsContext && !data && !context.failed;
+  const warning = context.failed && (
+    <p role="alert">
+      Could not check previous corrections. Enter details manually or{" "}
+      <button
+        onClick={() => {
+          void cellar.refresh();
+        }}
+      >
+        Refresh cellar
+      </button>
+    </p>
+  );
+  const canStartNext = draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired;
+  return {
+    workspace: data ? { ...workspace, data } : workspace,
+    review,
+    warning,
+    loading,
+    canStartNext,
+  };
+}
+
 export function CellarIntake({
   showReceipt,
   cellar,
@@ -591,7 +621,8 @@ export function CellarIntake({
   findMatches: (text: string, beverageId?: string) => void;
   start: (draft: Cellar["draft"]) => void;
 }): React.ReactElement {
-  const { draft, edit, workspace, submit, setMessage } = cellar;
+  const { draft, edit, submit, setMessage } = cellar;
+  const { workspace, review, warning, loading, canStartNext } = useCaptureContext(cellar);
   const { data } = workspace;
   const linked = claimedIds(draft, data);
   const locations = useMemo(() => locationNames(data.locations), [data.locations]);
@@ -608,7 +639,6 @@ export function CellarIntake({
   const emptySelection = draft.groups.some(
     (g) => identifies(g) && g.bottles.some((b) => b.selected.length === 0),
   );
-  const review = useLabelReview(cellar);
   const { resume, notice, blocked: opening } = useResume(cellar, start);
 
   const { decision, prompt, namedAction, undecided } = addition(cellar, locations, review, claimed);
@@ -647,6 +677,7 @@ export function CellarIntake({
       setMessage(error instanceof Error ? error.message : "Check the details.");
     }
   }
+  if (loading) return <p role="status">Checking previous photo review…</p>;
   if (claimed && choices.length === 0 && !cellar.refreshRequired)
     return (
       <div className="panel">
@@ -674,6 +705,7 @@ export function CellarIntake({
         />
         <fieldset className="body" disabled={opening}>
           <SingleAmount cellar={cellar} hasIdentify={hasIdentify} />
+          {warning}
           <CellarLabels cellar={cellar} review={review} findMatches={findMatches} />
           {!draft.find && (
             <>
@@ -781,7 +813,7 @@ export function CellarIntake({
             >
               Add another group
             </button>
-            {draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired && (
+            {canStartNext && (
               <button
                 onClick={() => {
                   start(fresh(draft.location));

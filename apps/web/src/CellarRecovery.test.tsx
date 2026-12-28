@@ -170,6 +170,7 @@ it("shows verification without enabling a pending save and restores it on reopen
   };
   const send = vi
     .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ ...inventory, readOnly: true }))
     .mockResolvedValueOnce(
       Response.json({
         ...inventory,
@@ -183,7 +184,7 @@ it("shows verification without enabling a pending save and restores it on reopen
   expect(screen.getByText(/Revision r3/u)).toBeDefined();
   expect(screen.queryByRole("button", { name: "Recover save" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add bottles" })).toBeNull();
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: id } });
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: id } });
   expect(screen.getByRole("img").getAttribute("src")).toBe(
     "/api/cellar/media?size=preview&evidenceId=" + id,
   );
@@ -191,7 +192,7 @@ it("shows verification without enabling a pending save and restores it on reopen
     "/api/cellar/media?size=original&evidenceId=" + id,
   );
   expect(sessionStorage.getItem(key)).toContain(requestId);
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(2);
   page.unmount();
   render(<CellarSession publishableKey="fixture" />);
   await screen.findByRole("button", { name: "Recover save" });
