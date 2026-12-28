@@ -1,8 +1,10 @@
 # A cellar interface for Codex
 
-[Terminology](../GLOSSARY.md) · [Intake and photo recovery](guided-intake.md) · [Code Mode](cellar-code-mode.md) · [Implementation and verification](cellar-implementation-plan.md#12-one-cellar-write-path)
+[Terminology](../GLOSSARY.md) · [Intake and photo recovery](guided-intake.md) · [Code Mode](cellar-code-mode.md) · [Implementation and verification](cellar-implementation-plan.md#13-six-cellar-journeys)
 
 ## Design at a glance
+
+The [six-journey implementation plan](cellar-implementation-plan.md#13-six-cellar-journeys) defines the next cutover. The contract below describes the starting point.
 
 Booze maintains one personal cellar. The browser and Codex decide which physical bottles the owner means, then submit the same [concrete actions](#how-changes-work). Booze checks the choice against current records and commits once. With the IDs and revision in hand, adding six identical bottles takes one write. The receipt establishes success.
 
@@ -177,7 +179,7 @@ The [Streamable HTTP transport](../apps/web/worker/mcp/http.ts) checks Clerk OAu
 
 ## End-to-end trials
 
-Use the [implementation record](cellar-implementation-plan.md#12-one-cellar-write-path) for verification status. The [local MCP SDK trial](../apps/web/scripts/cellar-move.ts) can check calls, receipts and database state. [Browser](../apps/web/test/cellar-browser-trial.ts) and [media](../apps/web/test/cellar-media-trial.ts) fixtures exercise handoff and recovery. Hosted authentication, native file delivery, actual model choices and physical phone behaviour need separate evidence.
+Use the [implementation record](cellar-implementation-plan.md#13-six-cellar-journeys) for verification status. The [local MCP SDK trial](../apps/web/scripts/cellar-move.ts) can check calls, receipts and database state. [Browser](../apps/web/test/cellar-browser-trial.ts) and [media](../apps/web/test/cellar-media-trial.ts) fixtures exercise handoff and recovery. Hosted authentication, native file delivery, actual model choices and physical phone behaviour need separate evidence.
 
 ## What would change the design?
 

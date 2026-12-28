@@ -1,6 +1,6 @@
 # Guided intake in Booze and Codex
 
-[Terminology](../GLOSSARY.md) · [MCP tools](cellar-mcp-design.md#mcp-tools) · [Implementation and verification](cellar-implementation-plan.md#12-one-cellar-write-path)
+[Terminology](../GLOSSARY.md) · [MCP tools](cellar-mcp-design.md#mcp-tools) · [Next implementation plan](cellar-implementation-plan.md#13-six-cellar-journeys)
 
 Start with one label. Use what the owner has already supplied. Ask for the one fact or angle that could change the decision. The owner can answer in words, choose a catalogue entry, add unidentified stock or stop. Authority to identify a drink alone leaves inventory unchanged.
 
