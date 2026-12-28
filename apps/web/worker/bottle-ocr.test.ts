@@ -66,54 +66,9 @@ await describe("OCR extractor response validation", async () => {
       id: "fixture-request",
       choices: [{ message: { content: JSON.stringify(payload) } }],
     };
-    let requests = 0;
-    let wireSchema = "";
-    t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-      requests += 1;
-      assert.ok(typeof init?.body === "string");
-      const request = z
-        .object({
-          model: z.string(),
-          max_tokens: z.number(),
-          temperature: z.number(),
-          provider: z.object({ require_parameters: z.literal(true) }),
-          response_format: z.object({
-            type: z.literal("json_schema"),
-            json_schema: z.object({
-              strict: z.literal(true),
-              schema: z.record(z.string(), z.unknown()),
-            }),
-          }),
-        })
-        .parse(JSON.parse(init.body));
-      assert.equal(request.model, "google/gemini-3.8-flash");
-      assert.equal(request.max_tokens, 6_000);
-      assert.equal(request.temperature, 0);
-      const schema = request.response_format.json_schema.schema;
-      wireSchema = JSON.stringify(schema);
-      assert.equal("$schema" in schema, false);
-      const properties = z.record(z.string(), z.unknown()).parse(schema["properties"]);
-      assert.deepEqual(properties["model_role"], { type: "string", enum: ["extractor"] });
-      const fields = z
-        .object({ properties: z.record(z.string(), z.unknown()) })
-        .parse(properties["fields"]).properties;
-      const winery = z
-        .object({
-          properties: z.record(z.string(), z.unknown()),
-          additionalProperties: z.literal(false),
-          required: z.array(z.string()),
-        })
-        .parse(fields["wineryName"]);
-      assert.deepEqual(winery.properties["value"], { type: ["string", "null"] });
-      assert.deepEqual(winery.properties["confidence"], { type: "number", minimum: 0, maximum: 1 });
-      assert.deepEqual(winery.properties["notes"], { type: "array", items: { type: "string" } });
-      // Validate the mock provider payload through the wire schema as well as
-      // the production response parser, without making a hosted model call.
-      assert.equal(z.fromJSONSchema(schema).safeParse(payload).success, true);
-      assert.equal(
-        z.fromJSONSchema(schema).safeParse({ ...payload, overall_confidence: 1.1 }).success,
-        false,
-      );
+    const requests: RequestInit[] = [];
+    t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+      requests.push(init);
       return Response.json(rawResponse);
     });
     const result = await extractBottleLabelEvidence({
@@ -121,7 +76,63 @@ await describe("OCR extractor response validation", async () => {
       gatewayUrl: "https://ocr.invalid/chat/completions",
       imageContent: [],
     });
-    assert.equal(requests, 1);
+    assert.equal(requests.length, 1);
+    const [init] = requests;
+    assert.ok(typeof init?.body === "string");
+    const request = z
+      .object({
+        model: z.string(),
+        max_tokens: z.number(),
+        temperature: z.never().optional(),
+        provider: z.strictObject({
+          require_parameters: z.literal(true),
+          only: z.tuple([z.literal("google-ai-studio")]),
+          allow_fallbacks: z.literal(false),
+        }),
+        response_format: z.object({
+          type: z.literal("json_schema"),
+          json_schema: z.object({
+            strict: z.literal(true),
+            schema: z.record(z.string(), z.unknown()),
+          }),
+        }),
+      })
+      .parse(JSON.parse(init.body));
+    assert.equal(request.model, "google/gemini-3.5-flash-lite");
+    assert.equal(request.max_tokens, 6_000);
+    assert.equal(init.redirect, "error");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("cf-aig-authorization"), "Bearer test-token");
+    assert.equal(headers.get("cf-aig-no-wholesale"), "true");
+    assert.equal(headers.get("cf-aig-collect-log"), "false");
+    assert.equal(headers.get("cf-aig-collect-log-payload"), "false");
+    assert.equal(headers.get("cf-aig-max-attempts"), "1");
+    assert.equal(headers.get("cf-aig-skip-cache"), "true");
+    const schema = request.response_format.json_schema.schema;
+    const wireSchema = JSON.stringify(schema);
+    assert.equal("$schema" in schema, false);
+    const properties = z.record(z.string(), z.unknown()).parse(schema["properties"]);
+    assert.deepEqual(properties["model_role"], { type: "string", enum: ["extractor"] });
+    const fields = z
+      .object({ properties: z.record(z.string(), z.unknown()) })
+      .parse(properties["fields"]).properties;
+    const winery = z
+      .object({
+        properties: z.record(z.string(), z.unknown()),
+        additionalProperties: z.literal(false),
+        required: z.array(z.string()),
+      })
+      .parse(fields["wineryName"]);
+    assert.deepEqual(winery.properties["value"], { type: ["string", "null"] });
+    assert.deepEqual(winery.properties["confidence"], { type: "number", minimum: 0, maximum: 1 });
+    assert.deepEqual(winery.properties["notes"], { type: "array", items: { type: "string" } });
+    // Validate the mock provider payload through the wire schema as well as
+    // the production response parser, without making a hosted model call.
+    assert.equal(z.fromJSONSchema(schema).safeParse(payload).success, true);
+    assert.equal(
+      z.fromJSONSchema(schema).safeParse({ ...payload, overall_confidence: 1.1 }).success,
+      false,
+    );
     assert.equal(
       wireSchema.includes('"maxItems":'),
       false,
@@ -229,7 +240,7 @@ await it("requests grouped subjects and validates their image regions", async (t
     assert.ok(typeof init?.body === "string");
     const { response_format: format } = z
       .object({
-        model: z.literal("google/gemini-3.8-flash"),
+        model: z.literal("google/gemini-3.5-flash-lite"),
         response_format: z.object({
           json_schema: z.object({ schema: z.record(z.string(), z.unknown()) }),
         }),
@@ -246,8 +257,8 @@ await it("requests grouped subjects and validates their image regions", async (t
     imageContent: [],
   };
   const result = await extractBottleLabelEvidence(input);
-  assert.equal(result.model, "google/gemini-3.8-flash");
-  assert.equal(result.extractorId, "google-gemini-3.8-flash/cellar-v1");
+  assert.equal(result.model, "google/gemini-3.5-flash-lite");
+  assert.equal(result.extractorId, "google-gemini-3.5-flash-lite/cellar-v1");
   assert.deepEqual(result.result.subjects, payload.subjects);
   assert.equal(result.configuration.promptVersion, "cellar-labels-v2");
   const [subject] = payload.subjects;

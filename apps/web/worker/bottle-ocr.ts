@@ -25,9 +25,8 @@ const defaultAiGatewayUrl =
   "https://gateway.ai.cloudflare.com/v1/4e7d0e9ce74b7a6ea034ccedc67ead45/chikachow/openrouter/v1/chat/completions";
 const modelRequestTimeoutMs = 120_000;
 export const defaultBottleExtractorConfig = {
-  model: "google/gemini-3.8-flash",
+  model: "google/gemini-3.5-flash-lite",
   maxTokens: 6000,
-  temperature: 0,
   promptVersion: "cellar-labels-v2",
 } as const;
 export type BottleExtractorStepResult = {
@@ -124,13 +123,19 @@ export async function extractBottleLabelEvidence({
     throw new BottleOcrError(503, "AI Gateway is not configured");
   }
   const configuration = defaultBottleExtractorConfig;
-  const { model, maxTokens, temperature } = configuration;
+  const { model, maxTokens } = configuration;
   let response: Response;
   try {
     response = await fetch(gatewayUrl, {
       method: "POST",
+      redirect: "error",
       headers: {
         "cf-aig-authorization": `Bearer ${gatewayToken}`,
+        "cf-aig-no-wholesale": "true",
+        "cf-aig-collect-log": "false",
+        "cf-aig-collect-log-payload": "false",
+        "cf-aig-max-attempts": "1",
+        "cf-aig-skip-cache": "true",
         "content-type": "application/json",
       },
       body: JSON.stringify({
@@ -143,9 +148,8 @@ export async function extractBottleLabelEvidence({
           },
         ],
         max_tokens: maxTokens,
-        provider: { require_parameters: true },
+        provider: { require_parameters: true, only: ["google-ai-studio"], allow_fallbacks: false },
         response_format: responseFormat(),
-        temperature,
       }),
       signal: AbortSignal.timeout(modelRequestTimeoutMs),
     });
