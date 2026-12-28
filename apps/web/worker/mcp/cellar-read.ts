@@ -238,7 +238,7 @@ export function registerCellarTools(
       {
         title: "Send label photos to Gemini via Cloudflare AI Gateway and OpenRouter",
         description:
-          "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. Check cellar.read review first. Return to the browser if requiresSelection is true or version is missing. Reuse pending or ready readings. Retry only after failure. The result includes the current review or a pending reading to resume. Use the exact ordered evidenceIds and version, predecessor set to the last reading ID or null, and a fresh requestId. Retry unchanged on uncertainty. Never keeps a lookup or changes stock.",
+          "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. For a fresh complete import with selection.readingId null, use its captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null directly. Otherwise resume with cellar.read review first. Return to the browser if requiresSelection is true or version is missing. Reuse pending or ready readings. Retry only after failure. The result includes the current review or a pending reading to resume. Use the exact ordered evidenceIds and version, predecessor set to the last reading ID or null, and a fresh requestId. Retry unchanged on uncertainty. Never keeps a lookup or changes stock.",
         inputSchema: recognise,
         outputSchema: z.looseObject({ captureId: z.uuid(), readingId: z.uuid(), result: z.json() }),
         annotations: {

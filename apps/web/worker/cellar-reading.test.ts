@@ -56,11 +56,13 @@ const extraction = () => ({
 });
 const first = { mode: "read", append: false, version: null } as const;
 const recognise = (
+  captureId: string,
   evidenceIds: string[],
   predecessor: string | null = null,
   version = evidenceIds[0],
 ) =>
   readingRequest.parse({
+    captureId,
     evidenceIds,
     version,
     predecessor,
@@ -70,6 +72,7 @@ const recognise = (
 
 await test("a new reading must name its version and predecessor", () => {
   const input = {
+    captureId: crypto.randomUUID(),
     evidenceIds: [crypto.randomUUID()],
     recogniseLabels: true,
     requestId: crypto.randomUUID(),
@@ -88,7 +91,7 @@ await test("explicit recognition resumes a lost launch and retains immutable ord
     "retain",
     skipReading,
   );
-  const input = recognise(evidenceIds);
+  const input = recognise(captureId, evidenceIds);
   assert.deepEqual((await read(["readings"])).data.readings, []);
   interrupt();
   const reply = await requestReading(ctx, workflow, input);
@@ -140,12 +143,16 @@ await test("explicit recognition resumes a lost launch and retains immutable ord
     skipReading,
   );
   await assert.rejects(
-    requestReading(ctx, workflow, recognise([...evidenceIds, ...another.evidenceIds])),
-    { message: "unavailable" },
+    requestReading(ctx, workflow, recognise(captureId, [...evidenceIds, ...another.evidenceIds])),
+    { message: "stale" },
   );
-  await assert.rejects(requestReading(ctx, workflow, recognise([crypto.randomUUID()])), {
-    message: "unavailable",
+  await assert.rejects(requestReading(ctx, workflow, recognise(captureId, [crypto.randomUUID()])), {
+    message: "stale",
   });
+  await assert.rejects(
+    requestReading(ctx, workflow, { ...input, captureId: another.captureId }),
+    /retryConflict/u,
+  );
 });
 
 await test("late readings cannot publish over a newer request, after access loss or after withdrawal", async (t) => {
@@ -426,14 +433,14 @@ await test("a stored unversioned job can still launch and publish its original v
   assert.partialDeepStrictEqual((await read(["readings"])).data.readings, [
     { id: readingId, current: true, ready: true },
   ]);
-  await assert.rejects(requestReading(ctx, workflow, recognise(evidenceIds)), /stale/u);
+  await assert.rejects(requestReading(ctx, workflow, recognise(captureId, evidenceIds)), /stale/u);
   assert.deepEqual([...started], [readingId]);
 });
 
 await test("maintenance recovers a committed launch intent with no client retry and stops after acknowledgement", async (t) => {
   const { ctx, raw } = fixture(t);
   const { workflow, started } = launches();
-  const { evidenceIds } = await stagePhotos(
+  const { captureId, evidenceIds } = await stagePhotos(
     ctx,
     crypto.randomUUID(),
     files,
@@ -441,7 +448,7 @@ await test("maintenance recovers a committed launch intent with no client retry 
     "retain",
     skipReading,
   );
-  const input = recognise(evidenceIds);
+  const input = recognise(captureId, evidenceIds);
   const accepted = await requestReading(
     ctx,
     {
@@ -465,7 +472,7 @@ await test("maintenance recovers a committed launch intent with no client retry 
 await test("terminal reader failure is visible without diagnostics and a fresh request reuses the original", async (t) => {
   const { ctx, read, storage } = fixture(t);
   const { workflow, started } = launches();
-  const { evidenceIds } = await stagePhotos(
+  const { captureId, evidenceIds } = await stagePhotos(
     ctx,
     crypto.randomUUID(),
     files,
@@ -473,8 +480,8 @@ await test("terminal reader failure is visible without diagnostics and a fresh r
     "retain",
     skipReading,
   );
-  const input = recognise(evidenceIds);
-  const { readingId, captureId } = await requestReading(ctx, workflow, input);
+  const input = recognise(captureId, evidenceIds);
+  const { readingId } = await requestReading(ctx, workflow, input);
   await retainLookup(ctx, { captureId, readingId, evidenceIds, version: input.version });
   await assert.rejects(
     publishReading(ctx, readingId, async () => {
@@ -492,7 +499,7 @@ await test("terminal reader failure is visible without diagnostics and a fresh r
     false,
   );
   assert.equal((await requestReading(ctx, workflow, input)).readingId, readingId);
-  const retry = await requestReading(ctx, workflow, recognise(evidenceIds, readingId));
+  const retry = await requestReading(ctx, workflow, recognise(captureId, evidenceIds, readingId));
   await retainLookup(ctx, { ...retry, evidenceIds, version: input.version });
   await publishReading(ctx, retry.readingId, async () => extraction());
   await failReading(ctx, retry.readingId);
@@ -847,7 +854,7 @@ await test("recognition reuses pending and ready attempts, only a failed attempt
   const version = evidenceIds[0];
   assert.ok(version !== undefined);
   const request = async (predecessor: string | null) =>
-    requestReading(ctx, workflow, recognise(evidenceIds, predecessor, version));
+    requestReading(ctx, workflow, recognise(captureId, evidenceIds, predecessor, version));
   const pending = await request(null);
   assert.deepEqual(await request(null), pending);
   assert.deepEqual(await request(pending.readingId), pending);
@@ -883,7 +890,7 @@ await test("expiry of a retry never revives a superseded failed reading", async 
   const next = await requestReading(
     ctx,
     workflow,
-    recognise(evidenceIds, initial.readingId, version),
+    recognise(captureId, evidenceIds, initial.readingId, version),
   );
   assert.equal(await publishReading(ctx, next.readingId, async () => extraction()), true);
   await cleanup(ctx, "2099-01-01");
@@ -931,7 +938,7 @@ await test("keeping an extra angle of a pre-upgrade lookup never keeps its old m
 
 await test("a new reading of old kept photos gets a day from the first request and a retry cannot extend it", async (t) => {
   const { ctx, raw, storage } = fixture(t);
-  const { evidenceIds } = await stagePhotos(
+  const { captureId, evidenceIds } = await stagePhotos(
     ctx,
     crypto.randomUUID(),
     files,
@@ -946,7 +953,7 @@ await test("a new reading of old kept photos gets a day from the first request a
   );
   const { workflow } = launches();
   const request = async (predecessor: string | null) =>
-    requestReading(ctx, workflow, recognise(evidenceIds, predecessor, version));
+    requestReading(ctx, workflow, recognise(captureId, evidenceIds, predecessor, version));
   const initial = await request(null);
   await cleanup(ctx, "2001-01-01");
   assert.partialDeepStrictEqual(await reviewReading(ctx, initial.readingId), {
@@ -983,7 +990,7 @@ await test("expired recognition of kept photos cannot be restarted by replaying 
     evidenceIds,
     selection: { version },
   } = uploaded;
-  const original = recognise(evidenceIds, null, version);
+  const original = recognise(captureId, evidenceIds, null, version);
   const joined = { ...original, requestId: crypto.randomUUID() };
   const { workflow, started } = launches();
   const accepted = await requestReading(ctx, workflow, original);
@@ -1005,7 +1012,7 @@ await test("expired recognition of kept photos cannot be restarted by replaying 
     status: "published",
     ...uploaded,
   });
-  const fresh = recognise(evidenceIds, null, result.version);
+  const fresh = recognise(captureId, evidenceIds, null, result.version);
   const second = await requestReading(ctx, workflow, fresh);
   assert.deepEqual([...started], [accepted.readingId, second.readingId]);
   assert.equal(storage.counts.completed, evidenceIds.length);
@@ -1026,7 +1033,7 @@ await test("a temporary back cannot extend a standalone reading of a kept front"
   raw.exec(
     "update cellar_evidence set recorded_at='2000-01-01',ready_at='2000-01-01' where source='photo'",
   );
-  const request = recognise(evidenceIds, null, version);
+  const request = recognise(captureId, evidenceIds, null, version);
   const { workflow } = launches();
   const single = await requestReading(ctx, workflow, request);
   assert.equal(await publishReading(ctx, single.readingId, async () => extraction()), true);

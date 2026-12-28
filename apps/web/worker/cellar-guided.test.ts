@@ -301,6 +301,7 @@ await test("publish once, read selected views together and never dispatch after 
     requestReading(ctx, workflow, {
       requestId: crypto.randomUUID(),
       recogniseLabels: true,
+      captureId: b.captureId,
       evidenceIds: b.evidenceIds,
       version,
       predecessor: second,
@@ -507,6 +508,7 @@ await test("a lost dispatch recovers once; a later reading invalidates citations
     await requestReading(ctx, workflow, {
       requestId: crypto.randomUUID(),
       recogniseLabels: true,
+      captureId,
       evidenceIds,
       predecessor: id,
       version,
@@ -655,6 +657,7 @@ await test("recognition reuses pending work and retries only a deliberately name
   const request = {
     requestId: crypto.randomUUID(),
     recogniseLabels: true,
+    captureId,
     evidenceIds: selection.ids,
     predecessor: null,
     version: selection.version,
@@ -776,6 +779,7 @@ for (const reviewFirst of [true, false]) {
     }
     const request = {
       requestId: crypto.randomUUID(),
+      captureId,
       version: selection.version,
       evidenceIds: selection.ids,
       predecessor: null,

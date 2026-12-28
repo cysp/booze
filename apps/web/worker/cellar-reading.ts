@@ -13,7 +13,7 @@ import { additionFingerprint } from "../shared/addition-operation.ts";
 import { inPersonalCellar, cellarPermissionGuard } from "./api/auth.ts";
 import { requireOpen } from "./maintenance.ts";
 import { ChangeError } from "./cellar-effects.ts";
-import { bytesToBase64, available, viewPhoto, type MediaContext } from "./cellar-media.ts";
+import { bytesToBase64, viewPhoto, type MediaContext } from "./cellar-media.ts";
 
 import {
   cellarExtraction,
@@ -23,6 +23,7 @@ import {
 } from "./bottle-ocr.ts";
 
 export const readingRequest = z.strictObject({
+  captureId: z.uuid(),
   requestId: z.uuid(),
   recogniseLabels: z.literal(true),
   ...readingSelection,
@@ -42,26 +43,6 @@ const intent = z
     temporarySince: z.string().nullable().optional(),
   })
   .partial({ version: true, predecessor: true });
-async function photoCapture({ db, scope }: MediaContext, ids: string[]) {
-  const photos = await db
-    .select({ captureId: evidence.captureId })
-    .from(evidence)
-    .where(
-      and(
-        inPersonalCellar(scope, evidence.siteId),
-        available,
-        sql`id in (select value from json_each(${JSON.stringify(ids)}))`,
-      ),
-    );
-  const captureId = photos[0]?.captureId;
-  if (
-    typeof captureId !== "string" ||
-    photos.length !== ids.length ||
-    photos.some((p) => p.captureId !== captureId)
-  )
-    throw new ChangeError("unavailable");
-  return captureId;
-}
 async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRequest>) {
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
@@ -80,8 +61,7 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
       .get();
   const existing = await find();
   if (existing) return { row: existing, replay: true };
-  const captureId = await photoCapture(ctx, input.evidenceIds);
-  const { version, predecessor, evidenceIds } = input;
+  const { captureId, version, predecessor, evidenceIds } = input;
   // A fresh request can join a pending or successful attempt. Only a
   // failed predecessor admits a retry on the same ordered views.
   const reusable = async () =>
@@ -171,6 +151,7 @@ export async function requestReading(
   if (row.source !== "reading") throw new ChangeError("retryConflict");
   const prior = intent.parse(JSON.parse(row.detailsJson));
   if (
+    row.captureId !== input.captureId ||
     prior.version !== input.version ||
     (replay && prior.predecessor !== input.predecessor) ||
     JSON.stringify(prior.evidenceIds) !== JSON.stringify(input.evidenceIds)
