@@ -49,6 +49,7 @@ await test("ordinary inserts allocate independent IDs and leave unknown facts un
       reservedFor: null,
       detailsJson: null,
       purchaseJson: null,
+      removalJson: null,
       status: "inStock",
     });
   }
