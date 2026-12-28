@@ -151,15 +151,16 @@ function RecordedChoices({
 type Subset = Allocation["bottles"][number];
 type Review = ReturnType<typeof useLabelReview>;
 
-function needsCitation(bottle: Subset, review: Review) {
-  const { source } = bottle;
-  return (
-    source !== undefined &&
-    (source.readingId !== review.reading?.readingId ||
-      review.result?.subjects?.some((s) =>
+function citedSubject({ source }: Subset, review: Review) {
+  return source && source.readingId === review.reading?.readingId
+    ? review.result?.subjects?.find((s) =>
         s.regions.some((r) => JSON.stringify(r) === JSON.stringify(source.region)),
-      ) !== true)
-  );
+      )
+    : undefined;
+}
+
+function needsCitation(bottle: Subset, review: Review) {
+  return bottle.source !== undefined && !citedSubject(bottle, review);
 }
 
 function canCheckCitation(cellar: Cellar, review: Review) {
@@ -256,10 +257,12 @@ function Group({
   }
   function choose(patch: Partial<Allocation>) {
     const beverage = patch.beverage === undefined ? g.beverage : patch.beverage;
-    // A comparison carries the label's draft until the owner chooses an identity.
-    const describe =
-      patch.beverage === "new" &&
-      g.bottles.some((b) => b.source !== undefined && !needsCitation(b, review));
+    // A retake or correction can replace the label while the catalogue is open.
+    const subject =
+      patch.beverage === "new"
+        ? g.bottles.map((b) => citedSubject(b, review)).find((s) => s !== undefined)
+        : undefined;
+    const description = subject && review.description(subject);
     change(
       {
         ...patch,
@@ -271,16 +274,14 @@ function Group({
             ? draft.upload?.id
             : undefined,
         selectionVersion: manualSelection(draft, beverage),
-        bottles: g.bottles.map((b) => (needsCitation(b, review) ? b : { ...b, source: undefined })),
+        bottles:
+          description || (beverage === "new" && g.beverage === "new")
+            ? g.bottles
+            : g.bottles.map((b) => (needsCitation(b, review) ? b : { ...b, source: undefined })),
       },
       beverage === g.beverage
         ? g
-        : {
-            ...group(),
-            identify: g.identify,
-            search: g.search,
-            ...(describe ? { name: g.name, vintage: g.vintage } : {}),
-          },
+        : { ...group(), identify: g.identify, search: g.search, ...description },
     );
   }
   const multiple = g.bottles.length > 1 || draft.groups.length > 1;

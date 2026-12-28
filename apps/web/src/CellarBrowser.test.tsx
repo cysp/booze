@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { CellarBrowser } from "./CellarBrowser.tsx";
 import {
+  reopen,
   restore,
   submitDraft,
   part,
@@ -805,11 +806,14 @@ test("offer a specific second view only while the year can still settle the choi
   await screen.findByRole("button", { name: "Search stock" });
   expect(screen.queryByLabelText("Photograph the year")).toBeNull();
 });
-function openSixPack(scenario: "single" | "split" | "ambiguous" | "undated" = "single") {
+function openSixPack(
+  scenario: "single" | "split" | "ambiguous" | "undated" | "back-first" = "single",
+) {
   const split = scenario === "split";
   const readingId = crypto.randomUUID();
   const version = crypto.randomUUID();
-  const evidenceIds = split ? [version, crypto.randomUUID()] : [version];
+  const evidenceIds =
+    split || scenario === "back-first" ? [version, crypto.randomUUID()] : [version];
   const draft = {
     ...fresh("bar"),
     captureId,
@@ -831,7 +835,12 @@ function openSixPack(scenario: "single" | "split" | "ambiguous" | "undated" = "s
       warnings: [],
       canonical_label_text_lines: [text],
       bottle_same_across_images: true,
-      raw_text_by_image: (split ? ["Hill Farm", "Red 2020"] : [text]).map((label, i) => ({
+      raw_text_by_image: (split
+        ? ["Hill Farm", "Red 2020"]
+        : scenario === "back-first"
+          ? ["750 mL", text]
+          : [text]
+      ).map((label, i) => ({
         image_index: i + 1,
         text: label,
         notes: [],
@@ -876,26 +885,55 @@ function openSixPack(scenario: "single" | "split" | "ambiguous" | "undated" = "s
     },
   };
   const writes: unknown[] = [];
-  render(
-    <CellarBrowser
-      request={async (url, init) => {
-        if (init?.method === "POST") writes.push(init.body);
-        return Response.json(
-          typeof url === "string" && url.includes("readingId=") ? reading : empty,
-        );
-      }}
-    />,
-  );
+  const show = (label: typeof reading) =>
+    render(
+      <CellarBrowser
+        request={async (url, init) => {
+          if (init?.method === "POST") writes.push(init.body);
+          return Response.json(
+            typeof url === "string" && url.includes("readingId=") ? label : empty,
+          );
+        }}
+      />,
+    );
+  const page = show(reading);
   return {
     version,
     readingId,
     writes,
-    plan: () => submitDraft(restore(empty, key).draft, empty).actions,
+    retake: () => {
+      const next = crypto.randomUUID();
+      const id = crypto.randomUUID();
+      const replacement = reopen(restore(empty, key).draft, {
+        captureId,
+        version: next,
+        evidenceIds: [next],
+        reading: { id },
+        requiresSelection: false,
+      });
+      page.unmount();
+      sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft: replacement }));
+      const name = "Another White 2021";
+      const result = {
+        ...reading.result,
+        subjects: reading.result.subjects.map((s) => ({ ...s, name })),
+        fields: {
+          brandName: { value: "Another", notes: [] },
+          vintage: { value: "2021", notes: [] },
+        },
+        raw_text_by_image: [{ image_index: 1, text: name, notes: [] }],
+        canonical_label_text_lines: [name],
+      };
+      show({ ...reading, readingId: id, evidenceIds: [next], result });
+      return id;
+    },
+    draft: () => restore(empty, key).draft,
+    plan: (current = restore(empty, key).draft) => submitDraft(current, empty).actions,
   };
 }
 
 test("a possible release needs one explicit choice before the ordinary six-pack Add", async () => {
-  const { version, readingId, writes, plan } = openSixPack();
+  const { version, readingId, writes, plan } = openSixPack("back-first");
   await screen.findByText(/Possible match.*Hill.*Farm Red.*2020/u);
   expect(screen.queryByRole("button", { name: /Add 6 ×/u })).toBeNull();
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
@@ -907,9 +945,46 @@ test("a possible release needs one explicit choice before the ordinary six-pack 
     type: "bottle",
     quantity: 6,
     selectionVersion: version,
-    fields: { beverageId: "red", locationId: "bar", netContent: { value: 750 }, readingId },
+    fields: {
+      beverageId: "red",
+      locationId: "bar",
+      netContent: { value: 750 },
+      readingId,
+      region: { image_index: 2 },
+    },
   });
   expect(writes).toEqual([]);
+});
+
+test("removing the first size cannot detach a guided identity from a retaken label", async () => {
+  const { draft, plan, version } = openSixPack();
+  fireEvent.click(await screen.findByRole("button", { name: "Use this beverage" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add another size" }));
+  const [original] = screen.getAllByRole("button", { name: "Remove size" });
+  if (!original) throw new Error("Missing original size");
+  fireEvent.click(original);
+  const next = crypto.randomUUID();
+  const resumed = reopen(draft(), {
+    captureId,
+    version: next,
+    evidenceIds: [next],
+    reading: null,
+    requiresSelection: false,
+  });
+  expect(() => plan(resumed)).toThrow(/changed photos/u);
+  expect(plan()[0]).toMatchObject({ selectionVersion: version, fields: { beverageId: "red" } });
+});
+
+test("describing a release after re-citing a retake uses the new label", async () => {
+  const { retake, plan } = openSixPack();
+  fireEvent.click(await screen.findByRole("button", { name: "Use this beverage" }));
+  const readingId = retake();
+  fireEvent.click(await screen.findByRole("button", { name: /Cite Another White/u }));
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
+  expect(plan()).toMatchObject([
+    { type: "beverage", fields: { name: "Another White", details: { vintage: 2021 } } },
+    { type: "bottle", fields: { readingId, region: { image_index: 1 } } },
+  ]);
 });
 
 test("an owner correction withdraws the direct choice without selecting an identity", async () => {
@@ -959,7 +1034,7 @@ test.each(["ambiguous", "undated"] as const)(
 );
 
 test("a sole search hit stays manual and choosing new from the filtered list keeps the reading", async () => {
-  const { plan } = openSixPack("split");
+  const { plan, version, readingId } = openSixPack("split");
   fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
   expect(screen.queryByRole("button", { name: "Use this beverage" })).toBeNull();
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
@@ -967,10 +1042,31 @@ test("a sole search hit stays manual and choosing new from the filtered list kee
   expect(screen.queryByRole("option", { name: /North/u })).toBeNull();
   expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "red");
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
-  expect(plan()[0]).toMatchObject({
-    type: "beverage",
-    fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
+  expect(plan()).toMatchObject([
+    {
+      type: "beverage",
+      fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
+    },
+    {
+      type: "bottle",
+      selectionVersion: version,
+      fields: { readingId, region: { image_index: 1 } },
+    },
+  ]);
+});
+
+test("a correction during comparison prevents reusing the old vintage", async () => {
+  openSixPack("ambiguous");
+  fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
+  fireEvent.change(screen.getByLabelText("Correction or review note"), {
+    target: { value: "Vintage is 2021" },
   });
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
+  expect(screen.getByLabelText("Vintage or NV")).toHaveProperty("value", "");
+  expect(screen.getByLabelText("Description")).not.toHaveProperty(
+    "value",
+    expect.stringContaining("2020"),
+  );
 });
 
 test("a guided addition recovers the exact uncertain request across reload", async () => {

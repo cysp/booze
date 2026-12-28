@@ -249,7 +249,8 @@ type CaptureNote = Extract<Cellar["workspace"]["data"]["annotations"][number], {
 type LabelReview = ReturnType<typeof useReading> & {
   result: Review["result"];
   notes: CaptureNote[];
-  suggestion: ReturnType<typeof labelSuggestion>;
+  volumeMl: number | undefined;
+  description: (subject: { name: string }) => Pick<Allocation, "name" | "vintage"> | undefined;
   choices: ReturnType<typeof guidance>[];
 };
 export function useLabelReview(cellar: Cellar): LabelReview {
@@ -290,7 +291,12 @@ export function useLabelReview(cellar: Cellar): LabelReview {
     () => (result && !corrected ? labelSuggestion(result) : undefined),
     [result, corrected],
   );
-  return { ...status, result, choices, notes, suggestion };
+  function description(subject: { name: string }) {
+    return corrected
+      ? undefined
+      : { name: suggestion?.name ?? subject.name, vintage: suggestion?.vintage };
+  }
+  return { ...status, result, choices, notes, volumeMl: suggestion?.volumeMl, description };
 }
 
 function nextQuestion(draft: Cellar["draft"], { result, choices }: LabelReview) {
@@ -325,7 +331,7 @@ export function CellarLabels({
   const { draft, edit } = cellar;
   const { reading, disconnected, reconnect, slow, result, choices, notes } = review;
   const subjects = result?.subjects ?? [];
-  const { name: suggestedName, vintage, volumeMl } = review.suggestion ?? {};
+  const { volumeMl, description } = review;
   const { focus, question, field, cue } = nextQuestion(draft, review);
   function prompt() {
     return (
@@ -416,7 +422,8 @@ export function CellarLabels({
       ...choice,
       identify: current.identify,
       previewUpload: undefined,
-      selectionVersion: source ? undefined : manualSelection(draft, choice.beverage ?? ""),
+      // A new size still relies on the chosen identity if the cited size is removed.
+      selectionVersion: manualSelection(draft, choice.beverage ?? ""),
       bottles: current.bottles.map((b, i) => {
         if (!source) return { ...b, source: undefined };
         if (match < 0) return { ...b, source: i === 0 ? source : undefined };
@@ -460,8 +467,7 @@ export function CellarLabels({
                 const candidate = repeat ?? compare;
                 const select = (beverage: string) => () => {
                   chooseSubject({
-                    name: suggestedName ?? s.name,
-                    vintage,
+                    ...(beverage === "new" ? description(s) : undefined),
                     beverage,
                     search: compare ? "" : search,
                     source: { readingId: reading.readingId, region },
