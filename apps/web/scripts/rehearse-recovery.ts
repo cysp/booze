@@ -1,7 +1,12 @@
 // oxlint-disable import/max-dependencies, node/no-top-level-await -- This local rehearsal is invoked directly with Node.
 import { checkMarker, inventoryBucket, restoreBucketCopy } from "./recovery-bucket.ts";
 import { insertRow, quoteIdentifier, saveDatabaseCopy } from "./recovery-database.ts";
-import { stagePhotos, loadPhoto } from "../worker/cellar-media.ts";
+import { stagePhotos, loadPhoto, expireUploads, finishRemoval } from "../worker/cellar-media.ts";
+import { lookupId } from "../shared/cellar-capture.ts";
+import { labelExtractionFixture } from "../test/label-extraction.ts";
+import { publishReading } from "../worker/cellar-reading.ts";
+import { exportOwner } from "./cellar-transfer/export.ts";
+import { readExport } from "./cellar-transfer/format.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
 import { writeChange } from "../worker/cellar-writer.ts";
 import { requirePersonalCellar } from "../worker/api/auth.ts";
@@ -168,24 +173,46 @@ function writer({ DB, IMAGE_BUCKET: bucket }: DrillBindings, identity = scope) {
     bucket,
   };
 }
-const keep = { mode: "skip", append: false, version: null } as const;
+const readLabel = { mode: "read", append: false, version: null } as const;
+const label = () => new File([photo], "new.png", { type: "image/png" });
 async function addBottle(env: DrillBindings, identity = scope) {
   const ctx = writer(env, identity);
   const uploadId = crypto.randomUUID();
-  const { captureId, evidenceIds } = await stagePhotos(
+  const { captureId, evidenceIds, selection } = await stagePhotos(
     ctx,
     uploadId,
-    [new File([photo], "new.png", { type: "image/png" })],
+    [label()],
     null,
     "retain",
-    keep,
+    readLabel,
+  );
+  const { readingId } = selection;
+  assert.ok(readingId !== null);
+  assert.ok(
+    await publishReading(ctx, readingId, async () => ({
+      model: "fixture",
+      extractorId: "fixture",
+      result: labelExtractionFixture(),
+    })),
   );
   const { revision } = await cellarReader(ctx.db, identity)(["bottles"]);
   const request = cellarWrite.parse({
     requestId: crypto.randomUUID(),
     expectedRevision: revision,
     captureId,
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
+    actions: [
+      {
+        kind: "create",
+        type: "bottle",
+        selectionVersion: selection.version,
+        fields: {
+          beverageId: "reserve",
+          locationId: "garage",
+          reservedFor: "PRIVATE dinner",
+          readingId,
+        },
+      },
+    ],
   });
   const receipt = await writeChange(ctx, request);
   const result = receipt.results[0];
@@ -193,7 +220,67 @@ async function addBottle(env: DrillBindings, identity = scope) {
   const bottle = result.created[0];
   const original = evidenceIds[0];
   assert.ok(bottle !== undefined && original !== undefined);
-  return { request, receipt, bottle, original, uploadId };
+  return { request, receipt, bottle, original, uploadId, readingId };
+}
+
+// One temporary lookup leaves a durable claim and a shared note. Neither
+// expiry nor voiding the bottle may erase its links or reopen the addition.
+async function expiredClaim(env: DrillBindings, first: Awaited<ReturnType<typeof addBottle>>) {
+  const ctx = writer(env);
+  const { captureId } = await stagePhotos(ctx, lookupId(), [label()], null, "find", {
+    mode: "skip",
+    append: false,
+    version: null,
+  });
+  const request = cellarWrite.parse({
+    captureId,
+    requestId: crypto.randomUUID(),
+    expectedRevision: first.receipt.revision,
+    actions: [
+      {
+        kind: "create",
+        type: "bottle",
+        fields: {
+          beverageId: "reserve",
+          bottleNumber: "017",
+          purchase: { seller: "PRIVATE cellar" },
+          removal: { outcome: "gift", occurredOn: "2026-01-01" },
+        },
+      },
+      {
+        kind: "create",
+        type: "note",
+        fields: {
+          text: "PRIVATE pair",
+          subjects: [
+            { type: "bottle", id: { created: 0 } },
+            { type: "bottle", id: first.bottle },
+          ],
+        },
+      },
+    ],
+  });
+  const receipt = await writeChange(ctx, request);
+  const result = receipt.results[0];
+  assert.ok(result && "created" in result);
+  const [hidden] = result.created;
+  assert.ok(hidden !== undefined);
+  const edit = (fields: object) =>
+    cellarWrite.parse({
+      requestId: crypto.randomUUID(),
+      expectedRevision: receipt.revision,
+      actions: [{ kind: "update", type: "bottle", ids: [hidden], fields }],
+    });
+  const noop = edit({ bottleNumber: "017" });
+  const settled = { revision: receipt.revision, results: [{ updated: [] }] };
+  assert.deepEqual(await writeChange(ctx, noop), settled);
+  const voided = await writeChange(
+    ctx,
+    edit({ void: { corrects: receipt.revision, reason: "PRIVATE duplicate" } }),
+  );
+  await expireUploads(ctx, "2999-01-01");
+  await finishRemoval(ctx);
+  return { request, receipt, hidden, noop, settled, voided };
 }
 
 // A permanent backup must not silently retain a temporary lookup or
@@ -227,7 +314,11 @@ async function compareFrozen(
 
 // Exercise the operator's statement against restored local D1. Reversing
 // identity must preserve any work admitted after the first reopening.
-async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<typeof addBottle>>) {
+async function rehearseSwitch(
+  env: DrillBindings,
+  first: Awaited<ReturnType<typeof addBottle>>,
+  expired: Awaited<ReturnType<typeof expiredClaim>>,
+) {
   const { DB, IMAGE_BUCKET: bucket } = env;
   const db = createD1Client(DB);
   const sql = readFileSync(new URL("./switch-clerk-owner.sql", import.meta.url), "utf8");
@@ -319,6 +410,21 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
   await bucket.delete(maintenanceKey);
   assert.equal(await maintenanceMode(bucket), "open");
   assert.deepEqual(await writeChange(migrated, first.request), first.receipt);
+  assert.deepEqual(await writeChange(migrated, expired.request), expired.receipt);
+  assert.deepEqual(await writeChange(migrated, expired.noop), expired.settled);
+  await assert.rejects(
+    writeChange(migrated, { ...expired.noop, expectedRevision: expired.voided.revision }),
+    /retryConflict/u,
+  );
+  await assert.rejects(
+    writeChange(migrated, {
+      ...expired.request,
+      requestId: crypto.randomUUID(),
+      expectedRevision: expired.voided.revision,
+    }),
+    /captureClaimed/u,
+  );
+  await compareFrozen(env, baseline, old, next);
   const later = await addBottle(env, migrated.scope);
   await bucket.put(maintenanceKey, new ArrayBuffer(0));
   const beforeRollback = await frozenState(env);
@@ -334,22 +440,22 @@ async function rehearseSwitch(env: DrillBindings, first: Awaited<ReturnType<type
     const upload = await stagePhotos(
       restored,
       addition.uploadId,
-      [new File([photo], "new.png", { type: "image/png" })],
+      [label()],
       null,
       "retain",
-      keep,
+      readLabel,
     );
     assert.deepEqual(upload.selection, {
       version: addition.original,
       ids: [addition.original],
       origin: "browser",
-      readingId: null,
+      readingId: addition.readingId,
     });
     assert.deepEqual(upload.evidenceIds, [addition.original]);
     assert.deepEqual(new Uint8Array((await loadPhoto(restored, addition.original)).bytes), photo);
   }
   const afterRollback = await snapshot(DB);
-  assert.equal(afterRollback.tables["cellar_bottles"]?.length, 2);
+  assert.equal(afterRollback.tables["cellar_bottles"]?.length, 3);
   assert.deepEqual(afterRollback, beforeRollback.database);
   assert.deepEqual(await inventoryBucket(bucket), beforeRollback.inventory);
 }
@@ -376,6 +482,12 @@ async function save() {
       "insert into storage_locations(id,site_id,name) values('rack',?,'Rack'),('room',?,'Room')",
     ).bind(site, site),
     DB.prepare("update storage_locations set parent_id='room' where id='rack'"),
+    DB.prepare("insert into cellar_locations(site_id,id,name) values(?,'garage','Garage')").bind(
+      site,
+    ),
+    DB.prepare("insert into cellar_beverages(site_id,id,name) values(?,'reserve','Reserve')").bind(
+      site,
+    ),
     // Historical instruction flags and private text survive the cutover exactly.
     DB.prepare(
       "insert into cellar_annotations(site_id,id,kind,author,body_json) values(?,'historical','note',?,?)",
@@ -386,6 +498,7 @@ async function save() {
     ),
   ]);
   const addition = await addBottle(source);
+  const expired = await expiredClaim(source, addition);
   await bucket.put(archiveKey, archived, archiveOptions);
   await bucket.put("history/reading.json", "{}", {
     httpMetadata: { contentType: "application/json" },
@@ -408,7 +521,8 @@ async function save() {
     await DB.prepare("DELETE FROM cellar_evidence WHERE id='unsettled'").run();
   }
   const baseline = await frozenState(source);
-  assert.equal(baseline.database.tables["cellar_bottles"]?.length, 1);
+  assert.equal(baseline.database.tables["cellar_bottles"]?.length, 2);
+  assert.equal(baseline.database.tables["cellar_operations"]?.length, 4);
   assert.deepEqual(
     baseline.inventory.map((item) => item.key),
     [archiveKey, "history/reading.json", "sites/" + site + "/cellar/" + addition.original],
@@ -435,7 +549,17 @@ async function save() {
     }),
     /Duplicate object key/u,
   );
-  return { addition, baseline };
+  const file = path.join(work, "bound.sqlite");
+  saveDatabaseCopy(baseline.database, file);
+  const archive = await exportCopy(file, bucket, "before");
+  return { addition, expired, baseline, file, archive };
+}
+
+async function exportCopy(file: string, bucket: R2Bucket, name: string) {
+  using db = new DatabaseSync(file, { readOnly: true });
+  const directory = path.join(work, name);
+  await exportOwner(db, scope, bucket, directory);
+  return readExport(directory);
 }
 
 // A SQL dump can list children first and encode real and literal line breaks.
@@ -468,9 +592,7 @@ async function rehearseSQL() {
 try {
   await rehearseSQL();
   migrateLocal(target);
-  const { addition, baseline } = await save();
-  const file = path.join(work, "bound.sqlite");
-  saveDatabaseCopy(baseline.database, file);
+  const { addition, expired, baseline, file, archive } = await save();
   assert.throws(
     () => {
       saveDatabaseCopy(baseline.database, file);
@@ -501,7 +623,12 @@ try {
   assert.deepEqual(await frozenState(restored), baseline);
   const ctx = writer(restored);
   const { data } = await cellarReader(ctx.db, scope)(["bottles", "evidence", "annotations"]);
-  assert.deepEqual(data.annotations?.[0]?.body, { text: "Private historical preference" });
+  assert.deepEqual(data.annotations?.find((n) => n.id === "historical")?.body, {
+    text: "Private historical preference",
+  });
+  assert.deepEqual(data.annotations?.find((n) => n.id !== "historical")?.subjects, [
+    { type: "bottle", id: addition.bottle },
+  ]);
   assert.equal(
     await DB.prepare(
       "select json_extract(body_json,'$.instruction') as flag from cellar_annotations where id='historical'",
@@ -516,11 +643,63 @@ try {
     addition.bottle,
   ]);
   assert.deepEqual(new Uint8Array((await loadPhoto(ctx, addition.original)).bytes), photo);
-  assert.deepEqual(await snapshot(DB), baseline.database);
-  process.stdout.write(
-    "Restored local D1 and all R2 pages, verified object bytes, metadata and photo links.\n",
+  const recovered = await snapshot(DB);
+  assert.deepEqual(recovered, baseline.database);
+  const copy = path.join(work, "recovered.sqlite");
+  saveDatabaseCopy(recovered, copy);
+  assert.deepEqual(await exportCopy(copy, bucket, "after"), archive);
+  assert.deepEqual(
+    archive.effects.map((e) => [e.revision, e.id]),
+    [
+      [1, addition.receipt.revision],
+      [2, expired.receipt.revision],
+      [3, expired.voided.revision],
+    ],
   );
-  await rehearseSwitch(restored, addition);
+  assert.partialDeepStrictEqual(archive.effects[2]?.changes[0], {
+    id: expired.hidden,
+    void: { corrects: expired.receipt.revision, reason: "PRIVATE duplicate" },
+    before: { removal: { outcome: "gift", occurredOn: "2026-01-01" } },
+  });
+  assert.doesNotMatch(JSON.stringify(archive.data.operations), /PRIVATE/u);
+  assert.partialDeepStrictEqual(
+    archive.data.bottles.find((b) => b.id === expired.hidden),
+    {
+      status: "void",
+      beverageId: "reserve",
+      bottleNumber: "017",
+    },
+  );
+  assert.partialDeepStrictEqual(
+    archive.data.bottles.find((b) => b.id === addition.bottle),
+    {
+      status: "inStock",
+      beverageId: "reserve",
+      locationId: "garage",
+    },
+  );
+  assert.deepEqual(archive.data.purchases, [
+    { id: expired.hidden, purchase: { seller: "PRIVATE cellar" } },
+  ]);
+  assert.deepEqual(archive.data.reservations, [
+    { id: addition.bottle, reservedFor: "PRIVATE dinner" },
+  ]);
+  assert.deepEqual(archive.data.annotations.find((n) => n.id !== "historical")?.subjects, [
+    { type: "bottle", id: expired.hidden },
+    { type: "bottle", id: addition.bottle },
+  ]);
+  assert.equal(archive.data.evidence.length, 1);
+  assert.equal(archive.data.readings.length, 1);
+  assert.deepEqual(archive.data.evidence[0]?.selection, {
+    ids: [addition.original],
+    origin: "browser",
+    readingId: addition.readingId,
+  });
+  assert.deepEqual(archive.provenance[0]?.result, labelExtractionFixture());
+  process.stdout.write(
+    "Restored local D1 and all R2 pages, verified object bytes, metadata, owner export, hidden links and retained reading.\n",
+  );
+  await rehearseSwitch(restored, addition, expired);
   process.stdout.write(
     "Verified Clerk subject guards, closed retry, rollback after later stock and receipt replay.\n",
   );
