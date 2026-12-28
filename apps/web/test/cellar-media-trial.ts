@@ -97,12 +97,20 @@ export async function exerciseMedia(
     { times: 1 },
   );
   await page.getByRole("button", { name: "Add 6 bottles", exact: true }).focus();
+  const saved = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/cellar" && r.request().method() === "POST",
+  );
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("status")).toHaveText("Added 6 bottles. Refresh failed. Try again.");
+  await expect(page.getByRole("status")).toHaveText("Added 6 · Unplaced · Stock unavailable");
   await expect(page.getByRole("button", { name: "Recover save" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Refresh cellar" })).toBeEnabled();
-  await page.getByText("Recorded bottle IDs").click();
-  const stock = await page.locator("main > details div").allTextContents();
+  await expect(page.getByRole("button", { name: "View bottles" })).toBeVisible();
+  const {
+    results: [{ created: stock }],
+  } = z
+    .object({ results: z.tuple([z.object({ created: z.array(z.uuid()) })]) })
+    .parse(await (await saved).json());
+  for (const id of stock) await expect(page.locator("main")).not.toContainText(id);
   assert.equal(stock.length, 6);
   const browser = page.context().browser();
   assert.ok(browser);
@@ -346,7 +354,7 @@ export async function exerciseMedia(
   await tab.getByRole("combobox", { name: "Location", exact: true }).selectOption(garage);
   await tab.getByRole("combobox", { name: "Identity", exact: true }).selectOption(beverageId);
   await tab.getByRole("button", { name: "Add 6 bottles", exact: true }).click();
-  await expect(tab.locator(".status")).toHaveText("Added 6 bottles.");
+  await expect(tab.locator(".status")).toHaveText("Added 6 · Garage");
   await tab.close();
   const after = await call("cellar.read", { review: { captureId: batch.captureId } });
   const {
