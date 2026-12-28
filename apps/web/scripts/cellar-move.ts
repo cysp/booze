@@ -23,7 +23,8 @@ const selectStock = `({locations,currentStock:bottles})=>{
 }`;
 // Recover the last change without supplying the original request or any IDs.
 const latest = `({operations,locations,currentStock:bottles})=>{
-  const operation=operations.at(-1);
+  const {id,changes}=operations.at(-1);
+ const operation={id,affected:changes.map(({id,type})=>({id,type}))};
   const location=locations.find(l=>l.id===operation.affected.find(a=>a.type==="location").id);
   return {operation,location,atLocation:bottles.filter(b=>b.locationId===location.id).map(b=>b.id)};
 }`;
@@ -71,13 +72,18 @@ const resume = `({beverages,currentStock:bottles,assessments})=>({
  windows:assessments.map(a=>a.drinkingWindow)
 })`;
 const owner = crypto.randomUUID();
-const receipt = z.object({
-  operationId: z.uuid(),
-  revision: z.string(),
-  changed: z.int(),
-  updated: z.array(z.object({ index: z.int(), members: z.array(z.int()) })),
-  created: z.array(z.object({ id: z.uuid(), type: z.string(), index: z.int() })),
+const receipt = z.strictObject({
+  revision: z.uuid(),
+  results: z.array(
+    z.union([
+      z.strictObject({ created: z.array(z.uuid()) }),
+      z.strictObject({ updated: z.array(z.int()) }),
+    ]),
+  ),
 });
+function idsCreated(value: z.infer<typeof receipt>) {
+  return value.results.flatMap((r) => ("created" in r ? r.created : []));
+}
 const inventory = z.object({
   revision: z.string(),
   data: z.object({
@@ -177,17 +183,36 @@ async function oneSave(
   const db = await worker.getD1Database("DB");
   const beverageId = crypto.randomUUID();
   const locationId = crypto.randomUUID();
+  const original = crypto.randomUUID();
   await db.batch([
     db
-      .prepare("INSERT INTO cellar_beverages(site_id,id,name) VALUES ('home',?,'Trial Red')")
+      .prepare("INSERT INTO cellar_beverages(site_id,id,name) VALUES ('home',?,'Trial Arneis')")
       .bind(beverageId),
     db
       .prepare("INSERT INTO cellar_locations(site_id,id,name) VALUES ('home',?,'Garage')")
       .bind(locationId),
+    db
+      .prepare(
+        "INSERT INTO cellar_bottles(site_id,id,status,location_id,beverage_id) VALUES ('home',?,'inStock',?,?)",
+      )
+      .bind(original, locationId, beverageId),
   ]);
+  const initialStock = await mcpCall(url, owner, "cellar.read", {
+    datasets: ["locations", "beverages", "currentStock"],
+    code: `({locations,beverages,currentStock})=>{
+      const locationId=locations.find(l=>l.name==="Garage").id;
+      const bottles=currentStock.filter(b=>b.locationId===locationId);
+      const release=beverages.find(b=>b.id===bottles[0].beverageId);
+      return {locationId,beverageId:release.id,name:release.name,count:bottles.length};
+    }`,
+  });
+  assert.partialDeepStrictEqual(initialStock.structuredContent, {
+    revision: null,
+    result: { locationId, beverageId, name: "Trial Arneis", count: 1 },
+  });
   const six = {
     requestId: crypto.randomUUID(),
-    expectedRevision: "r0",
+    expectedRevision: null,
     actions: [{ kind: "create", type: "bottle", quantity: 6, fields: { beverageId, locationId } }],
   };
   for (const client of ["mcp", "http"]) {
@@ -205,9 +230,9 @@ async function oneSave(
     const initial = await save();
     const elapsed = Math.round(performance.now() - start);
     const saved = snapshot();
-    assert.equal(saved.bottles.length, 6);
+    assert.equal(saved.bottles.length, 7);
     const ids = saved.bottles.map((row) => z.uuid().parse(row["id"]));
-    assert.equal(new Set(ids).size, 6);
+    assert.equal(new Set(ids).size, 7);
     const operationId = z.uuid().parse(saved.operations[0]?.["id"]);
     assert.deepEqual(saved, {
       bottles: ids.map((id) => ({
@@ -223,21 +248,17 @@ async function oneSave(
     assert.deepEqual(snapshot(), saved);
     assert.deepEqual(replay, initial);
     const result = receipt.parse(replay);
+    assert.equal(result.revision, operationId);
+    assert.equal(result.results.length, 1);
     assert.deepEqual(
-      { ...result, created: result.created.toSorted((a, b) => a.id.localeCompare(b.id)) },
-      {
-        operationId,
-        revision: "r1",
-        changed: 6,
-        updated: [],
-        created: ids.map((id) => ({ index: 0, type: "bottle", id })),
-      },
+      idsCreated(result).toSorted(),
+      ids.filter((id) => id !== original),
     );
     await page.goto(new URL("/", url).href);
-    await expect(page.getByRole("heading", { name: "6 bottles", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /Trial Red/u }).click();
-    const choices = page.getByRole("button", { name: /^Garage · Bottle · \d of 6$/u });
-    await expect(choices).toHaveCount(6);
+    await expect(page.getByRole("heading", { name: "7 bottles", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /Trial Arneis/u }).click();
+    const choices = page.getByRole("button", { name: /^Garage · Bottle · \d of 7$/u });
+    await expect(choices).toHaveCount(7);
     assert.deepEqual(
       new Set(
         await choices.evaluateAll((buttons) =>
@@ -250,11 +271,12 @@ async function oneSave(
       `${client}: six Stock IDs after one save (${elapsed} ms), same operation on replay.\n`,
     );
     await db.batch([
-      db.prepare("DELETE FROM cellar_bottles"),
+      db.prepare("DELETE FROM cellar_bottles WHERE id<>?").bind(original),
       db.prepare("DELETE FROM cellar_operations"),
     ]);
   }
   await db.batch([
+    db.prepare("DELETE FROM cellar_bottles"),
     db.prepare("DELETE FROM cellar_beverages"),
     db.prepare("DELETE FROM cellar_locations"),
   ]);
@@ -293,7 +315,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     };
     const add = {
       requestId: crypto.randomUUID(),
-      expectedRevision: "r0",
+      expectedRevision: null,
       actions: [
         { kind: "create", type: "location", fields: { name: "Garage" } },
         { kind: "create", type: "location", fields: { name: "Garage rack A" } },
@@ -328,10 +350,11 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     assert.deepEqual(rows("SELECT id FROM cellar_bottles"), []);
     const added = await call("cellar.write", add);
     assert.ok(added.isError !== true, JSON.stringify(added));
-    const created = receipt.parse(added.structuredContent).created;
+    const saved = receipt.parse(added.structuredContent);
+    const created = idsCreated(saved);
     assert.equal(created.length, 9);
     assert.deepEqual(await call("cellar.write", add), added);
-    const ids = created.filter((c) => c.type === "bottle").map((c) => c.id);
+    const ids = created.slice(2);
     const [reserved, second] = ids;
     assert.ok(reserved !== undefined && second !== undefined && new Set(ids).size === 7);
     const selected = ids.slice(1, 6).toSorted();
@@ -343,7 +366,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
         actions: [{ kind: "update", type: "bottle", ids: [id], fields: { reservedFor } }],
       });
     const first = await read();
-    assert.equal(first.revision, "r1");
+    assert.equal(first.revision, saved.revision);
     assert.deepEqual(first.data.bottles.map((b) => b.id).toSorted(), ids.toSorted());
     await reserve(reserved, "dinner", first.revision);
     const numbered = ids[5];
@@ -393,7 +416,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       ],
     });
     assert.equal(allocation.isError, true);
-    await reserve(second, "second", "r2");
+    const held = receipt.parse(await reserve(second, "second", stale.expectedRevision));
     const rejected = await call("cellar.write", stale);
     assert.equal(rejected.isError, true);
     assert.match(JSON.stringify(rejected.content), /stale/u);
@@ -402,7 +425,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       rows("SELECT id,location_id FROM cellar_bottles ORDER BY id"),
       first.data.bottles.map((b) => ({ id: b.id, location_id: b.locationId })),
     );
-    await reserve(second, null, "r3");
+    await reserve(second, null, held.revision);
     const refreshed = await move();
     // Drop the reply and prove commit independently before retrying in a fresh MCP session.
     await mcpCall(url, owner, "cellar.write", refreshed);
@@ -414,7 +437,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     });
     const { result } = z
       .object({
-        revision: z.literal("r5"),
+        revision: z.literal(z.uuid().parse(beforeRetry[0]?.["id"])),
         result: z.object({
           operation: z.object({
             id: z.uuid(),
@@ -433,25 +456,25 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     ]);
     assert.doesNotMatch(JSON.stringify(history), /requestId|Fingerprint|reservedFor|effectsJson/u);
     const recovered = receipt.parse((await call("cellar.write", refreshed)).structuredContent);
-    assert.equal(recovered.operationId, beforeRetry[0]?.["id"]);
-    assert.equal(recovered.revision, "r5");
-    assert.equal(recovered.changed, 6);
-    assert.deepEqual(recovered.updated, [{ index: 1, members: [0, 1, 2, 3, 4] }]);
-    const fridge = recovered.created[0]?.id;
-    assert.equal(fridge, result.location.id);
+    assert.equal(recovered.revision, beforeRetry[0]?.["id"]);
+    assert.deepEqual(recovered.results, [
+      { created: [result.location.id] },
+      { updated: [0, 1, 2, 3, 4] },
+    ]);
+    const fridge = result.location.id;
     assert.deepEqual(rows("SELECT id,location_id FROM cellar_bottles WHERE bottle_number='17'"), [
       { id: numbered, location_id: fridge },
     ]);
     assert.deepEqual(rows("SELECT id,name FROM cellar_locations ORDER BY name"), [
       { id: fridge, name: "Fridge" },
-      { id: created[0]?.id, name: "Garage" },
-      { id: created[1]?.id, name: "Garage rack A" },
+      { id: created[0], name: "Garage" },
+      { id: created[1], name: "Garage rack A" },
     ]);
     assert.deepEqual(
       rows("SELECT id,location_id,reserved_for FROM cellar_bottles ORDER BY id"),
       ids.toSorted().map((id) => ({
         id,
-        location_id: id === reserved ? created[0]?.id : id === ids[6] ? created[1]?.id : fridge,
+        location_id: id === reserved ? created[0] : id === ids[6] ? created[1] : fridge,
         reserved_for: id === reserved ? "dinner" : null,
       })),
     );
@@ -466,7 +489,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       })),
     );
     const final = await read();
-    assert.equal(final.revision, "r5");
+    assert.equal(final.revision, recovered.revision);
     assert.deepEqual(
       final.data.bottles.filter((b) => b.locationId === fridge).map((b) => b.id),
       selected,
@@ -476,7 +499,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       [reserved],
     );
     process.stdout.write(
-      JSON.stringify({ ids, selected, reserved, fridge, operation: recovered.operationId }) + "\n",
+      JSON.stringify({ ids, selected, reserved, fridge, operation: recovered.revision }) + "\n",
     );
     const batch = (quantity: number) => ({
       requestId: crypto.randomUUID(),
@@ -511,17 +534,24 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     const [winner, retry] = await Promise.all([request(maximum), request(maximum)]);
     assert.deepEqual(winner, retry);
     const expanded = receipt.parse(winner);
-    assert.equal(expanded.changed, 32);
+    assert.equal(idsCreated(expanded).length, 32);
     assert.deepEqual(rows("SELECT count(*) n FROM cellar_bottles"), [{ n: 39 }]);
     assert.deepEqual(rows("SELECT count(*) n FROM cellar_operations"), [{ n: 6 }]);
-    const serials = expanded.created.slice(-2).map((b) => b.id);
-    await request({
-      requestId: crypto.randomUUID(),
-      expectedRevision: expanded.revision,
-      actions: [
-        { kind: "update", type: "bottle", ids: serials, fields: { details: { lot: "December" } } },
-      ],
-    });
+    const serials = idsCreated(expanded).slice(-2);
+    const changed = receipt.parse(
+      await request({
+        requestId: crypto.randomUUID(),
+        expectedRevision: expanded.revision,
+        actions: [
+          {
+            kind: "update",
+            type: "bottle",
+            ids: serials,
+            fields: { details: { lot: "December" } },
+          },
+        ],
+      }),
+    );
     assert.deepEqual(
       rows(`SELECT id, details_json->>'lot' lot, details_json->>'arrivedOn' arrived,
       details_json->>'$.identifiers[0].value' serial FROM cellar_bottles WHERE details_json IS NOT NULL ORDER BY serial`),
@@ -532,7 +562,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     );
     const intakeRequest = {
       requestId: crypto.randomUUID(),
-      expectedRevision: "r7",
+      expectedRevision: changed.revision,
       actions: catalogue,
     };
     const recorded = await call("cellar.write", intakeRequest);
@@ -540,7 +570,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     assert.doesNotMatch(JSON.stringify(recorded), /PRIVATE/u);
     assert.deepEqual(await call("cellar.write", intakeRequest), recorded);
     const linked = receipt.parse(recorded.structuredContent);
-    assert.equal(linked.created.length, 5);
+    assert.equal(idsCreated(linked).length, 5);
     const resumed = await call("cellar.read", {
       datasets: ["currentStock", "beverages", "assessments"],
       code: resume,
@@ -552,7 +582,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       ],
       windows: [{ fromYear: null, toYear: 2030 }],
     });
-    const original = linked.created[1]?.id;
+    const original = idsCreated(linked)[1];
     assert.ok(original !== undefined);
     const timeline = await page.evaluate(
       async (id) => (await fetch("/api/cellar?bottleId=" + encodeURIComponent(id))).text(),
@@ -570,7 +600,7 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     const gift = receipt.parse(
       await request({
         requestId: crypto.randomUUID(),
-        expectedRevision: "r8",
+        expectedRevision: linked.revision,
         actions: [
           {
             kind: "update",
@@ -583,13 +613,13 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
     );
     await request({
       requestId: crypto.randomUUID(),
-      expectedRevision: "r9",
+      expectedRevision: gift.revision,
       actions: [
         {
           kind: "update",
           type: "bottle",
           ids: [original],
-          fields: { restore: { corrects: gift.operationId, reason: "Wrong ID" } },
+          fields: { restore: { corrects: gift.revision, reason: "Wrong ID" } },
         },
       ],
     });
