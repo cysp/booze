@@ -241,12 +241,19 @@ nav,
   margin-top: 12px;
   padding-bottom: 0;
 }
-.personal .question {
-  margin-top: 0;
+.personal .new-row {
+  display: grid;
+  gap: 12px;
 }
-.personal .question .actions button:not(:last-child) {
-  color: var(--accent);
-  border-color: currentColor;
+.personal .new-row + .new-row {
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+.personal .new-row .actions:empty {
+  display: none;
+}
+.personal .layout > aside button:not(.primary) {
+  text-align: left;
 }
 .personal .status {
   scroll-margin-top: 18px;
@@ -272,23 +279,6 @@ nav,
   }
 }
 
-@media (max-width: 670px) and (min-height: 620px) {
-  .personal .layout > [data-repeat="true"] {
-    position: sticky;
-    bottom: 8px;
-    padding: 12px;
-    gap: 10px;
-    box-shadow: 0 4px 20px #2307121a;
-    max-height: 38vh;
-    overflow-y: auto;
-  }
-  .personal .layout:has([data-repeat="true"]) :is(input, select, summary, button) {
-    scroll-margin-bottom: 38vh;
-  }
-  .personal [data-repeat="true"] > :is(h2, p) {
-    display: none;
-  }
-}
 @media (min-width: 671px) {
   .personal .layout > aside {
     position: sticky;

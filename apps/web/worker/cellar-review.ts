@@ -221,8 +221,15 @@ async function readingSummary(ctx: MediaContext, detail: ReadingDetail, correcte
       return {
         name: s.name,
         region: s.regions.find((r) => r.image_index === comparison?.supportingView) ?? s.regions[0],
-        field: comparison?.field,
-        options: comparison?.options ?? [],
+        askForVintage: comparison?.vintages ? true : undefined,
+        alternatives: comparison?.alternatives.map(({ id, name, details }) => ({
+          id,
+          name,
+          vintage: details?.vintage,
+          edition: details?.edition,
+          designation: details?.designation,
+          brand: details?.brand,
+        })),
         repeat: comparison?.repeat?.id,
         compare: comparison?.compare && {
           id: comparison.compare.id,

@@ -19,7 +19,7 @@ await test("two owner-entered releases guide the next front without seeding an i
   );
   draft.groups = ["2020", "2021"].map((vintage) => ({
     ...group(),
-    bottles: [{ quantity: "3", size: "", selected: [] }],
+    bottles: [{ quantity: "3", size: "", location: "" }],
     beverage: "new",
     name: "Farm Red",
     vintage,
@@ -52,8 +52,12 @@ await test("two owner-entered releases guide the next front without seeding an i
     raw_text_by_image: [{ image_index: 1, text: front.name, notes: [] }],
   };
   const decision = guidance(front, label, data.beverages ?? []);
-  assert.equal(decision.field, "vintage");
-  assert.deepEqual(decision.options.map((o) => o.value).toSorted(), ["2020", "2021"]);
+  assert.deepEqual(
+    decision.alternatives
+      .map((o) => String(o.details?.vintage))
+      .toSorted((a, b) => a.localeCompare(b)),
+    ["2020", "2021"],
+  );
   assert.equal(decision.repeat, undefined);
 });
 
@@ -69,6 +73,43 @@ import { labelExtractionFixture } from "../test/label-extraction.ts";
 import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 
 const first = { mode: "read", append: false, version: null } as const;
+await test("a large vintage comparison prompts for the year without sending every release", async (t) => {
+  const { ctx, raw } = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    ctx,
+    lookupId(),
+    files.slice(0, 1),
+    null,
+    "find",
+    first,
+  );
+  const id = selection.readingId;
+  assert.ok(id !== null);
+  const insert = raw.prepare(
+    "insert into cellar_beverages(site_id,id,name,details_json) values ('personal',?,'Farm Red',?)",
+  );
+  for (const vintage of [2018, 2019, 2020, 2021])
+    insert.run(String(vintage), JSON.stringify({ vintage }));
+  const result = labelExtractionFixture();
+  result.fields.vintage.value = null;
+  result.canonical_label_text_lines = ["Farm Red"];
+  result.raw_text_by_image = [{ image_index: 1, text: "Farm Red", notes: [] }];
+  result.subjects = [
+    {
+      name: "Farm Red",
+      regions: [{ image_index: 1, x: 0, y: 0, width: 90, height: 90 }],
+      uncertainties: [],
+    },
+  ];
+  await publishReading(ctx, id, async () => ({ model: "fixture", extractorId: "test", result }));
+  const review = await captureReview(ctx, { captureId });
+  assert.ok(
+    "reading" in review.result && review.result.reading && "choices" in review.result.reading,
+  );
+  const choice = review.result.reading.choices?.[0];
+  assert.equal(choice?.askForVintage, true);
+  assert.deepEqual(choice?.alternatives, []);
+});
 await test("a catalogue limit cannot turn a repeat into a claim that the release is absent", async (t) => {
   const { ctx, raw } = fixture(t);
   const { captureId, selection } = await stagePhotos(

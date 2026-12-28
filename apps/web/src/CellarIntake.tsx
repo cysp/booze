@@ -9,6 +9,11 @@ import {
   needsConfirmation,
   fresh,
   group,
+  identify,
+  groupActions,
+  split,
+  setAll,
+  type Row,
   identityLabels,
   part,
   label,
@@ -57,101 +62,10 @@ function selection(g: Allocation, cellar: Cellar) {
   return { missing: !record, outside: !!record && g.search !== "" && !searchFor(g.search)(record) };
 }
 
-// A physical bottle has at most one destination, including when a
-// group has separate subsets citing different views.
-function RecordedChoices({
-  cellar,
-  choices,
-  eligible,
-  claimed,
-}: {
-  cellar: Cellar;
-  choices: ReturnType<typeof recordedChoices>;
-  claimed: boolean;
-  eligible: ReadonlySet<string>;
-}) {
-  const { draft, edit, catalogue } = cellar;
-  const options = draft.groups.flatMap((g, i) =>
-    !claimed && g.identify !== true
-      ? []
-      : g.bottles.map((subset, k) => ({
-          subset,
-          value: i + "-" + k,
-          title:
-            "Group " +
-            (i + 1) +
-            " · " +
-            label(g, catalogue) +
-            (g.bottles.length > 1 ? " · Subset " + (k + 1) : ""),
-        })),
-  );
-  const selected = new Map(
-    options.flatMap((o) => o.subset.selected.map((id) => [id, o.value] as const)),
-  );
-  function assign(id: string, value: string) {
-    edit({
-      ...draft,
-      groups: draft.groups.map((g, i) => ({
-        ...g,
-        bottles: g.bottles.map((b, k) => {
-          if (i + "-" + k === value) return { ...b, selected: [...b.selected, id] };
-          return b.selected.includes(id)
-            ? { ...b, selected: b.selected.filter((item) => item !== id) }
-            : b;
-        }),
-      })),
-    });
-  }
-  const single = options.length === 1 ? options[0] : undefined;
-  return (
-    <fieldset className="assignments">
-      <legend>Choose recorded bottles</legend>
-      {choices.map(({ id, text }) => {
-        const value = selected.get(id) ?? "";
-        const disabled = !eligible.has(id);
-        if (single)
-          return (
-            <label key={id} className="choice">
-              <input
-                type="checkbox"
-                value={id}
-                checked={value !== ""}
-                disabled={disabled && !value}
-                onChange={(e) => {
-                  assign(id, e.target.checked ? single.value : "");
-                }}
-              />
-              {text}
-            </label>
-          );
-        return (
-          <label key={id}>
-            {text}
-            <select
-              value={value}
-              disabled={disabled && !value}
-              onChange={(e) => {
-                assign(id, e.target.value);
-              }}
-            >
-              <option value="">Leave unchanged</option>
-              {options.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.title}
-                </option>
-              ))}
-            </select>
-          </label>
-        );
-      })}
-    </fieldset>
-  );
-}
-
-type Subset = Allocation["bottles"][number];
+type Citable = Pick<Row, "source">;
 type Review = ReturnType<typeof useLabelReview>;
 
-function citedSubject({ source }: Subset, review: Review) {
+function citedSubject({ source }: Citable, review: Review) {
   return source && source.readingId === review.reading?.readingId
     ? review.result?.subjects?.find((s) =>
         s.regions.some((r) => JSON.stringify(r) === JSON.stringify(source.region)),
@@ -159,7 +73,7 @@ function citedSubject({ source }: Subset, review: Review) {
     : undefined;
 }
 
-function needsCitation(bottle: Subset, review: Review) {
+function needsCitation(bottle: Citable, review: Review) {
   return bottle.source !== undefined && !citedSubject(bottle, review);
 }
 
@@ -174,7 +88,7 @@ function canCheckCitation(cellar: Cellar, review: Review) {
   );
 }
 
-function Amount({ bottle, update }: { bottle: Subset; update: (patch: Partial<Subset>) => void }) {
+function Amount({ bottle, update }: { bottle: Row; update: (patch: Partial<Row>) => void }) {
   return (
     <div className="pair">
       <label>
@@ -207,116 +121,212 @@ function Amount({ bottle, update }: { bottle: Subset; update: (patch: Partial<Su
   );
 }
 
-// Keep the fields above the changing photo controls while the owner is typing.
-// Mixed additions instead put the same fields beside each subset.
-function SingleAmount({ cellar, hasIdentify }: { cellar: Cellar; hasIdentify: boolean }) {
-  const { draft, edit } = cellar;
-  const [g] = draft.groups;
-  const bottle = g?.bottles[0];
-  if (draft.find || hasIdentify || !g || !bottle || draft.groups.length > 1 || g.bottles.length > 1)
-    return null;
+type Editor = {
+  cellar: Cellar;
+  g: Allocation;
+  change: (patch: Partial<Allocation>) => void;
+  review: Review;
+  claimed: boolean;
+};
+
+function ExistingBottles({
+  cellar,
+  g,
+  change,
+  choices,
+  eligible,
+  claimed,
+}: Editor & {
+  choices: ReturnType<typeof recordedChoices>;
+  eligible: ReadonlySet<string>;
+}) {
+  const { existing } = g;
+  const selected = existing?.selected ?? [];
+  const assigned = new Set(
+    cellar.draft.groups.flatMap((other) => (other === g ? [] : (other.existing?.selected ?? []))),
+  );
+  const available = (id: string) => eligible.has(id) && !assigned.has(id);
+  const update = (ids: string[]) => {
+    change({ existing: { expectedBeverageId: null, ...existing, selected: ids } });
+  };
+  if (!existing && !claimed)
+    return eligible.size > 0 ? (
+      <button
+        disabled={cellar.preparing || cellar.refreshFailed}
+        onClick={() => {
+          update([]);
+        }}
+      >
+        Identify existing bottles
+      </button>
+    ) : null;
   return (
-    <Amount
-      bottle={bottle}
-      update={(patch) => {
-        edit({ ...draft, groups: [{ ...g, bottles: [{ ...bottle, ...patch }] }] });
-      }}
-    />
+    <fieldset className="assignments">
+      <legend>Choose recorded bottles</legend>
+      {selected.some((id) => !available(id)) && (
+        <div role="alert">
+          Some selected bottles are no longer available.
+          <button
+            onClick={() => {
+              update(selected.filter((id) => available(id)));
+            }}
+          >
+            Clear unavailable selections
+          </button>
+        </div>
+      )}
+      {choices.map(({ id, text }) => (
+        <label key={id} className="choice">
+          <input
+            type="checkbox"
+            value={id}
+            checked={selected.includes(id)}
+            disabled={!available(id) && !selected.includes(id)}
+            onChange={(e) => {
+              update(
+                e.target.checked ? [...selected, id] : selected.filter((value) => value !== id),
+              );
+            }}
+          />
+          {text}
+          {assigned.has(id) && " · Already selected"}
+        </label>
+      ))}
+      {!claimed && g.bottles.length > 0 && (
+        <button
+          onClick={() => {
+            change({ existing: undefined });
+          }}
+        >
+          Remove identification
+        </button>
+      )}
+    </fieldset>
   );
 }
 
-function Group({
-  cellar,
-  g,
-  index,
-  identify,
-  claimed,
-  locations,
-  prompt,
-  review,
-}: {
-  review: Review;
-  cellar: Cellar;
-  g: Allocation;
-  index: number;
-  identify: boolean;
-  claimed: boolean;
-  locations: Map<string, string>;
-  prompt: string | undefined;
-}) {
-  const {
-    draft,
-    edit,
-    workspace: { data },
-  } = cellar;
-  function change(patch: Partial<Allocation>, base = g) {
-    edit({
-      ...draft,
-      groups: draft.groups.map((row, i) => (i === index ? { ...base, ...patch } : row)),
+function correction(g: Allocation) {
+  return typeof g.existing?.expectedBeverageId === "string";
+}
+
+function CurrentStock({ cellar, g }: Pick<Editor, "cellar" | "g">) {
+  if (
+    cellar.stale ||
+    cellar.deferred ||
+    cellar.refreshRequired ||
+    (g.beverage ?? "") === "" ||
+    !cellar.catalogue.has(g.beverage ?? "")
+  )
+    return null;
+  const count = cellar.workspace.data.bottles.filter(
+    (b) => b.status === "inStock" && b.beverageId === g.beverage,
+  ).length;
+  return <small>{count} already in stock for this beverage</small>;
+}
+
+function useCatalogue(cellar: Cellar, g: Allocation, review: Review) {
+  const { data } = cellar.workspace;
+  const years = g.beverage === "" ? review.choices[0]?.vintages : undefined;
+  const vintage = years ? (g.vintage ?? "").trim().toUpperCase() : "";
+  // Printed wording may include a producer the catalogue doesn't record.
+  // Reuse the comparison until the owner edits the suggested search.
+  const compared =
+    g.search === review.result?.subjects?.[0]?.name ? years?.get(vintage) : undefined;
+  return useMemo(() => {
+    const matches = searchFor(g.search);
+    const options =
+      compared ??
+      data.beverages.filter(
+        (v) =>
+          v.id === g.beverage ||
+          (matches(v) && (!vintage || String(v.details?.vintage) === vintage)),
+      );
+    return options.map((v) => (
+      <option key={v.id} value={v.id}>
+        {cellar.catalogue.get(v.id)?.title}
+      </option>
+    ));
+  }, [data.beverages, cellar.catalogue, g.search, g.beverage, vintage, compared]);
+}
+function Identity({ cellar, g, change, review, claimed }: Editor) {
+  const { draft } = cellar;
+  const { missing, outside } = selection(g, cellar);
+  const options = useCatalogue(cellar, g, review);
+  function choose(beverage: Allocation["beverage"]) {
+    const named = beverage !== null && beverage !== "";
+    const edits = [...g.bottles, ...(g.existing ? [g.existing] : [])];
+    const subject = edits.map((b) => citedSubject(b, review)).find((s) => s !== undefined);
+    const description = beverage === "new" && subject && review.description(subject);
+    const keepSource = named && (g.beverage === "" || beverage === "new");
+    change({
+      beverage,
+      ...(beverage === "new" && !g.name ? (description ?? { name: g.search.trim() }) : {}),
+      previewUpload:
+        named && draft.evidenceIds.length === 0 && cellar.previews.length > 0
+          ? draft.upload?.id
+          : undefined,
+      selectionVersion: manualSelection(draft, beverage),
+      bottles: keepSource ? g.bottles : g.bottles.map((b) => ({ ...b, source: undefined })),
+      existing: keepSource || !g.existing ? g.existing : { ...g.existing, source: undefined },
     });
   }
-  function choose(patch: Partial<Allocation>) {
-    const beverage = patch.beverage === undefined ? g.beverage : patch.beverage;
-    // A retake or correction can replace the label while the catalogue is open.
-    const subject =
-      patch.beverage === "new"
-        ? g.bottles.map((b) => citedSubject(b, review)).find((s) => s !== undefined)
-        : undefined;
-    const description = subject && review.description(subject);
-    change(
-      {
-        ...patch,
-        previewUpload:
-          beverage !== null &&
-          beverage !== "" &&
-          draft.evidenceIds.length === 0 &&
-          cellar.previews.length > 0
-            ? draft.upload?.id
-            : undefined,
-        selectionVersion: manualSelection(draft, beverage),
-        bottles:
-          description || (beverage === "new" && g.beverage === "new")
-            ? g.bottles
-            : g.bottles.map((b) => (needsCitation(b, review) ? b : { ...b, source: undefined })),
-      },
-      beverage === g.beverage
-        ? g
-        : { ...group(), identify: g.identify, search: g.search, ...description },
+  if (g.beverage === "new")
+    return (
+      <>
+        <label>
+          Description
+          <input
+            value={g.name}
+            onChange={(e) => {
+              change({ name: e.target.value });
+            }}
+            placeholder="Producer and wine or drink name"
+          />
+        </label>
+        <label>
+          Vintage or NV
+          <input
+            value={g.vintage ?? ""}
+            placeholder="Optional"
+            onChange={(e) => {
+              change({ vintage: e.target.value });
+            }}
+          />
+        </label>
+        <details>
+          <summary>Release details</summary>
+          {(["brand", "designation", "edition"] as const).map((field) => (
+            <label key={field}>
+              {field[0]?.toUpperCase()}
+              {field.slice(1)}
+              <input
+                value={g[field] ?? ""}
+                onChange={(e) => {
+                  change({ [field]: e.target.value });
+                }}
+              />
+            </label>
+          ))}
+        </details>
+        <button
+          onClick={() => {
+            change({ beverage: "" });
+          }}
+        >
+          Back to search
+        </button>
+      </>
     );
-  }
-  const multiple = g.bottles.length > 1 || draft.groups.length > 1;
-  const { missing, outside } = selection(g, cellar);
-  const waiting = cellar.preparing || cellar.refreshFailed;
-  const options = useMemo(() => {
-    const matches = searchFor(g.search);
-    return data.beverages
-      .filter((v) => v.id === g.beverage || matches(v))
-      .map((v) => (
-        <option key={v.id} value={v.id}>
-          {cellar.catalogue.get(v.id)?.title}
-        </option>
-      ));
-  }, [data.beverages, cellar.catalogue, g.search, g.beverage]);
+  const allowUnknown = !claimed && g.existing?.expectedBeverageId !== null;
+  const disabled = cellar.preparing || cellar.refreshFailed;
+  const wording = g.search.trim();
+  const describe = g.name
+    ? "Resume description"
+    : wording
+      ? "Describe “" + wording + "” as new"
+      : identityLabels.describe;
   return (
-    <fieldset className="group">
-      <legend>{draft.groups.length > 1 ? "Group " + (index + 1) : "Beverage"}</legend>
-      {!claimed &&
-        (identify || data.bottles.some((b) => b.status === "inStock" && b.beverageId === null)) && (
-          <label className="choice">
-            <input
-              type="checkbox"
-              disabled={waiting}
-              checked={identify}
-              onChange={(event) => {
-                change({
-                  identify: event.target.checked,
-                  bottles: g.bottles.map((b) => ({ ...b, selected: [] })),
-                });
-              }}
-            />
-            Identify existing bottles
-          </label>
-        )}
+    <>
       <label>
         Search catalogue
         <input
@@ -328,16 +338,16 @@ function Group({
         />
       </label>
       <label>
-        Identity
+        {correction(g) ? "Correct identity" : "Identity"}
         <select
-          disabled={waiting}
-          value={g.beverage ?? (identify ? "" : "unidentified")}
+          disabled={disabled}
+          value={g.beverage ?? (allowUnknown ? "unidentified" : "")}
           onChange={(e) => {
-            choose({ beverage: e.target.value === "unidentified" ? null : e.target.value });
+            choose(e.target.value === "unidentified" ? null : e.target.value);
           }}
         >
-          <option value="">{prompt ?? identityLabels.choose}</option>
-          {!identify && <option value="unidentified">{identityLabels.unidentified}</option>}
+          <option value="">{identityLabels.choose}</option>
+          {allowUnknown && <option value="unidentified">{identityLabels.unidentified}</option>}
           <option value="new">{identityLabels.describe}</option>
           {missing && (
             <option value={g.beverage ?? ""} disabled>
@@ -347,6 +357,17 @@ function Group({
           {options}
         </select>
       </label>
+      {!claimed && g.bottles.length > 0 && <CurrentStock cellar={cellar} g={g} />}
+      {wording && g.beverage === "" && (
+        <button
+          disabled={disabled}
+          onClick={() => {
+            choose("new");
+          }}
+        >
+          {describe}
+        </button>
+      )}
       {missing && (
         <p role="alert">This beverage is no longer available. Choose another identity.</p>
       )}
@@ -365,216 +386,168 @@ function Group({
           </button>
         </div>
       )}
-      {g.beverage === "new" && (
-        <>
-          <label>
-            Description
-            <input
-              value={g.name}
-              onChange={(e) => {
-                choose({ name: e.target.value });
-              }}
-              placeholder="Producer and wine or drink name"
-            />
-          </label>
-          <label>
-            Vintage or NV
-            <input
-              value={g.vintage ?? ""}
-              placeholder="Optional"
-              onChange={(e) => {
-                choose({ vintage: e.target.value });
-              }}
-            />
-          </label>
-          <details>
-            <summary>Release details</summary>
-            {(["brand", "designation", "edition"] as const).map((field) => (
-              <label key={field}>
-                {field[0]?.toUpperCase()}
-                {field.slice(1)}
-                <input
-                  value={g[field] ?? ""}
-                  onChange={(e) => {
-                    choose({ [field]: e.target.value });
+    </>
+  );
+}
+
+function Citation({
+  cellar,
+  g,
+  review,
+  bottle,
+  update,
+}: Editor & { bottle: Citable; update: (source?: Row["source"]) => void }) {
+  if (!bottle.source) return null;
+  const { region } = bottle.source;
+  return (
+    <>
+      <small>
+        Reading image {region.image_index} · {region.x}% across, {region.y}% down
+      </small>
+      {needsCitation(bottle, review) && canCheckCitation(cellar, review) && (
+        <div className="selection-warning">
+          <p role="alert">
+            This citation could not be confirmed. Check the label or continue without it.
+          </p>
+          {g.beverage !== null &&
+            g.beverage !== "" &&
+            review.result?.subjects?.map((subject) =>
+              subject.regions.map((r) => (
+                <button
+                  key={JSON.stringify([subject.name, r])}
+                  onClick={() => {
+                    if (review.reading) update({ readingId: review.reading.readingId, region: r });
                   }}
-                />
-              </label>
-            ))}
-          </details>
-        </>
-      )}
-      {needsConfirmation(g, draft) && (
-        <div role="alert">
-          The photos or reading behind this choice changed. Check the identity before saving.
+                >
+                  Cite {subject.name} · View {r.image_index} · {r.x}% across, {r.y}% down ·{" "}
+                  {r.width}% wide, {r.height}% high
+                </button>
+              )),
+            )}
           <button
             onClick={() => {
-              choose({});
+              update();
             }}
           >
-            Confirm my choice
+            Continue without citation
           </button>
         </div>
       )}
+    </>
+  );
+}
+
+function Destination({
+  locations,
+  value,
+  set,
+  label: caption,
+}: {
+  locations: Map<string, string>;
+  value: string | null;
+  set: (id: string) => void;
+  label: string;
+}) {
+  return (
+    <label>
+      {caption}
+      <select
+        value={value ?? "mixed"}
+        onChange={(e) => {
+          set(e.target.value);
+        }}
+      >
+        {value === null && (
+          <option value="mixed" disabled>
+            Different locations
+          </option>
+        )}
+        <option value="">Unplaced</option>
+        {value !== null && value !== "" && !locations.has(value) && (
+          <option value={value} disabled>
+            Unavailable location
+          </option>
+        )}
+        {[...locations].map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function NewRows(props: Editor & { locations: Map<string, string>; rowCount: number }) {
+  const { g, cellar, change, review, locations, rowCount } = props;
+  const { draft, edit } = cellar;
+  return (
+    <>
       {g.bottles.map((bottle, k) => {
-        function update(patch: Partial<typeof bottle>) {
-          change({ bottles: g.bottles.map((b, i) => (i === k ? { ...b, ...patch } : b)) });
+        function update(patch: Partial<Row>, extra: Partial<Allocation> = {}) {
+          change({ ...extra, bottles: g.bottles.with(k, { ...bottle, ...patch }) });
         }
+        const count = Number(bottle.quantity);
         return (
-          <div key={k}>
-            {identify && g.bottles.length > 1 && (
-              <strong>
-                Subset {k + 1} · {bottle.selected.length} selected
-              </strong>
-            )}
-            {bottle.source && (
-              <small>
-                Reading image {bottle.source.region.image_index} · {bottle.source.region.x}% across,{" "}
-                {bottle.source.region.y}% down
-              </small>
-            )}
-            {needsCitation(bottle, review) && canCheckCitation(cellar, review) && (
-              <div className="selection-warning">
-                <p role="alert">
-                  This citation could not be confirmed. Check the label or continue without it.
-                </p>
-                {g.beverage !== "" &&
-                  g.beverage !== null &&
-                  review.result?.subjects?.map((subject) =>
-                    subject.regions.map((region) => (
-                      <button
-                        key={JSON.stringify([subject.name, region])}
-                        onClick={() => {
-                          if (review.reading)
-                            update({ source: { readingId: review.reading.readingId, region } });
-                        }}
-                      >
-                        Cite {subject.name} · View {region.image_index} · {region.x}% across,{" "}
-                        {region.y}% down · {region.width}% wide, {region.height}% high
-                      </button>
-                    )),
-                  )}
-                <button
-                  onClick={() => {
-                    change({
-                      selectionVersion: manualSelection(draft, g.beverage),
-                      bottles: g.bottles.map((b, i) => (i === k ? { ...b, source: undefined } : b)),
-                    });
-                  }}
-                >
-                  Continue without citation
-                </button>
-              </div>
-            )}
-            {!identify && multiple && <Amount bottle={bottle} update={update} />}
-            {!identify && (multiple || bottle.location !== undefined) && (
-              <label>
-                Location for these bottles
-                <select
-                  value={bottle.location === undefined ? "" : "id:" + bottle.location}
-                  onChange={(e) => {
-                    update({ location: e.target.value ? e.target.value.slice(3) : undefined });
-                  }}
-                >
-                  <option value="">Use main location</option>
-                  <option value="id:">Unplaced</option>
-                  {[...locations].map(([id, name]) => (
-                    <option key={id} value={"id:" + id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {g.bottles.length > 1 && (
+          <div className="new-row" key={k}>
+            <Amount bottle={bottle} update={update} />
+            {review.volumeMl !== undefined && bottle.size === "" && (
               <button
                 onClick={() => {
-                  change({ bottles: g.bottles.filter((_, i) => i !== k) });
+                  update({ size: String(review.volumeMl) });
                 }}
               >
-                Remove {identify ? "subset" : "size"}
+                Use {review.volumeMl} mL
               </button>
             )}
+            <Destination
+              label={rowCount === 1 ? "Location" : "Location for these bottles"}
+              value={bottle.location}
+              locations={locations}
+              set={(location) => {
+                if (rowCount === 1) edit(setAll(draft, location));
+                else update({ location });
+              }}
+            />
+            <Citation
+              {...props}
+              bottle={bottle}
+              update={(source) => {
+                update({ source }, { selectionVersion: manualSelection(draft, g.beverage) });
+              }}
+            />
+            <div className="actions">
+              {Number.isSafeInteger(count) && count > 1 && (
+                <button
+                  onClick={() => {
+                    change({ bottles: split(g.bottles, k) });
+                  }}
+                >
+                  Split
+                </button>
+              )}
+              {(g.bottles.length > 1 || g.existing) && (
+                <button
+                  onClick={() => {
+                    change({ bottles: g.bottles.toSpliced(k, 1) });
+                  }}
+                >
+                  Remove size
+                </button>
+              )}
+            </div>
           </div>
         );
       })}
-      {!identify && (
-        <button
-          onClick={() => {
-            change({ bottles: [...g.bottles, part()] });
-          }}
-        >
-          Add another size
-        </button>
-      )}
-      {draft.groups.length > 1 && (
-        <button
-          onClick={() => {
-            edit({ ...draft, groups: draft.groups.filter((_, i) => i !== index) });
-          }}
-        >
-          Remove group
-        </button>
-      )}
-    </fieldset>
+      <button
+        onClick={() => {
+          change({ bottles: [...g.bottles, part(draft.location)] });
+        }}
+      >
+        {g.bottles.length > 0 ? "Add another size" : "Add new bottles too"}
+      </button>
+    </>
   );
-}
-
-function repeatChoice(review: ReturnType<typeof useLabelReview>) {
-  const candidate = review.choices.length === 1 ? review.choices[0]?.repeat : undefined;
-  const region = review.result?.subjects?.[0]?.regions.find(
-    (r) => r.image_index === review.choices[0]?.supportingView,
-  );
-  if (!candidate || !region || !review.reading) return null;
-  return { candidate, source: { readingId: review.reading.readingId, region } };
-}
-
-// The named button is itself the choice. A reading never edits the draft.
-function addition(
-  { draft, catalogue }: Cellar,
-  locations: Map<string, string>,
-  review: ReturnType<typeof useLabelReview>,
-  claimed: boolean,
-) {
-  const [row] = draft.groups;
-  if (!row) return { decision: draft, undecided: true };
-  const bottle = row.bottles[0];
-  if (
-    claimed ||
-    row.identify === true ||
-    draft.find ||
-    draft.groups.length !== 1 ||
-    row.beverage !== "" ||
-    row.bottles.length !== 1 ||
-    !bottle
-  ) {
-    return {
-      decision: draft,
-      undecided: draft.groups.some(
-        (g) => g.beverage === "" || ((claimed || g.identify === true) && g.beverage === null),
-      ),
-    };
-  }
-  const offer = repeatChoice(review);
-  if (!offer || draft.upload || row.search || bottle.source) {
-    return { decision: draft, undecided: true };
-  }
-  const { candidate, source } = offer;
-  const name = catalogue.get(candidate.id)?.title ?? candidate.name;
-  const suggestion = "Suggested · " + name;
-  const location = locations.get(bottle.location ?? draft.location) ?? "Unplaced";
-  const size = bottle.size === "" ? "" : " · " + bottle.size + " mL";
-  return {
-    decision: {
-      ...draft,
-      groups: [{ ...row, beverage: candidate.id, bottles: [{ ...bottle, source }] }],
-    },
-    prompt: Array.from(catalogue.values()).some((v) => v.title === suggestion)
-      ? undefined
-      : suggestion,
-    namedAction: "Add " + bottle.quantity + " × " + name + size + " · " + location,
-    undecided: false,
-  };
 }
 
 function actionLabel(added: number, identified: number, hasAdd: boolean) {
@@ -613,75 +586,298 @@ function useCaptureContext(cellar: Cellar) {
   };
 }
 
+function issue(
+  g: Allocation,
+  cellar: Cellar,
+  claimed: boolean,
+  review: Review,
+  locations: Map<string, string>,
+  eligible: Set<string>,
+) {
+  const { missing, outside } = selection(g, cellar);
+  if (missing || outside) return "Check the selected beverage.";
+  if (!claimed && g.bottles.some((b) => b.location !== "" && !locations.has(b.location)))
+    return "Check the location.";
+  if (g.existing?.selected.some((id) => !eligible.has(id)) === true)
+    return "Check the selected bottles.";
+  if (
+    (!claimed && g.bottles.some((b) => needsCitation(b, review))) ||
+    (g.existing && needsCitation(g.existing, review))
+  )
+    return "Check the cited label.";
+  try {
+    groupActions(cellar.draft, g, claimed, 0);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : "Check the details.";
+  }
+}
+
+function summary(g: Allocation, cellar: Cellar, locations: Map<string, string>, claimed: boolean) {
+  const identity = label(g, cellar.catalogue);
+  const rows = claimed
+    ? []
+    : g.bottles.map((b) =>
+        [
+          b.quantity + " × " + identity,
+          b.size !== "" && b.size + " mL",
+          locations.get(b.location) ?? "Unplaced",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+  if (g.existing || claimed)
+    rows.push(
+      (correction(g) ? "Correct" : "Identify") +
+        " " +
+        (g.existing?.selected.length ?? 0) +
+        " · " +
+        identity,
+    );
+  return rows.join(", ");
+}
+
+type SummaryProps = Editor & {
+  locations: Map<string, string>;
+  eligible: Set<string>;
+  target: Bottle | undefined;
+  choices: ReturnType<typeof recordedChoices>;
+};
+function ActiveChoice(props: SummaryProps & { cancel: () => void }) {
+  const { cellar, g, change, claimed, locations, eligible, target, choices, cancel } = props;
+  const { draft, edit } = cellar;
+  const { existing } = g;
+  const { groups, active } = draft;
+  const correcting = correction(g);
+  return (
+    <fieldset className="group">
+      <legend>{groups.length > 1 ? "Group " + (active + 1) : "Beverage"}</legend>
+      {correcting && target && (
+        <p>
+          {cellar.catalogue.get(target.beverageId ?? "")?.title} ·{" "}
+          {bottleSummary(target, locations.get(target.locationId ?? "") ?? "Unplaced")}
+        </p>
+      )}
+      <Identity {...props} />
+      {needsConfirmation(g, draft) && (
+        <div role="alert">
+          The photos or reading behind this choice changed. Check the identity before saving.
+          <button
+            onClick={() => {
+              change({
+                previewUpload: undefined,
+                selectionVersion: manualSelection(draft, g.beverage),
+              });
+            }}
+          >
+            Confirm my choice
+          </button>
+        </div>
+      )}
+      {!correcting && <ExistingBottles {...props} choices={choices} eligible={eligible} />}
+      {existing && (
+        <Citation
+          {...props}
+          bottle={existing}
+          update={(source) => {
+            change({
+              existing: { ...existing, source },
+              selectionVersion: manualSelection(draft, g.beverage),
+            });
+          }}
+        />
+      )}
+      {groups.length > 1 && (
+        <button
+          onClick={() => {
+            edit({
+              ...draft,
+              groups: groups.toSpliced(active, 1),
+              active: Math.max(0, active - 1),
+            });
+          }}
+        >
+          Remove group
+        </button>
+      )}
+      {!claimed && groups.length === 1 && existing && g.bottles.length === 0 && (
+        <button onClick={cancel}>Cancel</button>
+      )}
+    </fieldset>
+  );
+}
+
+function validCorrection(g: Allocation, target: Bottle | undefined) {
+  return new Set(
+    target && target.status === "inStock" && target.beverageId === g.existing?.expectedBeverageId
+      ? [target.id]
+      : [],
+  );
+}
+
+function Summary({
+  cellar,
+  g,
+  claimed,
+  review,
+  locations,
+  eligible,
+  target,
+  opening,
+  canStartNext,
+  start,
+  workspace,
+  showReceipt,
+  newRows,
+}: SummaryProps & {
+  opening: boolean;
+  canStartNext: boolean;
+  start: (draft: Cellar["draft"]) => void;
+  workspace: Cellar["workspace"];
+  showReceipt: () => void;
+  newRows: Row[];
+}) {
+  const { draft, edit, submit, setMessage } = cellar;
+  const { groups, active } = draft;
+  const correcting = correction(g);
+  const available = correcting ? validCorrection(g, target) : eligible;
+  const added = newRows.reduce((total, row) => total + (Number(row.quantity) || 0), 0);
+  const assigned = groups.flatMap((entry) => entry.existing?.selected ?? []);
+  const issues = groups.map((entry) => issue(entry, cellar, claimed, review, locations, available));
+  const blocked =
+    issues.some(Boolean) ||
+    opening ||
+    (cellar.stale && draft.captureId !== undefined) ||
+    cellar.preparing ||
+    cellar.refreshFailed ||
+    cellar.refreshRequired ||
+    !!draft.upload;
+
+  function save() {
+    showReceipt();
+    try {
+      void submit(submitDraft(draft, workspace, cellar.revision), true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Check the details.");
+    }
+  }
+
+  function add(entry: Allocation) {
+    edit({ ...draft, groups: [...groups, entry], active: groups.length });
+  }
+
+  return (
+    <aside className="panel">
+      <h2>
+        {correcting
+          ? "Correct this bottle"
+          : newRows.length > 0
+            ? "Your addition"
+            : "Identify recorded stock"}
+      </h2>
+      {newRows.length > 1 && (
+        <Destination
+          label="Set all"
+          locations={locations}
+          value={newRows.every((b) => b.location === draft.location) ? draft.location : null}
+          set={(location) => {
+            edit(setAll(draft, location));
+          }}
+        />
+      )}
+      {groups.map((entry, i) => {
+        const text = summary(entry, cellar, locations, claimed);
+        return i === active ? (
+          <div key={i}>
+            <strong>{text}</strong>
+            {issues[i] !== null && <p>{issues[i]}</p>}
+          </div>
+        ) : (
+          <button
+            key={i}
+            onClick={() => {
+              edit({ ...draft, active: i });
+            }}
+          >
+            Edit group {i + 1} · {text}
+            {issues[i] !== null && " · " + issues[i]}
+          </button>
+        );
+      })}
+      {claimed && <p>This scan has already been used. Only selected identities will change.</p>}
+      <button className="primary" disabled={blocked} onClick={save}>
+        {correcting ? "Save identity" : actionLabel(added, assigned.length, newRows.length > 0)}
+      </button>
+      {!correcting && (
+        <div className="actions">
+          <button
+            disabled={opening}
+            onClick={() => {
+              add(claimed ? identify() : group(draft.location));
+            }}
+          >
+            Add another group
+          </button>
+          {!claimed && eligible.size > 0 && (
+            <button
+              disabled={opening}
+              onClick={() => {
+                add(identify());
+              }}
+            >
+              Identify another beverage
+            </button>
+          )}
+          {canStartNext && (
+            <button
+              onClick={() => {
+                start(fresh(draft.location));
+              }}
+            >
+              Next bottle
+            </button>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}
+
 export function CellarIntake({
   showReceipt,
   cellar,
   findMatches,
   start,
+  cancel,
 }: {
   cellar: Cellar;
   showReceipt: () => void;
   findMatches: (text: string, beverageId?: string) => void;
   start: (draft: Cellar["draft"]) => void;
+  cancel: () => void;
 }): React.ReactElement {
-  const { draft, edit, submit, setMessage } = cellar;
+  const { draft, edit } = cellar;
   const { workspace, review, warning, loading, canStartNext } = useCaptureContext(cellar);
   const { data } = workspace;
-  const linked = claimedIds(draft, data);
-  const locations = useMemo(() => locationNames(data.locations), [data.locations]);
-  const claimed = linked !== undefined;
-  const identifies = (g: Allocation) => claimed || g.identify === true;
-  const hasIdentify = draft.groups.some(identifies);
-  const hasAdd = draft.groups.some((g) => !identifies(g));
-  const eligible = useMemo(
-    () => identifiable(hasIdentify ? data.bottles : []),
-    [hasIdentify, data.bottles],
-  );
-  const assigned = new Set(draft.groups.flatMap((g) => g.bottles.flatMap((b) => b.selected)));
-  const choices = hasIdentify ? recordedChoices(cellar, locations, linked, eligible) : [];
-  const emptySelection = draft.groups.some(
-    (g) => identifies(g) && g.bottles.some((b) => b.selected.length === 0),
-  );
   const { resume, notice, blocked: opening } = useResume(cellar, start);
-
-  const { decision, prompt, namedAction, undecided } = addition(cellar, locations, review, claimed);
-  const needsReview = draft.groups.some(
-    (g) => needsConfirmation(g, draft) || g.bottles.some((b) => needsCitation(b, review)),
-  );
-  const unavailable = [...assigned].some((id) => !eligible.has(id));
-  const invalidChoice = draft.groups.some((g) => {
-    const { missing, outside } = selection(g, cellar);
-    return missing || outside;
-  });
-  function count(g: Allocation) {
-    return g.bottles.reduce(
-      (n, b) => n + (identifies(g) ? b.selected.length : Number(b.quantity)),
-      0,
-    );
-  }
-  const added = draft.groups.reduce((sum, g) => sum + (identifies(g) ? 0 : count(g)), 0);
-  const blocked = [
-    added + assigned.size < 1,
-    undecided,
-    unavailable,
-    invalidChoice,
-    emptySelection,
-    opening,
-    cellar.stale && draft.captureId !== undefined,
-    cellar.preparing,
-    cellar.refreshFailed,
-    cellar.refreshRequired,
-    draft.upload !== undefined,
-    needsReview,
-  ].some(Boolean);
-  function save() {
-    showReceipt();
-    try {
-      void submit(submitDraft(decision, workspace, cellar.revision), true);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Check the details.");
-    }
-  }
+  const locations = useMemo(() => locationNames(data.locations), [data.locations]);
+  const linked = claimedIds(draft, data);
+  const claimed = linked !== undefined;
+  const { groups, active } = draft;
+  const g = groups[active];
+  if (!g) throw new Error("Missing active beverage.");
+  const correcting = correction(g);
+  const eligible = useMemo(() => identifiable(data.bottles), [data.bottles]);
+  const target = correcting
+    ? data.bottles.find((b) => b.id === g.existing?.selected[0])
+    : undefined;
+  const choices = claimed || g.existing ? recordedChoices(cellar, locations, linked, eligible) : [];
+  const newRows = claimed ? [] : groups.flatMap((entry) => entry.bottles);
+  const change = (patch: Partial<Allocation>) => {
+    edit({ ...draft, groups: groups.with(active, { ...g, ...patch }) });
+  };
+  const props = { g, cellar, review, change, claimed, locations, eligible, target, choices };
+  const staleCapture = cellar.stale && !cellar.refreshRequired ? draft.captureId : undefined;
   if (loading) return <p role="status">Checking previous photo review…</p>;
   if (claimed && choices.length === 0 && !cellar.refreshRequired)
     return (
@@ -701,43 +897,30 @@ export function CellarIntake({
     <div className="layout">
       <div className="panel">
         {notice}
-        <ReviewChanges
-          cellar={cellar}
-          resume={resume}
-          opening={opening}
-          unavailable={unavailable}
-          eligible={eligible}
-        />
+        {staleCapture !== undefined && !opening && (
+          <button
+            disabled={!!draft.upload}
+            onClick={() => {
+              void resume(staleCapture);
+            }}
+          >
+            Review latest choices
+          </button>
+        )}
         <fieldset className="body" disabled={opening}>
-          <SingleAmount cellar={cellar} hasIdentify={hasIdentify} />
           {warning}
-          <CellarLabels cellar={cellar} review={review} findMatches={findMatches} />
-          {!draft.find && (
-            <>
-              {draft.groups.map((g, i) => (
-                <Group
-                  key={i}
-                  cellar={cellar}
-                  g={g}
-                  index={i}
-                  identify={identifies(g)}
-                  claimed={claimed}
-                  locations={locations}
-                  prompt={prompt}
-                  review={review}
-                />
-              ))}
-
-              {hasIdentify && (
-                <RecordedChoices
-                  cellar={cellar}
-                  choices={choices}
-                  eligible={eligible}
-                  claimed={claimed}
-                />
-              )}
-            </>
+          {!draft.find && !claimed && !correcting && (
+            <NewRows {...props} locations={locations} rowCount={newRows.length} />
           )}
+          {!correcting && (
+            <CellarLabels
+              claimed={claimed}
+              cellar={cellar}
+              review={review}
+              findMatches={findMatches}
+            />
+          )}
+          {!draft.find && <ActiveChoice {...props} cancel={cancel} />}
         </fieldset>
       </div>
       {draft.find ? (
@@ -746,148 +929,16 @@ export function CellarIntake({
           <p>Temporary photos expire unless you keep them. A lookup never adds stock.</p>
         </aside>
       ) : (
-        <aside className="panel" data-repeat={namedAction !== undefined}>
-          <h2>{hasAdd ? "Your addition" : "Identify recorded stock"}</h2>
-          {hasAdd && (
-            <label>
-              Location
-              <select
-                disabled={opening}
-                value={draft.location}
-                onChange={(e) => {
-                  edit({ ...draft, location: e.target.value, locationEdited: true });
-                }}
-              >
-                <option value="">Unplaced</option>
-                {[...locations].map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {undecided ? (
-            <p>
-              Choose a beverage for each group.
-              {hasAdd && (
-                <>
-                  {" "}
-                  Select <strong>Unidentified</strong> to add without a name.
-                </>
-              )}
-            </p>
-          ) : (
-            decision.groups.map((g, i) => (
-              <p key={i}>
-                <strong>
-                  {count(g)} × {label(g, cellar.catalogue)}
-                </strong>{" "}
-                {!identifies(g) &&
-                  g.bottles
-                    .map((b) =>
-                      [
-                        g.bottles.length > 1 ? b.quantity + " ×" : "",
-                        b.size === "" ? "" : b.size + " mL",
-                        b.location === undefined ? "" : (locations.get(b.location) ?? "Unplaced"),
-                      ]
-                        .filter(Boolean)
-                        .join(" "),
-                    )
-                    .filter(Boolean)
-                    .join(", ")}
-              </p>
-            ))
-          )}
-          {claimed && <p>This scan has already been used. Only selected identities will change.</p>}
-          <button key={namedAction} className="primary" disabled={blocked} onClick={save}>
-            {namedAction ?? actionLabel(added, assigned.size, hasAdd)}
-          </button>
-        </aside>
-      )}
-      {!draft.find && (
-        <fieldset className="body extras" disabled={opening}>
-          <div className="actions">
-            <button
-              onClick={() => {
-                edit({ ...draft, groups: [...draft.groups, group()] });
-              }}
-            >
-              Add another group
-            </button>
-            {canStartNext && (
-              <button
-                onClick={() => {
-                  start(fresh(draft.location));
-                }}
-              >
-                Next bottle
-              </button>
-            )}
-          </div>
-          <label>
-            Correction or review note
-            <textarea
-              value={draft.note}
-              onChange={(e) => {
-                edit({ ...draft, note: e.target.value });
-              }}
-            />
-          </label>
-        </fieldset>
+        <Summary
+          {...props}
+          opening={opening}
+          start={start}
+          canStartNext={canStartNext}
+          workspace={workspace}
+          showReceipt={showReceipt}
+          newRows={newRows}
+        />
       )}
     </div>
-  );
-}
-
-function ReviewChanges({
-  cellar,
-  resume,
-  opening,
-  unavailable,
-  eligible,
-}: {
-  cellar: Cellar;
-  resume: (id: string) => Promise<void>;
-  opening: boolean;
-  unavailable: boolean;
-  eligible: ReadonlySet<string>;
-}) {
-  const { draft, edit } = cellar;
-  const staleCapture = cellar.stale && !cellar.refreshRequired ? draft.captureId : undefined;
-  return (
-    <>
-      {staleCapture !== undefined && !opening && (
-        <button
-          disabled={!!draft.upload}
-          onClick={() => {
-            void resume(staleCapture);
-          }}
-        >
-          Review latest choices
-        </button>
-      )}
-      {unavailable && staleCapture === undefined && (
-        <div role="alert">
-          Some selected bottles are no longer available.
-          <button
-            onClick={() => {
-              edit({
-                ...draft,
-                groups: draft.groups.map((g) => ({
-                  ...g,
-                  bottles: g.bottles.map((b) => ({
-                    ...b,
-                    selected: b.selected.filter((id) => eligible.has(id)),
-                  })),
-                })),
-              });
-            }}
-          >
-            Clear unavailable selections
-          </button>
-        </div>
-      )}
-    </>
   );
 }

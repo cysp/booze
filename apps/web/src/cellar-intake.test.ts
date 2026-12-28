@@ -6,6 +6,11 @@ import {
   part,
   fresh,
   repeat,
+  correctIdentity,
+  identify,
+  setAll,
+  split,
+  unfinished,
   restore,
   snapshot,
   type Workspace,
@@ -36,7 +41,7 @@ describe("physical additions", () => {
         beverage: null,
         bottles: [
           {
-            ...part(),
+            ...part("garage"),
             quantity: "2",
             source: {
               readingId: crypto.randomUUID(),
@@ -55,28 +60,32 @@ describe("physical additions", () => {
       },
     ]);
     expect(
-      repeat({
-        id: "x",
-        beverageId: "v",
-        volumeMl: 750,
-        position: "back",
-        bottleNumber: "9",
-        details: { lot: "lot" },
-        reserved: true,
-        opened: true,
-        status: "inStock",
-        locationId: "garage",
-        eligibleForAllocation: false,
-      }),
+      repeat(
+        [
+          {
+            id: "x",
+            beverageId: "v",
+            volumeMl: 750,
+            position: "back",
+            bottleNumber: "9",
+            details: { lot: "lot" },
+            reserved: true,
+            opened: true,
+            status: "inStock",
+            locationId: "garage",
+            eligibleForAllocation: false,
+          },
+        ],
+        "",
+      ),
     ).toEqual({
       ...fresh("garage"),
-      groups: [{ ...group(), beverage: "v", bottles: [{ ...part(), size: "750" }] }],
+      groups: [{ ...group(), beverage: "v", bottles: [{ ...part("garage"), size: "750" }] }],
     });
   });
-  it("sends one mixed claim with the correction", () => {
+  it("sends one mixed claim", () => {
     const draft = fresh();
     draft.captureId = crypto.randomUUID();
-    draft.note = "glare";
     draft.groups = ["4", "3", "2", "3"].map((quantity, i) => ({
       ...group(),
       bottles: [{ ...part(), quantity }],
@@ -94,7 +103,6 @@ describe("physical additions", () => {
         { type: "beverage", fields: { name: "Release 2" } },
         { type: "bottle", quantity: 2, fields: { beverageId: { created: 4 } } },
         { type: "bottle", quantity: 3, fields: { beverageId: null } },
-        { type: "note", fields: { text: "glare", evidence: { captureId: draft.captureId } } },
       ],
     });
   });
@@ -128,7 +136,7 @@ it("rechecks only the named choice made against a replaced photo", () => {
     version,
     evidenceIds: [version],
     groups: [
-      { ...group(), beverage: "wine", selectionVersion: version },
+      { ...group("garage"), beverage: "wine", selectionVersion: version },
       { ...group(), beverage: "other" },
       { ...group(), beverage: null },
     ],
@@ -186,14 +194,111 @@ it("keeps an uncertain reading request only while the selection and predecessor 
   ).toBeUndefined();
 });
 
-it("counts expanded quantities, a new release and a note toward the change limit", () => {
+it("counts expanded quantities, a new release toward the change limit", () => {
   const draft = fresh();
   draft.captureId = crypto.randomUUID();
-  draft.note = "Correction";
   draft.groups = [
-    { ...group(), beverage: "new", name: "Farm", bottles: [{ ...part(), quantity: "30" }] },
+    { ...group(), beverage: "new", name: "Farm", bottles: [{ ...part(), quantity: "31" }] },
   ];
-  expect(submitDraft(draft, workspace()).actions).toHaveLength(3);
+  expect(submitDraft(draft, workspace()).actions).toHaveLength(2);
   draft.groups.push({ ...group(), beverage: null });
   expect(() => submitDraft(draft, workspace())).toThrow(/32 changes/u);
+});
+
+it("keeps one choice for split rows and a grouped identification, independent of matching descriptions", () => {
+  const w = workspace();
+  const sample = {
+    id: "b1",
+    beverageId: null,
+    volumeMl: 500,
+    position: "top",
+    bottleNumber: null,
+    reserved: true,
+    status: "inStock" as const,
+    locationId: "bar",
+    eligibleForAllocation: false,
+  };
+  w.data.bottles = [sample, { ...sample, id: "b2" }];
+  const draft = fresh("garage");
+  expect(unfinished(draft)).toBe(false);
+  const rows = split([{ ...part("garage"), quantity: "6", size: "375" }], 0);
+  expect(rows.map((b) => [b.quantity, b.size, b.location])).toEqual([
+    ["5", "375", "garage"],
+    ["1", "375", "garage"],
+  ]);
+  const release = { ...identify(["b1", "b2"]), beverage: "new", name: "Farm", bottles: rows };
+  draft.groups = [release, { ...group("garage"), beverage: "new", name: "Farm" }];
+  const all = setAll(draft, "bar");
+  expect(all.groups.flatMap((g) => g.bottles.map((b) => b.location))).toEqual([
+    "bar",
+    "bar",
+    "bar",
+  ]);
+  expect(all.location).toBe("bar");
+  if (!rows[0] || !rows[1]) throw new Error();
+  Object.assign(rows[1], { quantity: "2", size: "750", location: "fridge" });
+  Object.assign(rows[0], { quantity: "4" });
+  expect(submitDraft(draft, w).actions).toMatchObject([
+    { type: "beverage", fields: { name: "Farm" } },
+    {
+      type: "bottle",
+      quantity: 4,
+      fields: { beverageId: { created: 0 }, locationId: "garage", netContent: { value: 375 } },
+    },
+    {
+      type: "bottle",
+      quantity: 2,
+      fields: { beverageId: { created: 0 }, locationId: "fridge", netContent: { value: 750 } },
+    },
+    {
+      kind: "update",
+      ids: ["b1", "b2"],
+      fields: { beverageId: { created: 0 }, expectedBeverageId: null },
+    },
+    { type: "beverage", fields: { name: "Farm" } },
+    { type: "bottle", fields: { beverageId: { created: 4 }, locationId: "garage" } },
+  ]);
+  draft.groups.push({ ...identify(["b2"]), beverage: "wine" });
+  expect(() => submitDraft(draft, w)).toThrow(/unavailable/u);
+  draft.groups.pop();
+  draft.groups.push({ ...group(), beverage: "wine", bottles: [{ ...part(), quantity: "0" }] });
+  expect(() => submitDraft(draft, w)).toThrow(/quantity/u);
+});
+
+it("copies only unambiguous shared facts and pins the assignment on corrections", () => {
+  const w = workspace();
+  const b = {
+    id: "x",
+    beverageId: "wine",
+    volumeMl: 750,
+    position: "left",
+    bottleNumber: "9",
+    reserved: true,
+    status: "inStock" as const,
+    locationId: "garage",
+    eligibleForAllocation: false,
+  };
+  w.data.bottles = [b];
+  expect(
+    repeat([b, { ...b, id: "other", volumeMl: 375, locationId: "another" }], "bar"),
+  ).toMatchObject({
+    location: "bar",
+    groups: [{ beverage: "wine", bottles: [{ quantity: "1", location: "bar", size: "" }] }],
+  });
+  const d = correctIdentity(b, "bar");
+  expect(() => submitDraft(d, w)).toThrow(/different/u);
+  const [g] = d.groups;
+  if (!g) throw new Error();
+  g.beverage = null;
+  expect(submitDraft(d, w).actions).toEqual([
+    {
+      type: "bottle",
+      kind: "update",
+      ids: ["x"],
+      selection: "identified",
+      fields: { beverageId: null, expectedBeverageId: "wine" },
+    },
+  ]);
+  w.data.bottles = [{ ...b, beverageId: "changed" }];
+  expect(() => submitDraft(d, w)).toThrow(/unavailable/u);
 });

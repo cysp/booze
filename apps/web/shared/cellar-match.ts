@@ -99,22 +99,26 @@ function observed(subject: Subject, label: Label) {
 }
 
 const volumes = /\b(\d+(?:[.,]\d+)?)\s*(ml|cl|l)\b/giu;
+function millilitres(amount: string, unit = "ml") {
+  const scale = unit.toLowerCase() === "ml" ? 1 : unit.toLowerCase() === "cl" ? 10 : 1000;
+  return Number(amount.replace(",", ".")) * scale;
+}
 function printedVolume(
   views: Label["raw_text_by_image"],
   field: NonNullable<Label["fields"]>["bottleVolumeMl"],
 ) {
-  const ml = field?.value?.trim().replace(/\s*ml$/iu, "") ?? "";
-  if (field?.notes.length !== 0 || !/^[1-9]\d*$/u.test(ml) || !Number.isSafeInteger(Number(ml)))
-    return null;
+  const match = field?.value?.trim().match(/^(\d+(?:[.,]\d+)?)\s*(ml|cl|l)?$/iu);
+  if (match?.[1] === undefined || field?.notes.length !== 0) return null;
+  const ml = millilitres(match[1], match[2]);
+  if (ml <= 0 || !Number.isSafeInteger(ml)) return null;
   let printed = false;
   for (const view of views) {
     for (const [, amount, unit] of view.text.matchAll(volumes)) {
-      const scale = unit?.toLowerCase() === "ml" ? 1 : unit?.toLowerCase() === "cl" ? 10 : 1000;
-      if (Number(amount?.replace(",", ".")) * scale !== Number(ml)) return null;
+      if (amount === undefined || millilitres(amount, unit) !== ml) return null;
       printed = true;
     }
   }
-  return printed ? Number(ml) : null;
+  return printed ? ml : null;
 }
 
 function vintageLines(text: string) {
@@ -363,10 +367,10 @@ export type Guidance = {
   compare?: Beverage;
   search?: string;
   repeat: Beverage | undefined;
-  field: "designation" | "edition" | "vintage" | undefined;
-  options: { id: string; value: string }[];
+  alternatives: Beverage[];
+  vintages?: Map<string, Beverage[]>;
 };
-const none: Guidance = { repeat: undefined, field: undefined, options: [] };
+const none: Guidance = { repeat: undefined, alternatives: [] };
 
 // A specific comparison must survive the same search the owner would see.
 // Search can withhold a proposed ID, never supply one or establish a repeat.
@@ -431,36 +435,15 @@ export function guidance(
       : { ...none, repeat: only, supportingView: view };
   }
   if (corrected || !cited.some((r) => contains(wording(r.text), name))) return none;
-  return question(possible, name, label);
+  if (facts.mixed || possible.length < 2) return none;
+  return choices(possible, label);
 }
-function question(siblings: readonly Beverage[], name: string, label: Label): Guidance {
-  // Do not ask about a subset while an incomplete or different product remains possible.
-  if (
-    siblings.length < 2 ||
-    siblings.length > 3 ||
-    (label.subjects?.length ?? 1) > 1 ||
-    siblings.some((v) => wording(v.name) !== name) ||
-    new Set(siblings.map((v) => wording(v.details?.brand ?? ""))).size !== 1
-  )
-    return none;
-  for (const field of ["designation", "edition", "vintage"] as const) {
-    if (field === "vintage" && (label.fields?.vintage.value ?? "") !== "") continue;
-    const options = siblings.flatMap((b) => {
-      const value = b.details?.[field];
-      return value === undefined ? [] : [{ id: b.id, value: String(value) }];
-    });
-    if (
-      options.length === siblings.length &&
-      new Set(options.map((o) => wording(o.value))).size === options.length &&
-      !label.raw_text_by_image.some((r) =>
-        options.some((o) => contains(wording(r.text), wording(o.value))),
-      )
-    )
-      return {
-        field,
-        options: options.toSorted((a, b) => a.value.localeCompare(b.value)),
-        repeat: undefined,
-      };
-  }
-  return none;
+
+function choices(possible: Beverage[], label: Label): Guidance {
+  // Limit side-by-side descriptions, but consider every candidate before
+  // asking for a year. An undated sibling must stay in the comparison.
+  const choice = { ...none, alternatives: possible.length <= 3 ? possible : [] };
+  if ((label.fields?.vintage.value ?? "") !== "") return choice;
+  const vintages = Map.groupBy(possible, (row) => String(row.details?.vintage ?? ""));
+  return vintages.size > 1 && !vintages.has("") ? { ...choice, vintages } : choice;
 }
