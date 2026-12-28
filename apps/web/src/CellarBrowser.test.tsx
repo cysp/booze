@@ -10,6 +10,7 @@ import {
   part,
   distinguish,
   fresh,
+  newBeverage,
   group,
   identify,
   type Beverage,
@@ -237,7 +238,7 @@ test("a literal title cannot impersonate the empty identity prompt", async () =>
   expect(screen.getByRole("option", { name: "Choose a beverage" })).toHaveProperty("value", "");
   expect(
     screen.getByRole("option", { name: "Choose a beverage · Catalogue prompt" }),
-  ).toHaveProperty("value", "prompt");
+  ).toHaveProperty("value", "id:prompt");
 });
 
 test("literal separators and catalogue suffixes cannot impersonate stock or correction labels", async () => {
@@ -255,11 +256,11 @@ test("literal separators and catalogue suffixes cannot impersonate stock or corr
   fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
   expect(screen.getByRole("option", { name: "Red Hill · · Catalogue printed (1)" })).toHaveProperty(
     "value",
-    "printed",
+    "id:printed",
   );
   expect(screen.getByRole("option", { name: "Unidentified · Catalogue unknown" })).toHaveProperty(
     "value",
-    "unknown",
+    "id:unknown",
   );
 });
 
@@ -276,10 +277,10 @@ test("stock and corrections distinguish a vintage printed in the name from a str
     "bottle_dated",
   );
   fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
-  expect(screen.getByLabelText("Correct identity")).toHaveProperty("value", "dated");
+  expect(screen.getByLabelText("Correct identity")).toHaveProperty("value", "id:dated");
   expect(screen.getByRole("option", { name: "Red 2021 · Hill" })).toHaveProperty(
     "value",
-    "printed",
+    "id:printed",
   );
 });
 
@@ -354,7 +355,7 @@ test("a remembered location opens Stock, while an explicit location edit resumes
   await screen.findByRole("heading", { name: "Stock" });
   fireEvent.click(screen.getByRole("button", { name: "Add bottles" }));
   const location = screen.getByRole("combobox", { name: "Location" });
-  expect(location).toHaveProperty("value", "bar");
+  expect(location).toHaveProperty("value", "id:bar");
   fireEvent.change(location, { target: { value: "" } });
   page.unmount();
   render(<CellarBrowser request={request} />);
@@ -417,7 +418,7 @@ test("one release shows a location breakdown and chooses an exact bottle from th
   screen.getByText("1 bottle");
   fireEvent.click(screen.getByRole("button", { name: /Pinot Noir\s2021/u }));
   fireEvent.click(screen.getByRole("button", { name: "Add more" }));
-  expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "shelf");
+  expect(screen.getByRole("combobox", { name: "Location" })).toHaveProperty("value", "id:shelf");
   screen.getByRole("option", { name: "North Ridge · Pinot Noir · 2021" });
 });
 
@@ -612,7 +613,7 @@ test("a competing addition leaves an unidentified draft waiting for a real ident
   fireEvent.click(first);
   const identifyButton = screen.getByRole("button", { name: "Identify 1 bottle" });
   expect(identifyButton).toHaveProperty("disabled", true);
-  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "wine" } });
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "id:wine" } });
   expect(identifyButton).toHaveProperty("disabled", false);
 });
 
@@ -704,9 +705,9 @@ test("retains a distinguishable choice through search and confirms the selected 
   const search = screen.getByLabelText("Search catalogue");
   fireEvent.change(search, { target: { value: "rhone" } });
   const identity = screen.getByRole("combobox", { name: "Identity" });
-  fireEvent.change(identity, { target: { value: "rhone" } });
+  fireEvent.change(identity, { target: { value: "id:rhone" } });
   fireEvent.change(search, { target: { value: "bordeaux" } });
-  expect(identity).toHaveProperty("value", "rhone");
+  expect(identity).toHaveProperty("value", "id:rhone");
   screen.getByRole("option", { name: /Rhône · Syrah/u });
   screen.getByRole("option", { name: /Bordeaux · Merlot/u });
   screen.getByText(/1 × Reserve · 2021 · Rhône/u);
@@ -715,9 +716,9 @@ test("retains a distinguishable choice through search and confirms the selected 
   expect(save).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "Keep selection" }));
   expect(save).toHaveProperty("disabled", false);
-  expect(identity).toHaveProperty("value", "rhone");
+  expect(identity).toHaveProperty("value", "id:rhone");
   fireEvent.change(search, { target: { value: "bordeaux" } });
-  fireEvent.change(identity, { target: { value: "bordeaux" } });
+  fireEvent.change(identity, { target: { value: "id:bordeaux" } });
   expect(save).toHaveProperty("disabled", false);
   screen.getByText(/1 × Reserve · 2021 · Bordeaux/u);
 });
@@ -747,7 +748,7 @@ test("reopening keeps the local identity and requires clearing targets assigned 
     "disabled",
     false,
   );
-  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "wine");
+  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "id:wine");
 });
 
 test("withdrawn views allow identification without offering an impossible reread", async () => {
@@ -987,7 +988,7 @@ test("a possible release needs one explicit choice before the ordinary six-pack 
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "Use this beverage" }));
-  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "red");
+  expect(screen.getByLabelText("Identity")).toHaveProperty("value", "id:red");
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);
   expect(plan()[0]).toMatchObject({
     type: "bottle",
@@ -1073,7 +1074,7 @@ test.each(["ambiguous", "undated"] as const)(
     fireEvent.click(screen.getByRole("button", { name: "Compare catalogue" }));
     expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
     if (scenario === "ambiguous")
-      expect(screen.getByRole("option", { name: /Reserve/u })).toHaveProperty("value", "other");
+      expect(screen.getByRole("option", { name: /Reserve/u })).toHaveProperty("value", "id:other");
   },
 );
 
@@ -1084,7 +1085,7 @@ test("a sole search hit stays manual and choosing new from the filtered list kee
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "");
   expect(screen.queryByRole("option", { name: /2019/u })).toBeNull();
   expect(screen.queryByRole("option", { name: /North/u })).toBeNull();
-  expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "red");
+  expect(screen.getByRole("option", { name: /2020/u })).toHaveProperty("value", "id:red");
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
   expect(plan()).toMatchObject([
     {
@@ -1188,7 +1189,7 @@ test("reset an edited identity before applying a new subject to the six-pack", a
     groups: [
       {
         ...group(),
-        beverage: "new",
+        beverage: newBeverage,
         name: "Old Red",
         brand: "Old",
         edition: "Old Reserve",
@@ -1270,7 +1271,7 @@ test("mixed identification offers one assignment per bottle and moves exact IDs"
   };
   const groups = ids.map((id, i) => ({
     ...group(),
-    beverage: "new",
+    beverage: newBeverage,
     name: "Wine " + i,
     bottles: [],
     existing: { expectedBeverageId: null, selected: [id] },
@@ -1429,7 +1430,7 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
       },
     ],
   });
-  expect(screen.getByLabelText("Location")).toHaveProperty("value", "bar");
+  expect(screen.getByLabelText("Location")).toHaveProperty("value", "id:bar");
   fireEvent.click(screen.getByRole("button", { name: "Stock" }));
   await screen.findByText("Added 6 · Bar · Stock unavailable");
   expect(reads).toBe(2);
@@ -1447,7 +1448,7 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
     groups: [
       {
         ...group(),
-        beverage: "new",
+        beverage: newBeverage,
         name: "Farm",
         bottles: [
           { ...part("bar"), quantity: "4", size: "375" },
@@ -1566,7 +1567,7 @@ test("expiry leaves manual choices usable and asks only about the photo-dependen
       { ...group(), beverage: "wine", selectionVersion: version },
       {
         ...group(),
-        beverage: "new",
+        beverage: newBeverage,
         name: "Manual choice",
         bottles: [{ ...part(), quantity: "5" }],
       },
@@ -1642,7 +1643,7 @@ test("a stale restored draft survives expiry and still requires stock review", a
     ...fresh(),
     captureId,
     temporary: true,
-    groups: [{ ...group(), beverage: "new", name: "Manually recorded" }],
+    groups: [{ ...group(), beverage: newBeverage, name: "Manually recorded" }],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r0", draft }));
   render(
@@ -1727,7 +1728,7 @@ test.each([
       groups: [
         {
           ...group(),
-          beverage: "new",
+          beverage: newBeverage,
           name: "Farm Red",
 
           bottles: [],
@@ -1893,7 +1894,7 @@ test.each(["corrected", "failed"] as const)(
     expect(screen.queryByRole("button", { name: "Choose existing" })).toBeNull();
     expect(screen.queryByText(/In your catalogue/u)).toBeNull();
     fireEvent.change(screen.getByRole("combobox", { name: "Identity" }), {
-      target: { value: "red" },
+      target: { value: "id:red" },
     });
     expect(screen.getByRole("button", { name: "Add 1 bottle" })).toHaveProperty("disabled", false);
   },
@@ -1935,7 +1936,7 @@ test("the next entry stays editable during a catalogue refresh, then reuses the 
   );
   await screen.findByRole("option", { name: "Fresh" });
   expect(quantity.value).toBe("2");
-  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "release" } });
+  fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "id:release" } });
   fireEvent.click(screen.getByRole("button", { name: "Add 2 bottles" }));
   await screen.findByText("Added 2 · Unplaced");
   expect(requests).toMatchObject([
@@ -2062,7 +2063,7 @@ test("Keep leaves Find open and the same reading offers an explicit size only on
   expect(restore(workspace, key).draft.groups).toMatchObject([
     { beverage: "wine", bottles: [{ quantity: "2", size: "375" }] },
     {
-      beverage: "new",
+      beverage: newBeverage,
       name: "Farm Red",
       vintage: "2021",
       bottles: [{ quantity: "1", size: "750", source: { readingId } }],
@@ -2070,4 +2071,68 @@ test("Keep leaves Find open and the same reading offers an explicit size only on
   ]);
   expect(reads).toBe(1);
   expect(posts).toEqual([{ captureId: id, version, evidenceIds: [version], readingId }]);
+});
+
+test.each(["new", "unidentified", "id:new", "id:unidentified", "  id:●  "])(
+  "Correct identity assigns the exact opaque catalogue ID %j after resuming",
+  async (id) => {
+    const original = workspace.data.bottles[0];
+    if (!original) throw new Error();
+    const data = {
+      ...workspace.data,
+      bottles: [original],
+      beverages: [...workspace.data.beverages, { id, name: "Other bottle", details: null }],
+    };
+    const writes: CellarChange[] = [];
+    const send: typeof fetch = async (_, init) => {
+      if (typeof init?.body === "string") {
+        writes.push(cellarWrite.parse(JSON.parse(init.body)));
+        return Response.json({ revision: "changed", results: [{ updated: [0] }] });
+      }
+      return Response.json({ ...workspace, data });
+    };
+    const page = render(<CellarBrowser request={send} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Rosé/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Correct identity" }));
+    const option = screen.getByRole<HTMLOptionElement>("option", { name: "Other bottle" });
+    fireEvent.change(screen.getByLabelText("Correct identity"), {
+      target: { value: option.value },
+    });
+    page.unmount();
+    render(<CellarBrowser request={send} />);
+    const save = await screen.findByRole("button", { name: "Save identity" });
+    expect(save).toHaveProperty("disabled", false);
+    fireEvent.click(save);
+    expect(writes).toMatchObject([
+      {
+        actions: [
+          {
+            kind: "update",
+            type: "bottle",
+            ids: [original.id],
+            fields: { expectedBeverageId: "wine", beverageId: id },
+          },
+        ],
+      },
+    ]);
+  },
+);
+
+test("Set all distinguishes different destinations from a location whose opaque ID is mixed", async () => {
+  const draft = { ...fresh("bar"), groups: [group("bar"), group("")] };
+  sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
+  const data = {
+    ...workspace.data,
+    locations: [...workspace.data.locations, { id: "mixed", name: "Fridge" }],
+  };
+  render(<CellarBrowser request={async () => Response.json({ ...workspace, data })} />);
+  const chooser = await screen.findByRole("combobox", { name: "Set all" });
+  if (!(chooser instanceof HTMLSelectElement)) throw new TypeError();
+  const option = Array.from(chooser.options).find((item) => item.textContent === "Fridge");
+  if (!option) throw new Error();
+  expect(option.value).not.toBe(chooser.value);
+  fireEvent.change(chooser, { target: { value: option.value } });
+  const stored = restore(workspace, key).draft;
+  expect(stored.location).toBe("mixed");
+  expect(stored.groups.map((g) => g.bottles[0]?.location)).toEqual(["mixed", "mixed"]);
 });

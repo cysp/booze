@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { cleanup, fixture, files, pngs, skipReading } from "./cellar-media-support.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
-import { submitDraft, fresh, group, snapshot } from "../src/cellar-intake.ts";
+import { submitDraft, fresh, group, newBeverage, snapshot } from "../src/cellar-intake.ts";
 import { createdIds } from "./d1-support.ts";
 import { ChangeError, writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
@@ -20,7 +20,7 @@ await test("two owner-entered releases guide the next front without seeding an i
   draft.groups = ["2020", "2021"].map((vintage) => ({
     ...group(),
     bottles: [{ quantity: "3", size: "", location: "" }],
-    beverage: "new",
+    beverage: newBeverage,
     name: "Farm Red",
     vintage,
   }));
