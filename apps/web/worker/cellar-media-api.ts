@@ -22,7 +22,7 @@ import {
   viewPhoto,
   type MediaContext,
 } from "./cellar-media.ts";
-import { cellarReader } from "./cellar-reader.ts";
+import { browserScope, cellarReader } from "./cellar-reader.ts";
 
 export type MediaBindings = {
   IMAGE_BUCKET?: R2Bucket;
@@ -67,7 +67,11 @@ export function registerPhotoView(server: McpServer, ctx: MediaContext): void {
   );
 }
 
-export async function mediaRequest(ctx: Media, request: Request): Promise<Response> {
+export async function mediaRequest(
+  ctx: Media,
+  request: Request,
+  readOnly = false,
+): Promise<Response> {
   if (request.method === "POST") {
     if (request.headers.get("content-type")?.split(";")[0] === "application/json") {
       const input = z
@@ -86,14 +90,16 @@ export async function mediaRequest(ctx: Media, request: Request): Promise<Respon
   if (params.has("photoId"))
     return Response.json(await removalImpact(ctx, z.uuid().parse(params.get("photoId"))));
   if (params.has("captureId"))
-    return Response.json(
-      await captureReview(
+    return Response.json({
+      scope: await browserScope(ctx.scope),
+      readOnly: readOnly || undefined,
+      ...(await captureReview(
         ctx,
         { captureId: z.uuid().parse(params.get("captureId")) },
         undefined,
         true,
-      ),
-    );
+      )),
+    });
   if (params.has("uploadId"))
     return Response.json(await receipt(ctx, z.uuid().parse(params.get("uploadId"))));
   if (params.has("readingId"))

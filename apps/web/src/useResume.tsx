@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { reopen, type Draft } from "./cellar-intake.ts";
-import { loadReview, type Cellar } from "./useCellar.ts";
+import { loadReview, sameWorkspace, type Cellar } from "./useCellar.ts";
 
 export function useResume(
   cellar: Cellar,
   start: (next: Draft) => void,
-  query?: string,
+  linked?: string,
 ): { resume: (id: string) => Promise<void>; notice: React.ReactElement | null; blocked: boolean } {
   const [loading, setLoading] = useState(false);
 
@@ -17,6 +17,12 @@ export function useResume(
     },
     [],
   );
+  const openLinked = useEffectEvent((id: string) => {
+    void resume(id);
+  });
+  useEffect(() => {
+    if (linked !== undefined) openLinked(linked);
+  }, [linked]);
   async function resume(id: string) {
     if (loading || cellar.uploading) return;
     if (cellar.draft.upload) {
@@ -30,15 +36,16 @@ export function useResume(
     try {
       const body = await loadReview(request, id, controller.signal);
       if (controller.signal.aborted) return;
-      if (body.revision !== cellar.workspace.revision) {
-        await cellar.refresh(query);
+      if (!sameWorkspace(cellar.workspace, body)) {
+        await cellar.refresh();
         cellar.setMessage("Cellar changed. Reopen the latest review.");
         return;
       }
-      if (body.result.requiresSelection)
+      cellar.setCapture(body.data);
+      if (body.data.requiresSelection)
         cellar.setMessage("Review retained photos before replacing the selection.");
       if (id === cellar.draft.captureId) cellar.review();
-      start(reopen(cellar.draft, body.result));
+      start(reopen(cellar.draft, body.data));
     } catch (error) {
       if (!controller.signal.aborted && !cellar.recoverMissing(error, id))
         cellar.setMessage(

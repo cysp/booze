@@ -406,6 +406,22 @@ nav,
 .stock-row + .stock-row {
   border-top: 1px solid var(--rule);
 }
+.stock-list:has(.stock-repeat) {
+  --repeat-width: 6.5rem;
+}
+.stock-list:has(.stock-repeat) .stock-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr var(--repeat-width);
+}
+.personal .stock-repeat {
+  min-width: 0;
+  width: auto;
+  margin: 0 8px 0 0;
+  padding-inline: 6px;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
 .personal .stock-summary,
 .stock-columns {
   width: 100%;
@@ -424,6 +440,7 @@ nav,
   font-size: 0.83rem;
   font-weight: 600;
   padding-block: 11px;
+  padding-right: calc(18px + var(--repeat-width, 0px));
   border-bottom: 1px solid var(--rule);
 }
 .stock-columns :last-child {
@@ -465,6 +482,7 @@ nav,
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .stock-detail {
+  grid-column: 1 / -1;
   padding: 12px 18px 20px;
 }
 .personal .more-stock {
@@ -502,6 +520,9 @@ nav,
   }
   .stock-columns {
     display: none;
+  }
+  .stock-list:has(.stock-repeat) {
+    --repeat-width: min(5.75rem, 30%);
   }
   .personal .stock-summary {
     grid-template-columns: 1fr minmax(32px, auto) 16px;

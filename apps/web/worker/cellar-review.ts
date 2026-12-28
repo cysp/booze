@@ -170,7 +170,7 @@ async function reviewState(
     throw new ChangeError("unavailable");
   const [detail, corrections] = await Promise.all([
     current && (!browser || !choice) ? reviewReading(ctx, current.id) : undefined,
-    browser ? [] : reviewNotes(ctx, id),
+    reviewNotes(ctx, id),
   ]);
   const views = availableViews(photos, choice, detail);
   let reading;

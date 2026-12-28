@@ -9,7 +9,6 @@ const workspace: Workspace = {
     beverages: [],
     locations: [],
     bottles: [],
-    annotations: [],
     readings: [],
     assessments: [],
     evidence: [],

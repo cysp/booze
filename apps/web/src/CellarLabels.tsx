@@ -48,9 +48,9 @@ const readingSchema = z.object({
     .optional(),
 });
 type Review = z.infer<typeof readingSchema>;
-function useReading({ draft, request, workspace, refreshRequired }: Cellar) {
+function useReading({ draft, request, workspace, refreshRequired }: Cellar, loading: boolean) {
   const readingId =
-    refreshRequired || draft.requiresSelection === true ? undefined : draft.readingId;
+    loading || refreshRequired || draft.requiresSelection === true ? undefined : draft.readingId;
   const orderedViews = draft.evidenceIds.join();
   const [detail, setDetail] = useState<{
     workspace: Cellar["workspace"];
@@ -255,7 +255,7 @@ function Capture({ cellar, cue }: { cellar: Cellar; cue: string | undefined }) {
   );
 }
 
-type CaptureNote = Extract<Cellar["workspace"]["data"]["annotations"][number], { kind: "note" }>;
+type CaptureNote = NonNullable<Cellar["capture"]>["corrections"][number];
 type LabelReview = ReturnType<typeof useReading> & {
   result: Review["result"];
   notes: CaptureNote[];
@@ -265,30 +265,22 @@ type LabelReview = ReturnType<typeof useReading> & {
 };
 export function useLabelReview(
   cellar: Cellar,
-  annotations: Cellar["workspace"]["data"]["annotations"] | undefined,
+  corrections: CaptureNote[] | undefined,
+  loading: boolean,
+  recorded: boolean,
 ): LabelReview {
-  const status = useReading(cellar);
+  const status = useReading(cellar, loading);
   const { reading } = status;
   const result = reading?.current === true ? reading.result : undefined;
   const { beverages } = cellar.workspace.data;
-  const { captureId, find, groups } = cellar.draft;
-  const notes = useMemo(
-    () =>
-      captureId === undefined || !annotations
-        ? []
-        : annotations.filter(
-            (a): a is CaptureNote =>
-              a.current && a.kind === "note" && a.body.evidence?.captureId === captureId,
-          ),
-    [annotations, captureId],
-  );
+  const { find, groups } = cellar.draft;
   // Explicit choices, including edits to a new beverage, take precedence over a reading.
   const current = groups[cellar.draft.active];
-  const settled = !find && current?.beverage !== "";
-  const corrected = !annotations || notes.length > 0;
+  const settled = recorded || (!find && current?.beverage !== "");
+  const corrected = !corrections || corrections.length > 0;
   const choices = useMemo(
     () =>
-      settled || !annotations
+      settled || !corrections
         ? []
         : (result?.subjects?.map((s) => {
             const choice = guidance(s, result, beverages, corrected);
@@ -296,7 +288,7 @@ export function useLabelReview(
             const matches = searchFor(s.name);
             return { ...choice, search: beverages.some((v) => matches(v)) ? s.name : "" };
           }) ?? []),
-    [settled, annotations, result, beverages, corrected, find],
+    [settled, corrections, result, beverages, corrected, find],
   );
   const suggestion = useMemo(
     () => (result && !corrected ? labelSuggestion(result) : undefined),
@@ -307,7 +299,14 @@ export function useLabelReview(
       ? undefined
       : { name: suggestion?.name ?? subject.name, vintage: suggestion?.vintage };
   }
-  return { ...status, result, choices, notes, volumeMl: suggestion?.volumeMl, description };
+  return {
+    ...status,
+    result,
+    choices,
+    notes: corrections ?? [],
+    volumeMl: suggestion?.volumeMl,
+    description,
+  };
 }
 
 function vintageComparison({ draft, edit }: Cellar, { result, choices }: LabelReview) {
@@ -353,7 +352,9 @@ export function CellarLabels({
   review,
   findMatches,
   claimed,
+  readOnly,
 }: {
+  readOnly: boolean;
   claimed: boolean;
   cellar: Cellar;
   review: LabelReview;
@@ -414,7 +415,7 @@ export function CellarLabels({
     };
     edit({ ...draft, groups: draft.groups.with(draft.active, next) });
   }
-  const capture = !cellar.refreshRequired && (
+  const capture = !cellar.refreshRequired && !readOnly && (
     <>
       <small>
         Recognition sends the selected views to Gemini via Cloudflare AI Gateway and OpenRouter. New
@@ -505,9 +506,11 @@ export function CellarLabels({
             </div>
           )}
           {notes.map((a) => (
-            <p key={a.id}>Note · {a.body.text}</p>
+            <p key={a.id}>Note · {a.text}</p>
           ))}
-          <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
+          {!readOnly && (
+            <ReviewActions cellar={cellar} reading={reading} disconnected={disconnected} />
+          )}
           <details className="photo-options" key={draft.captureId} open={!optional}>
             <summary>{optional ? "Photos, retakes and transcription" : "Label photos"}</summary>
             <div className="images">
@@ -654,23 +657,15 @@ function UploadChoices({
   }
   return (
     <div className="actions">
-      {competing === undefined ? (
-        <button
-          onClick={() => {
-            void photos(draft);
-          }}
-        >
-          Retry upload
-        </button>
-      ) : (
+      {competing?.reviewed === true ? (
         <>
           <p>
-            Review the latest views below. You have {competing} unsent{" "}
-            {competing === 1 ? "photo" : "photos"}.
+            Review the latest views below. You have {competing.count} unsent{" "}
+            {competing.count === 1 ? "photo" : "photos"}.
           </p>
           {draft.evidenceIds.length > 0 &&
             draft.requiresSelection !== true &&
-            n + competing <= MAX_CAPTURE_FILES && (
+            n + competing.count <= MAX_CAPTURE_FILES && (
               <button
                 onClick={() => {
                   useFiles(true);
@@ -687,6 +682,14 @@ function UploadChoices({
             {mode === "skip" ? "Replace with my photos" : "Replace and read my photos"}
           </button>
         </>
+      ) : (
+        <button
+          onClick={() => {
+            void photos(draft);
+          }}
+        >
+          {competing ? "Refresh photos" : "Retry upload"}
+        </button>
       )}
       <button
         onClick={() => {
