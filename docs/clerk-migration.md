@@ -47,7 +47,7 @@
 
    For each client, check the actual request and consent screen before the owner authorises it. Require the assigned static ID, exact callback, S256, one matching resource and only `openid offline_access`. Stop for separate approval if any differ, including extra email or profile access, a URL client ID or a different registration method. Never record codes or tokens.
 
-   Request a fresh tool list from each client. Expect only `cellar.read` and `cellar.view_photo`. Compare the revision and in-stock count using `cellar.read` with `{"datasets":["bottles"],"code":"({bottles}) => bottles.filter(b => b.status === 'inStock').length"}`. View the known photo with `cellar.view_photo`. Confirm each grant supports refresh and that previous credentials cannot open the new cellar. Keep synthetic writes off production.
+   Request a fresh tool list from each client. Expect only `cellar.read` and `cellar.view_photo`. Compare the revision and in-stock count using `cellar.read` with `{"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}`. View the known photo with `cellar.view_photo`. Confirm each grant supports refresh and that previous credentials cannot open the new cellar. Keep synthetic writes off production.
 
    **Require the first Production read through the replacement hosted ChatGPT connection here, after step 3 disables `workers.dev` and while writes remain blocked.** If the read fails or its revision or in-stock count differs from the frozen baseline, [return to full closure](#stop-or-roll-back). A successful Codex read cannot substitute for this check.
 

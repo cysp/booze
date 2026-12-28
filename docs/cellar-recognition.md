@@ -8,6 +8,8 @@ The [shared reader](../apps/web/worker/bottle-ocr.ts) requests [Gemini 3.5 Flash
 
 The [Workflow](../apps/web/worker/cellar-reading-workflow.ts) disables automatic retries for the step that sends the photos and publishes the reading. A failed publication may already have incurred a model charge. Dispatch recovery and failure recording can retry independently. Reuse pending and completed readings. After a failure, the owner can explicitly retry the same views or enter details manually.
 
+The `cellar-labels-v3` request keeps printed barcodes and lot codes in transcription and omits those two structured fields. Existing readings and deliberate bottle facts retain them. Offline replay can verify matching on recorded outputs. Accuracy, latency and cost for the new schema require a separately authorised live comparison.
+
 The Worker derives the strict provider schema from the local validator, omitting `maxItems` because Gemini rejects the combined array limits. Local validation still enforces all limits. The 6,000-token ceiling and 120-second timeout are upper bounds. [Guided intake](guided-intake.md#comparing-explicit-facts) defines how the matcher uses uncertainty.
 
 For a comparison, capture the current request as the control. Check the selected route, supported parameters and current rates before approving inference. Use identical images, instructions, schema and catalogue for both arms. Record any necessary request differences. Score first views separately from additional views of the same bottle. Measure real cost per completed task, including failed attempts. Preserve earlier readings and checkpoint names.
