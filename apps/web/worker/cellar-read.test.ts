@@ -72,7 +72,12 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   assert.match(description, /Combine related counts, joins and checks in one query/u);
   assert.match(description, /currentStock has one row per bottle/u);
   assert.match(description, /opened and reserved booleans can both be true/u);
-  assert.match(description, /complete zero or empty result.*without a second query/u);
+  assert.match(
+    description,
+    /Report a complete answer, including zero or empty, without a second query/u,
+  );
+  assert.match(description, /If no bottle in scope is reserved, the answer is zero/u);
+  assert.doesNotMatch(description, /recover a request|receipt:requestId/iu);
   assert.ok(
     description.includes("purchases {id,purchase} and reservations {id,reservedFor} by bottle ID"),
   );
