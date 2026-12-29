@@ -1,8 +1,10 @@
-import { cellarEvidence as evidence } from "@chikachow/booze-db";
+import { cellarEvidence as evidence, cellarReadingJoins as joins } from "@chikachow/booze-db";
 import {
   authorisedReading,
   readingSelection,
   knownReadingInputs,
+  intactReadingInputs,
+  noReadingJoin,
   exactSelection,
   latestReading,
   nextSequence,
@@ -43,43 +45,79 @@ const intent = z
     temporarySince: z.string().nullable().optional(),
   })
   .partial({ version: true, predecessor: true });
-async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRequest>) {
+type ReadingRequest = z.infer<typeof readingRequest>;
+async function resumeReading(
+  { db, scope }: MediaContext,
+  input: ReadingRequest,
+  fingerprint: string,
+) {
+  const { captureId, version, predecessor, evidenceIds } = input;
+  const visible = inPersonalCellar(scope, evidence.siteId);
+  const fields = {
+    id: evidence.id,
+    source: evidence.source,
+    captureId: evidence.captureId,
+    version: sql<string>`json_extract(details_json,'$.version')`,
+    inputs: sql<string>`json_extract(details_json,'$.evidenceIds')`,
+    intact: intactReadingInputs.mapWith(Boolean),
+    pending:
+      sql`ready_at is null and withdrawn_at is null and json_extract(details_json,'$.failed') is null`.mapWith(
+        Boolean,
+      ),
+  };
+  // Bind a join and read the receipt in the same transaction. A request
+  // naming a pending reading must never become a paid retry after it fails.
+  const [, original, joined] = await db.batch([
+    db
+      .insert(joins)
+      .select(sql`
+      select site_id,${fingerprint},id,${predecessor} from cellar_evidence
+      where ${visible} and capture_id=${captureId} and source='reading' and ${latestReading}
+      and json_extract(details_json,'$.version')=${version}
+      and json_extract(details_json,'$.evidenceIds')=${JSON.stringify(evidenceIds)}
+      and json_extract(details_json,'$.failed') is not 1
+      and (id=${predecessor} or json_extract(details_json,'$.predecessor') is ${predecessor})
+      and (${predecessor} is null or exists(select 1 from cellar_evidence
+        where site_id=${scope.siteId} and id=${predecessor} and source='reading'))
+      and not exists(select 1 from cellar_evidence
+        where site_id=${scope.siteId} and request_fingerprint=${fingerprint})`)
+      .onConflictDoNothing(),
+    db
+      .select({
+        ...fields,
+        predecessor: sql<string | null>`json_extract(details_json,'$.predecessor')`,
+      })
+      .from(evidence)
+      .where(and(visible, eq(evidence.requestFingerprint, fingerprint), eq(evidence.ordinal, 0))),
+    db
+      .select({ ...fields, predecessor: joins.predecessor })
+      .from(joins)
+      .innerJoin(evidence, and(eq(evidence.siteId, joins.siteId), eq(evidence.id, joins.readingId)))
+      .where(and(visible, eq(joins.requestFingerprint, fingerprint))),
+  ]);
+  const row = original[0] ?? joined[0];
+  if (!row) return null;
+  if (
+    row.source !== "reading" ||
+    row.captureId !== input.captureId ||
+    row.version !== input.version ||
+    row.predecessor !== input.predecessor ||
+    row.inputs !== JSON.stringify(input.evidenceIds)
+  )
+    throw new ChangeError("retryConflict");
+  // A superseded attempt can still be acknowledged. Withdrawing a photo
+  // or expiring a lookup must not make its old reading accessible again.
+  if (!row.intact) throw new ChangeError("unavailable");
+  return row;
+}
+
+async function reserveReading(ctx: MediaContext, input: ReadingRequest) {
   const { db, scope } = ctx;
   const { siteId, userId: ownerId } = scope;
   const fingerprint = await additionFingerprint([ownerId, input.requestId]);
-  const find = async () =>
-    db
-      .select()
-      .from(evidence)
-      .where(
-        and(
-          inPersonalCellar(scope, evidence.siteId),
-          eq(evidence.requestFingerprint, fingerprint),
-          eq(evidence.ordinal, 0),
-        ),
-      )
-      .get();
-  const existing = await find();
-  if (existing) return { row: existing, replay: true };
   const { captureId, version, predecessor, evidenceIds } = input;
-  // A fresh request can join a pending or successful attempt. Only a
-  // failed predecessor admits a retry on the same ordered views.
-  const reusable = async () =>
-    db
-      .select()
-      .from(evidence)
-      .where(
-        and(
-          inPersonalCellar(scope, evidence.siteId),
-          eq(evidence.captureId, captureId),
-          eq(evidence.source, "reading"),
-          latestReading,
-          sql`json_extract(details_json,'$.version')=${version} and json_extract(details_json,'$.evidenceIds')=${JSON.stringify(evidenceIds)} and json_extract(details_json,'$.failed') is not 1`,
-        ),
-      )
-      .get();
-  const active = await reusable();
-  if (active) return { row: active, replay: false };
+  const existing = await resumeReading(ctx, input, fingerprint);
+  if (existing) return existing;
   const failed = sql`(select case when json_extract(details_json,'$.failed')=1 then id else 'active' end from cellar_evidence where site_id=${siteId} and capture_id=${captureId} and source='reading' and ${latestReading} limit 1)`;
   const details = JSON.stringify({ evidenceIds, ownerId, version, predecessor, temporary: true });
   // A lookup follows its photos' clock. When all views were already
@@ -89,12 +127,13 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
     and p.id in (select value from json_each(${JSON.stringify(evidenceIds)})))
     then coalesce((select json_extract(details_json,'$.temporarySince') from cellar_evidence
       where site_id=${siteId} and id=${predecessor}),CURRENT_TIMESTAMP) end`;
+  const id = crypto.randomUUID();
   try {
     await db.batch([
       cellarPermissionGuard(
         db,
         scope,
-        sql`${exactSelection(siteId, captureId, version, evidenceIds)} and ${failed} is ${predecessor}`,
+        sql`${exactSelection(siteId, captureId, version, evidenceIds)} and ${failed} is ${predecessor} and ${noReadingJoin(siteId, fingerprint)}`,
       ),
       // Expiry of the retry must not put its failed predecessor back in use.
       db
@@ -104,6 +143,7 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
           sql`site_id=${siteId} and capture_id=${captureId} and id=${predecessor} and source='reading'`,
         ),
       db.insert(evidence).values({
+        id,
         siteId,
         source: "reading",
         captureId,
@@ -114,13 +154,11 @@ async function reserveReading(ctx: MediaContext, input: z.infer<typeof readingRe
       }),
     ]);
   } catch {
-    if (!(await find())) {
-      const winner = await reusable();
-      if (winner) return { row: winner, replay: false };
-      throw new ChangeError("stale");
-    }
+    const winner = await resumeReading(ctx, input, fingerprint);
+    if (winner) return winner;
+    throw new ChangeError("stale");
   }
-  return { row: await find(), replay: true };
+  return { id, pending: true };
 }
 
 type DispatchContext = MediaContext & { defer?: (task: Promise<void>) => boolean };
@@ -145,20 +183,9 @@ export async function requestReading(
   workflow: ReadingWorkflow,
   input: z.infer<typeof readingRequest>,
 ): Promise<{ captureId: string; readingId: string }> {
-  const { row, replay } = await reserveReading(ctx, input);
-  if (!row || row.captureId === null || row.detailsJson === null || row.withdrawnAt !== null)
-    throw new ChangeError("unavailable");
-  if (row.source !== "reading") throw new ChangeError("retryConflict");
-  const prior = intent.parse(JSON.parse(row.detailsJson));
-  if (
-    row.captureId !== input.captureId ||
-    prior.version !== input.version ||
-    (replay && prior.predecessor !== input.predecessor) ||
-    JSON.stringify(prior.evidenceIds) !== JSON.stringify(input.evidenceIds)
-  )
-    throw new ChangeError("retryConflict");
-  if (row.readyAt === null) await dispatch(ctx, workflow, row.id);
-  return { captureId: row.captureId, readingId: row.id };
+  const row = await reserveReading(ctx, input);
+  if (row.pending) await dispatch(ctx, workflow, row.id);
+  return { captureId: input.captureId, readingId: row.id };
 }
 
 // The row is the launch intent. Reconcile only unacknowledged starts,
