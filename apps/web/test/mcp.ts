@@ -7,16 +7,38 @@ const reply = z.object({
   isError: z.boolean().optional(),
 });
 
-// Each call starts a new MCP session. No browser cookies or Codex installation.
-async function session<T>(url: URL, user: string, run: (client: Client) => Promise<T>): Promise<T> {
+// Start a fresh client each time so cached negotiation cannot hide a fallback.
+async function session<T>(
+  url: URL,
+  user: string,
+  mode: "auto" | "legacy",
+  method: "tools/list" | "tools/call",
+  run: (client: Client) => Promise<T>,
+): Promise<T> {
   assert.equal(url.origin, "http://127.0.0.1:" + url.port);
 
-  const client = new Client({ name: "cellar-test", version: "1" });
+  const client = new Client(
+    { name: "cellar-test", version: "1" },
+    { versionNegotiation: { mode } },
+  );
+  const methods: (string | null)[] = [];
   try {
     await client.connect(
-      new StreamableHTTPClientTransport(url, { requestInit: { headers: { "x-dev-user": user } } }),
+      new StreamableHTTPClientTransport(url, {
+        requestInit: { headers: { "x-dev-user": user } },
+        fetch: async (target, init) => {
+          methods.push(new Headers(init?.headers).get("Mcp-Method"));
+          return fetch(target, init);
+        },
+      }),
     );
-    return await run(client);
+    assert.equal(
+      client.getNegotiatedProtocolVersion(),
+      mode === "auto" ? "2026-07-28" : "2025-11-25",
+    );
+    const result = await run(client);
+    if (mode === "auto") assert.deepEqual(methods, ["server/discover", method]);
+    return result;
   } finally {
     await client.close();
   }
@@ -27,15 +49,23 @@ export async function mcpCall(
   user: string,
   name: string,
   args: object,
+  mode: "auto" | "legacy" = "auto",
 ): Promise<z.infer<typeof reply>> {
-  return session(url, user, async (client) =>
+  return session(url, user, mode, "tools/call", async (client) =>
     reply.parse(await client.callTool({ name, arguments: { ...args } })),
   );
 }
 
+async function discover(client: Client) {
+  return { instructions: client.getInstructions(), result: await client.listTools() };
+}
+
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export async function checkDiscovery(url: URL, user: string): Promise<void> {
-  const result = await session(url, user, async (client) => client.listTools());
+  const { instructions, result } = await session(url, user, "auto", "tools/list", discover);
+  const legacy = await session(url, user, "legacy", "tools/list", discover);
+  assert.equal(instructions, legacy.instructions);
+  assert.deepEqual(result.tools, legacy.result.tools);
   const inputs = Object.fromEntries(result.tools.map((t) => [t.name, t.inputSchema]));
   const writes = [
     "cellar.annotate",

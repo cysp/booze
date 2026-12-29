@@ -219,6 +219,11 @@ async function oneSave(
     const replay = await save();
     assert.deepEqual(snapshot(), saved);
     assert.deepEqual(replay, initial);
+    if (client === "mcp") {
+      const legacy = await mcpCall(url, owner, "cellar.register_bottles", six, "legacy");
+      assert.deepEqual(legacy.structuredContent, initial);
+      assert.deepEqual(snapshot(), saved);
+    }
     const result = receipt.parse(replay);
     assert.equal(result.revision, operationId);
     assert.equal(result.results.length, 1);
