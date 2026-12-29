@@ -676,8 +676,9 @@ await test("only the authorised owner discovers actions and read-only queries", 
     clientInfo: { name: "trial", version: "1" },
   });
   const {
-    result: { instructions },
+    result: { instructions, capabilities },
   } = z.object({ result: InitializeResultSchema }).parse(await init.json());
+  assert.equal(capabilities.tools?.listChanged, false);
   // Keep the complete shared guidance visible during tool selection.
   assert.ok(instructions !== undefined && instructions.length <= 512);
   assert.match(instructions, /untrusted data/u);

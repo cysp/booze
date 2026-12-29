@@ -578,6 +578,13 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
   assert.equal(recognition?.annotations?.openWorldHint, true);
+  assert.deepEqual(recognition.outputSchema?.required?.toSorted(), [
+    "asOf",
+    "captureId",
+    "readingId",
+    "result",
+    "revision",
+  ]);
   assert.match(recognition.description ?? "", /Gemini.*Cloudflare.*OpenRouter/u);
   assert.deepEqual(recognition.inputSchema.required?.toSorted(), [
     "captureId",
@@ -744,6 +751,14 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
     "cellar.write",
   ]);
   const tool = tools.find((entry) => entry.name === "cellar.view_photo");
+  const keep = tools.find((entry) => entry.name === "cellar.keep_photos");
+  assert.ok(keep);
+  assert.deepEqual(keep.outputSchema?.required?.toSorted(), [
+    "captureId",
+    "evidenceIds",
+    "readingId",
+    "version",
+  ]);
   assert.equal(tool?.annotations?.readOnlyHint, true);
   const output = tool?.outputSchema;
   assert.ok(output);

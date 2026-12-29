@@ -123,6 +123,11 @@ type MediaAccess = Media & { origin: string };
 const recognise = readingRequest.omit({ recogniseLabels: true });
 const readOnlyInput = readSchema(false);
 const reviewInput = readSchema(true);
+const readResult = z.strictObject({
+  revision: id.nullable(),
+  asOf: z.iso.datetime(),
+  result: z.json(),
+});
 
 async function commandResponse(command: () => Promise<Record<string, unknown>>) {
   try {
@@ -263,7 +268,7 @@ export function registerCellarTools(
         description:
           "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. For a fresh complete import with selection.readingId null, use its captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null directly. Otherwise review the capture first. For a full review with requiresSelection or no version, use the browser. Resume pending via cellar.read review:{captureId,waitFor:readingId}. Reuse ready readings. Use a fresh requestId for a new reading, with the exact version and ordered evidenceIds. After failure set predecessor to the failed reading ID. Retry unchanged on uncertainty. If superseded, review the current capture before proceeding. Never keeps a lookup or changes stock.",
         inputSchema: recognise,
-        outputSchema: z.looseObject({ captureId: z.uuid(), readingId: z.uuid(), result: z.json() }),
+        outputSchema: readResult.extend({ captureId: z.uuid(), readingId: z.uuid() }),
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -291,8 +296,9 @@ export function registerCellarTools(
       {
         title: "Keep selected photos in Booze",
         description:
-          "Keep only the exact ordered views and reading shown to the owner. No new recognition or stock change. On conflict check the current selection.",
+          "Keep the exact reviewed photos and reading without recognition or stock changes. From a fresh import use captureId, version=selection.version, evidenceIds=selection.ids in order and readingId=selection.readingId. From a full capture review use result.captureId, result.version, result.evidenceIds and readingId=result.reading?.id or null. On conflict review again.",
         inputSchema: retain,
+        outputSchema: retain,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -340,11 +346,7 @@ export function registerCellarTools(
         openWorldHint: false,
       },
       inputSchema: writer && media ? reviewInput : readOnlyInput,
-      outputSchema: z.strictObject({
-        revision: id.nullable(),
-        asOf: z.iso.datetime(),
-        result: z.json(),
-      }),
+      outputSchema: readResult,
     },
     async (input, extra) => {
       if (input.review !== undefined) return review(reviewQuery.parse(input.review), extra.signal);

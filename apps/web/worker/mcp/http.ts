@@ -56,6 +56,9 @@ export function createMcpRoutes<Env extends ClerkConfig>(
       if (subject === null) return unauthorizedMcpResponse(requestUrl);
 
       const server = await open(context, subject, requestUrl);
+      // Each request gets a fresh server. There is no connection on which
+      // to announce a change of tools after a release or maintenance switch.
+      server.server.registerCapabilities({ tools: { listChanged: false } });
       const transport = new WebStandardStreamableHTTPServerTransport({
         enableJsonResponse: true,
       });
