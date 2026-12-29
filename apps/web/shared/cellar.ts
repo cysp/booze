@@ -110,10 +110,11 @@ export const cellarDatasets = z.object({
 // Archives and exact lookups span all bottle states. Programs request stock by lifecycle.
 export const dataset = cellarDatasets.keyof();
 export type CellarData = z.infer<typeof cellarDatasets>;
-const stock = {
-  currentStock: cellarDatasets.shape.bottles,
-  pastStock: cellarDatasets.shape.bottles,
-};
+// Stock queries always project the opening flag. Older archives may omit it.
+export const stockRows = cellarDatasets.shape.bottles.element
+  .extend({ opened: z.boolean() })
+  .array();
+const stock = { currentStock: stockRows, pastStock: stockRows };
 const program = cellarDatasets
   .omit({ bottles: true })
   .extend({ ...stock, annotations: annotationRows(note) });
