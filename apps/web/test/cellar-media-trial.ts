@@ -97,6 +97,7 @@ export async function exerciseMedia(
   await page.getByLabel("Quantity").fill("6");
   await expect(page.getByRole("button", { name: "Add 6 bottles", exact: true })).toBeDisabled();
   await page.getByRole("combobox", { name: "Identity" }).selectOption({ label: "Unidentified" });
+  await page.getByRole("checkbox", { name: /Link these photos/u }).check();
   await page.route(
     "**/api/cellar?workspace=1",
     async (route) => {
@@ -114,9 +115,9 @@ export async function exerciseMedia(
   await expect(page.getByRole("button", { name: "Refresh cellar" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "View bottles" })).toBeVisible();
   const {
-    results: [{ created: stock }],
+    results: [{ bottleIds: stock }],
   } = z
-    .object({ results: z.tuple([z.object({ created: z.array(z.uuid()) })]) })
+    .object({ results: z.tuple([z.object({ bottleIds: z.array(z.uuid()) })]) })
     .parse(await (await saved).json());
   for (const id of stock) await expect(page.locator("main")).not.toContainText(id);
   assert.equal(stock.length, 6);
@@ -160,9 +161,14 @@ export async function exerciseMedia(
   const [{ id: readingId, captureId, evidenceIds }] = result.readings;
   assert.equal(captureId, upload.captureId);
   assert.notEqual(revision, beforeClaim);
-  assert.deepEqual(rows("select id from cellar_operations where capture_id='" + captureId + "'"), [
-    { id: revision },
-  ]);
+  assert.deepEqual(
+    rows(
+      "select distinct o.id from cellar_operations o,json_each(o.effects_json) e where e.value->>'captureId'='" +
+        captureId +
+        "'",
+    ),
+    [{ id: revision }],
+  );
   assert.equal(readingId, selection.reading.id);
   assert.deepEqual(evidenceIds, selection.evidenceIds);
   assert.deepEqual(
@@ -210,47 +216,25 @@ export async function exerciseMedia(
   });
   assert.equal(foreign.status, 403);
   assert.doesNotMatch(await foreign.text(), /image|data:|base64/u);
-  const loser = await call("cellar.write", {
-    captureId,
+  const loser = await call("cellar.register_bottles", {
     requestId: crypto.randomUUID(),
     expectedRevision: beforeClaim,
-    actions: [{ kind: "create", type: "bottle", fields: {} }],
+    entries: [{ beverage: null, action: { add: { quantity: 1 } } }],
   });
   assert.equal(loser.isError, true);
-  const error = z.object({ text: z.string() }).parse(loser.content[0]);
-  assert.deepEqual(
-    z
-      .object({
-        error: z.literal("captureClaimed"),
-        winner: z.object({ operationId: z.literal(revision), bottleIds: z.array(z.uuid()) }),
-      })
-      .parse(JSON.parse(error.text)).winner.bottleIds,
-    stock,
-  );
+  assert.match(JSON.stringify(loser.content), /stale/u);
   const identify = (selectionVersion: string) => ({
     requestId: crypto.randomUUID(),
-    captureId,
     expectedRevision: revision,
-    actions: [
+    entries: [
       {
-        kind: "create",
-        type: "beverage",
-        fields: { name: "Producer Reserve", details: { vintage: 2020 } },
-      },
-      {
-        kind: "update",
-        type: "bottle",
-        ids: stock.slice(0, 2),
-        selectionVersion,
-        fields: {
-          expectedBeverageId: null,
-          beverageId: { created: 0 },
-          readingId,
-        },
+        beverage: { create: { name: "Producer Reserve", details: { vintage: 2020 } } },
+        action: { identify: { bottleIds: stock.slice(0, 2) } },
+        evidence: { captureId, selectionVersion, readingId },
       },
     ],
   });
-  const mismatch = await call("cellar.write", identify(crypto.randomUUID()));
+  const mismatch = await call("cellar.register_bottles", identify(crypto.randomUUID()));
   assert.equal(mismatch.isError, true);
   const write = identify(selection.version);
   const committed = () =>
@@ -262,7 +246,7 @@ export async function exerciseMedia(
   assert.deepEqual(committed(), []);
 
   // Withhold the reply from recovery. A retry could repair a missing write.
-  const original = await call("cellar.write", write);
+  const original = await call("cellar.register_bottles", write);
   const [{ id: operationId }] = z.tuple([z.object({ id: z.uuid() })]).parse(committed());
   const [{ id: beverageId }] = z
     .tuple([z.object({ id: z.uuid() })])
@@ -289,12 +273,14 @@ export async function exerciseMedia(
       status: "inStock",
     })),
   });
-  const retry = await call("cellar.write", write);
+  const retry = await call("cellar.register_bottles", write);
   assert.deepEqual(retry, original);
   assert.deepEqual(committed(), [{ id: operationId }]);
   assert.deepEqual(retry.structuredContent, {
     revision: operationId,
-    results: [{ created: [beverageId] }, { updated: [0, 1] }],
+    command: "register_bottles",
+    requestId: write.requestId,
+    results: [{ selection: "exact", beverageIds: [beverageId], bottleIds: stock.slice(0, 2) }],
   });
   assert.deepEqual(
     rows(
@@ -307,7 +293,7 @@ export async function exerciseMedia(
   );
   assert.deepEqual(rows("select count(*) n from cellar_bottles"), [{ n: 47 }]);
   assert.deepEqual(rows("select count(*) n from cellar_operations where capture_id is not null"), [
-    { n: 1 },
+    { n: 0 },
   ]);
   assert.deepEqual(rows("select id from cellar_evidence where source='reading'"), [
     { id: readingId },
@@ -396,7 +382,7 @@ export async function exerciseMedia(
       .map((id) => ({ id })),
   );
   assert.deepEqual(rows("select count(*) n from cellar_operations where capture_id is not null"), [
-    { n: 2 },
+    { n: 0 },
   ]);
   assert.deepEqual(rows("select id from cellar_evidence where source='reading'"), [
     { id: readingId },
@@ -482,14 +468,11 @@ export async function exerciseMedia(
   const identifyRequest = {
     requestId: crypto.randomUUID(),
     expectedRevision: inspected,
-    captureId: scan.captureId,
-    actions: [
+    entries: [
       {
-        kind: "update",
-        type: "bottle",
-        ids: stock.slice(2, 3),
-        selectionVersion: changed.version,
-        fields: { expectedBeverageId: null, beverageId },
+        beverage: { id: beverageId },
+        action: { identify: { bottleIds: stock.slice(2, 3) } },
+        evidence: { captureId: scan.captureId, selectionVersion: changed.version },
       },
     ],
   };
@@ -504,7 +487,7 @@ export async function exerciseMedia(
     async (route) => {
       const reply = await route.fetch();
       savedReply = await reply.json();
-      competing = await call("cellar.write", identifyRequest);
+      competing = await call("cellar.register_bottles", identifyRequest);
       await route.abort();
     },
     { times: 1 },
@@ -513,18 +496,17 @@ export async function exerciseMedia(
   await expect(tab.getByRole("button", { name: "Recover save" })).toBeEnabled();
   const {
     revision: won,
-    results: [{ created }],
+    results: [{ bottleIds: created }],
   } = z
     .object({
       revision: z.uuid(),
-      results: z.tuple([z.object({ created: z.array(z.uuid()).length(6) })]),
+      results: z.tuple([z.object({ bottleIds: z.array(z.uuid()).length(6) })]),
     })
     .parse(savedReply);
   assert.ok(competing);
   assert.equal(competing.isError, true);
   assert.deepEqual(JSON.parse(z.object({ text: z.string() }).parse(competing.content[0]).text), {
-    error: "captureClaimed",
-    winner: { operationId: won, createdCount: 6, bottleIds: created },
+    error: "stale",
   });
   const scanEvidence =
     "select source from cellar_evidence where capture_id='" + scan.captureId + "'";
@@ -541,7 +523,11 @@ export async function exerciseMedia(
   await expect(tab.getByRole("button", { name: "Recover save" })).toHaveCount(0);
   assert.deepEqual(attempts(), [...before, { inputs: 2 }]);
   assert.deepEqual(
-    rows("select id from cellar_operations where capture_id='" + scan.captureId + "'"),
+    rows(
+      "select distinct o.id from cellar_operations o,json_each(o.effects_json) e where e.value->>'captureId'='" +
+        scan.captureId +
+        "'",
+    ),
     [{ id: won }],
   );
   assert.deepEqual(
