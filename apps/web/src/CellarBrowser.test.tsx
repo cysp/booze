@@ -1,4 +1,5 @@
-import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
+import { cellarCommand, commands, type CellarCommand } from "../shared/cellar-command.ts";
+import { savedCommand } from "./test/command.ts";
 import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
@@ -731,9 +732,7 @@ test("a restored photo draft cannot write a voided bottle, even on a mixed captu
   ];
   const unassigned = { ...data, bottles: data.bottles.map((b) => ({ ...b, beverageId: null })) };
   expect(submitDraft(draft, { ...workspace, data: unassigned })).toMatchObject({
-    actions: [
-      { type: "bottle", kind: "update", ids: ["bottle_402"], fields: { expectedBeverageId: null } },
-    ],
+    arguments: { entries: [{ action: { identify: { bottleIds: ["bottle_402"] } } }] },
   });
 });
 
@@ -871,7 +870,7 @@ test("offer a specific second view only while the year can still settle the choi
       { name, uncertainties: [], regions: [{ image_index: 1, x: 0, y: 0, width: 85, height: 85 }] },
     ],
   };
-  const writes: CellarChange[] = [];
+  const writes: CellarCommand[] = [];
   function open(evidenceIds: string[], find = false) {
     const draft = { ...fresh(), captureId, readingId, version, evidenceIds, find };
     sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
@@ -880,8 +879,8 @@ test("offer a specific second view only while the year can still settle the choi
       <CellarBrowser
         request={async (url, init) => {
           if (typeof init?.body === "string") {
-            writes.push(cellarWrite.parse(JSON.parse(init.body)));
-            return Response.json({ revision: "saved", results: [{ created: ["new"] }] });
+            writes.push(cellarCommand.parse(JSON.parse(init.body)));
+            return savedCommand(init, "saved", [{ bottleIds: ["new"] }]);
           }
           if (typeof url === "string" && url.includes("captureId="))
             return reviewResponse({ evidenceIds, version, reading: { id: readingId } });
@@ -930,7 +929,7 @@ test("offer a specific second view only while the year can still settle the choi
   expect(add.matches(":disabled")).toBe(false);
   fireEvent.click(add);
   await screen.findByText("Added 1 · Unplaced");
-  expect(writes).toMatchObject([{ actions: [{ fields: { beverageId: "2023" } }] }]);
+  expect(writes).toMatchObject([{ arguments: { entries: [{ beverage: { id: "2023" } }] } }]);
   four.unmount();
   const second = open([version, crypto.randomUUID()]);
   await screen.findByLabelText("Vintage or NV");
@@ -1066,7 +1065,8 @@ function openSixPack(
       return id;
     },
     draft: () => restore(empty, key).draft,
-    plan: (current = restore(empty, key).draft) => submitDraft(current, empty).actions,
+    plan: (current = restore(empty, key).draft) =>
+      commands.register_bottles.parse(submitDraft(current, empty).arguments).entries,
   };
 }
 
@@ -1080,16 +1080,9 @@ test("a possible release needs one explicit choice before the ordinary six-pack 
   expect(screen.getByLabelText("Identity")).toHaveProperty("value", "id:red");
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);
   expect(plan()[0]).toMatchObject({
-    type: "bottle",
-    quantity: 6,
-    selectionVersion: version,
-    fields: {
-      beverageId: "red",
-      locationId: "bar",
-      netContent: { value: 750 },
-      readingId,
-      region: { image_index: 2 },
-    },
+    beverage: { id: "red" },
+    action: { add: { quantity: 6, volumeMl: 750, locationId: "bar" } },
+    evidence: { selectionVersion: version, readingId, region: { image_index: 2 } },
   });
   expect(writes).toEqual([]);
 });
@@ -1110,7 +1103,10 @@ test("removing the first size cannot detach a guided identity from a retaken lab
     requiresSelection: false,
   });
   expect(() => plan(resumed)).toThrow(/changed photos/u);
-  expect(plan()[0]).toMatchObject({ selectionVersion: version, fields: { beverageId: "red" } });
+  expect(plan()[0]).toMatchObject({
+    beverage: { id: "red" },
+    evidence: { selectionVersion: version },
+  });
 });
 
 test("describing a release after re-citing a retake uses the new label", async () => {
@@ -1120,8 +1116,10 @@ test("describing a release after re-citing a retake uses the new label", async (
   fireEvent.click(await screen.findByRole("button", { name: /Cite Another White/u }));
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
   expect(plan()).toMatchObject([
-    { type: "beverage", fields: { name: "Another White", details: { vintage: 2021 } } },
-    { type: "bottle", fields: { readingId, region: { image_index: 1 } } },
+    {
+      beverage: { create: { name: "Another White", details: { vintage: 2021 } } },
+      evidence: { readingId, region: { image_index: 1 } },
+    },
   ]);
 });
 
@@ -1138,17 +1136,10 @@ test("declining a possible release keeps the label's own name, year and physical
   expect(screen.getByLabelText("Description")).toHaveProperty("value", "Hill Farm Red Black Label");
   expect(screen.getByLabelText("Vintage or NV")).toHaveProperty("value", "2020");
   expect(plan()).toMatchObject([
-    { type: "beverage", fields: { name: "Hill Farm Red Black Label", details: { vintage: 2020 } } },
     {
-      type: "bottle",
-      quantity: 6,
-      selectionVersion: version,
-      fields: {
-        beverageId: { created: 0 },
-        locationId: "bar",
-        netContent: { value: 750 },
-        readingId,
-      },
+      beverage: { create: { name: "Hill Farm Red Black Label", details: { vintage: 2020 } } },
+      action: { add: { quantity: 6, volumeMl: 750, locationId: "bar" } },
+      evidence: { selectionVersion: version, readingId },
     },
   ]);
   expect(writes).toEqual([]);
@@ -1178,13 +1169,8 @@ test("a sole search hit stays manual and choosing new from the filtered list kee
   fireEvent.change(screen.getByLabelText("Identity"), { target: { value: "new" } });
   expect(plan()).toMatchObject([
     {
-      type: "beverage",
-      fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
-    },
-    {
-      type: "bottle",
-      selectionVersion: version,
-      fields: { readingId, region: { image_index: 1 } },
+      beverage: { create: { name: "Hill Farm Red", details: { vintage: 2020 } } },
+      evidence: { readingId, selectionVersion: version, region: { image_index: 1 } },
     },
   ]);
 });
@@ -1194,7 +1180,7 @@ test("an unedited comparison offers the same name and separate vintage by button
   fireEvent.click(await screen.findByRole("button", { name: "Compare catalogue" }));
   fireEvent.click(screen.getByRole("button", { name: "Describe “Hill Farm Red” as new" }));
   expect(plan()[0]).toMatchObject({
-    fields: { name: "Hill Farm Red", details: { vintage: 2020 } },
+    beverage: { create: { name: "Hill Farm Red", details: { vintage: 2020 } } },
   });
 });
 
@@ -1207,7 +1193,7 @@ test("a typed description after label comparison takes precedence over the readi
   fireEvent.click(screen.getByRole("button", { name: "Describe “My corrected wording” as new" }));
   expect(screen.getByLabelText("Description")).toHaveProperty("value", "My corrected wording");
   expect(plan()[0]).toMatchObject({
-    fields: { name: "My corrected wording", details: { vintage: 2020 } },
+    beverage: { create: { name: "My corrected wording", details: { vintage: 2020 } } },
   });
 });
 
@@ -1238,10 +1224,9 @@ test("a guided addition recovers the exact uncertain request across reload", asy
     if (init?.method !== "POST") return Response.json(workspace);
     if (typeof init.body === "string") writes.push(init.body);
     if (writes.length === 1) throw new Error("lost response");
-    return Response.json({
-      revision: "r2",
-      results: [{ created: Array.from({ length: 6 }, () => crypto.randomUUID()) }],
-    });
+    return savedCommand(init, "r2", [
+      { bottleIds: Array.from({ length: 6 }, () => crypto.randomUUID()) },
+    ]);
   };
   const view = render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Add 6 bottles" }));
@@ -1344,22 +1329,17 @@ test("reset an edited identity before applying a new subject to the six-pack", a
   const saved = restore(workspace, key);
   const write = submitDraft(saved.draft, empty);
   expect(write).toMatchObject({
-    actions: [
-      { type: "beverage", fields: { name: text } },
-      {
-        type: "bottle",
-        quantity: 6,
-        selectionVersion: version,
-        fields: {
-          beverageId: { created: 0 },
-          locationId: "bar",
-          netContent: { value: 750, unitCode: "MLT" },
-          readingId,
+    arguments: {
+      entries: [
+        {
+          beverage: { create: { name: text } },
+          action: { add: { volumeMl: 750, quantity: 6, locationId: "bar" } },
+          evidence: { readingId, selectionVersion: version },
         },
-      },
-    ],
+      ],
+    },
   });
-  expect(JSON.stringify(write.actions[0]?.fields)).not.toMatch(/Old|2019/u);
+  expect(JSON.stringify(write)).not.toMatch(/Old|2019/u);
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Grove Gin" } });
   fireEvent.change(screen.getByLabelText("Vintage or NV"), { target: { value: "2020" } });
   expect(screen.queryByRole("button", { name: "Review as new" })).toBeNull();
@@ -1407,15 +1387,12 @@ test("mixed identification offers one assignment per bottle and moves exact IDs"
   fireEvent.click(second);
   const saved = restore(workspace, key);
   expect(submitDraft(saved.draft, { ...workspace, data })).toMatchObject({
-    actions: [ids[1], ids[0], ...ids.slice(2)].flatMap((id, i) => [
-      { type: "beverage", fields: { name: "Wine " + i } },
-      {
-        type: "bottle",
-        kind: "update",
-        ids: [id],
-        fields: { beverageId: { created: i * 2 }, expectedBeverageId: null },
-      },
-    ]),
+    arguments: {
+      entries: [ids[1], ids[0], ...ids.slice(2)].map((id, i) => ({
+        beverage: { create: { name: "Wine " + i } },
+        action: { identify: { bottleIds: [id] } },
+      })),
+    },
   });
 });
 
@@ -1517,10 +1494,9 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
   const send: typeof fetch = async (_url, init) => {
     if (typeof init?.body === "string") {
       writes.push(init.body);
-      return Response.json({
-        revision: "r2",
-        results: [{ created: Array.from({ length: 6 }, (_, i) => "new-" + i) }],
-      });
+      return savedCommand(init, "r2", [
+        { bottleIds: Array.from({ length: 6 }, (_, i) => "new-" + i) },
+      ]);
     }
     reads += 1;
     if (reads > 1) throw new Error("offline");
@@ -1533,20 +1509,17 @@ test("one repeat uses the complete stock snapshot and defers refresh until Stock
   expect(reads).toBe(1);
   expect(writes).toHaveLength(1);
   expect(JSON.parse(writes[0] ?? "")).toEqual({
-    requestId: expect.any(String) as unknown,
-    expectedRevision: "r1",
-    actions: [
-      {
-        kind: "create",
-        type: "bottle",
-        quantity: 6,
-        fields: {
-          locationId: "bar",
-          beverageId: "wine",
-          netContent: { value: 750, unitCode: "MLT" },
+    command: "register_bottles",
+    arguments: {
+      requestId: expect.any(String) as unknown,
+      expectedRevision: "r1",
+      entries: [
+        {
+          beverage: { id: "wine" },
+          action: { add: { quantity: 6, volumeMl: 750, locationId: "bar" } },
         },
-      },
-    ],
+      ],
+    },
   });
   expect(screen.getByLabelText("Location")).toHaveProperty("value", "id:bar");
   fireEvent.click(screen.getByRole("button", { name: "Stock" }));
@@ -1581,17 +1554,21 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
   const send: typeof fetch = async (_url, init) => {
     if (typeof init?.body === "string") {
       writes.push(init.body);
-      return Response.json({
-        revision: "r2",
-        results: [
-          { created: ["farm"] },
-          { created: ["new-0", "new-1", "new-2", "new-3"] },
-          { created: ["new-4", "new-5"] },
-          { updated: [0, 1] },
-        ],
-      });
+      if (writes.length === 1) return savedCommand(init, "r2", [{ beverageIds: ["farm"] }]);
+      return savedCommand(init, "r3", [
+        { bottleIds: ["new-0", "new-1", "new-2", "new-3"] },
+        { bottleIds: ["new-4", "new-5"] },
+        { selection: "exact", bottleIds: ["bottle_401", "bottle_402"] },
+      ]);
     }
-    return Response.json({ ...workspace, data, revision: writes.length > 0 ? "r2" : "r1" });
+    return Response.json({
+      ...workspace,
+      data:
+        writes.length > 0
+          ? { ...data, beverages: [...data.beverages, { id: "farm", name: "Farm", details: null }] }
+          : data,
+      revision: ["r1", "r2", "r3"][writes.length],
+    });
   };
   render(<CellarBrowser request={send} />);
   const location = (await screen.findAllByLabelText("Location for these bottles"))[1];
@@ -1600,43 +1577,34 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
   fireEvent.click(screen.getByRole("button", { name: /Edit group 2/u }));
   const targets = screen.getAllByRole("checkbox", { name: /Unidentified · Bar/u });
   for (const target of targets.slice(0, 2)) fireEvent.click(target);
-  fireEvent.click(screen.getByRole("button", { name: "Add 6 and identify 2" }));
-  await screen.findByText("Added 6 · Identified 2");
+  fireEvent.click(screen.getByRole("button", { name: "Save beverages first" }));
+  await screen.findByText(/Beverages saved/u);
   expect(writes).toHaveLength(1);
-  expect(JSON.parse(writes[0] ?? "")).toEqual({
-    captureId,
-    requestId: expect.any(String) as unknown,
-    expectedRevision: "r1",
-    actions: [
-      { kind: "create", type: "beverage", fields: { name: "Farm" } },
-      {
-        kind: "create",
-        type: "bottle",
-        quantity: 4,
-        fields: {
-          beverageId: { created: 0 },
-          locationId: "bar",
-          netContent: { value: 375, unitCode: "MLT" },
+  expect(JSON.parse(writes[0] ?? "")).toMatchObject({
+    command: "edit_beverages",
+    arguments: { changes: [{ create: { name: "Farm" } }] },
+  });
+  expect(restore(workspace, key).draft.groups[0]?.beverage).toBe("farm");
+  fireEvent.click(await screen.findByRole("button", { name: "Add 6 and identify 2" }));
+  await screen.findByText("Added 6 · Identified 2");
+  expect(writes).toHaveLength(2);
+  expect(JSON.parse(writes[1] ?? "")).toEqual({
+    command: "register_bottles",
+    arguments: {
+      requestId: expect.any(String) as unknown,
+      expectedRevision: "r2",
+      entries: [
+        {
+          beverage: { id: "farm" },
+          action: { add: { quantity: 4, locationId: "bar", volumeMl: 375 } },
         },
-      },
-      {
-        kind: "create",
-        type: "bottle",
-        quantity: 2,
-        fields: {
-          beverageId: { created: 0 },
-          locationId: null,
-          netContent: { value: 750, unitCode: "MLT" },
+        { beverage: { id: "farm" }, action: { add: { quantity: 2, volumeMl: 750 } } },
+        {
+          beverage: { id: "wine" },
+          action: { identify: { bottleIds: ["bottle_401", "bottle_402"] } },
         },
-      },
-      {
-        kind: "update",
-        type: "bottle",
-        ids: ["bottle_401", "bottle_402"],
-        selection: "identified",
-        fields: { beverageId: "wine", expectedBeverageId: null },
-      },
-    ],
+      ],
+    },
   });
   screen.getByRole("button", { name: "View added bottles" });
   screen.getByRole("button", { name: "View identified bottles" });
@@ -1646,31 +1614,22 @@ test("mixed edits identify assigned IDs and add multiple sizes to specific locat
   });
 });
 
-test("an Identify-only winner closes Add when no photo survives", async () => {
-  const draft = { ...fresh("bar"), captureId, groups: [{ ...group(), beverage: "wine" }] };
+test("an unrelated receipt cannot settle a pending addition", async () => {
+  const draft = { ...fresh(), groups: [{ ...group(), beverage: "wine" }] };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const winner = { operationId: "other", createdCount: 0, bottleIds: ["bottle_401"] };
-  const send: typeof fetch = async (_, init) => {
-    if (init?.method === "POST")
-      return Response.json(
-        {
-          error: "captureClaimed",
-          winner,
-        },
-        { status: 409 },
-      );
-    return Response.json({
-      ...workspace,
-      data: { ...workspace.data, evidence: [] },
-      revision: "r1",
-    });
-  };
+  const send: typeof fetch = async (_, init) =>
+    init?.method === "POST"
+      ? Response.json({
+          command: "register_bottles",
+          requestId: crypto.randomUUID(),
+          revision: "other",
+          results: [{ bottleIds: ["other"] }],
+        })
+      : Response.json(workspace);
   render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Add 1 bottle" }));
-  await screen.findByRole("button", { name: "View bottles" });
-  expect(restore(workspace, key).outcome).toMatchObject({ revision: "other", ids: ["bottle_401"] });
-  expect(screen.queryByRole("button", { name: "Add 1 bottle" })).toBeNull();
-  expect(screen.getByRole("status").textContent).toContain("Added 0 and identified 1");
+  await screen.findByRole("button", { name: "Recover save" });
+  expect(restore(workspace, key).pending).toBeDefined();
 });
 
 test("expiry leaves manual choices usable and asks only about the photo-dependent group", async () => {
@@ -1708,8 +1667,8 @@ test("expiry leaves manual choices usable and asks only about the photo-dependen
   fireEvent.click(screen.getByRole("button", { name: "Confirm my choice" }));
   expect(screen.getByRole("button", { name: "Add 6 bottles" })).toHaveProperty("disabled", false);
   const ready = submitDraft(restore(workspace, key).draft, workspace);
-  expect(ready.captureId).toBeUndefined();
-  expect(ready.actions).toHaveLength(3);
+  expect(JSON.stringify(ready)).not.toContain("captureId");
+  expect(commands.register_bottles.parse(ready.arguments).entries).toHaveLength(2);
   expect(requests).toEqual([
     "/api/cellar?workspace=1",
     "/api/cellar/media?captureId=" + captureId,
@@ -1751,9 +1710,9 @@ test.each(["inStock", "void"] as const)(
       "disabled",
       false,
     );
-    expect(submitDraft(draft, { ...workspace, data }).actions).toMatchObject([
-      { kind: "update", type: "bottle", ids: ["bottle_402"] },
-    ]);
+    expect(submitDraft(draft, { ...workspace, data })).toMatchObject({
+      arguments: { entries: [{ action: { identify: { bottleIds: ["bottle_402"] } } }] },
+    });
   },
 );
 
@@ -1803,9 +1762,9 @@ test("identical unknowns show which came from this scan, with the original first
   expect(original).toHaveProperty("value", "bottle_402");
   expect(other).toHaveProperty("value", "bottle_401");
   fireEvent.click(other);
-  expect(submitDraft(restore(workspace, key).draft, { ...workspace, data }).actions).toMatchObject([
-    { ids: ["bottle_401"] },
-  ]);
+  expect(submitDraft(restore(workspace, key).draft, { ...workspace, data })).toMatchObject({
+    arguments: { entries: [{ action: { identify: { bottleIds: ["bottle_401"] } } }] },
+  });
 });
 
 test.each([
@@ -2037,11 +1996,9 @@ test("the next entry stays editable during a catalogue refresh, then reuses the 
   const send: typeof fetch = async (_, init) => {
     if (typeof init?.body === "string") {
       requests.push(JSON.parse(init.body));
-      return Response.json(
-        requests.length === 1
-          ? { revision: "addition", results: [{ created: ["release"] }, { created: ["first"] }] }
-          : { revision: "repeat", results: [{ created: ["second", "third"] }] },
-      );
+      return requests.length === 1
+        ? savedCommand(init, "addition", [{ beverageIds: ["release"], bottleIds: ["first"] }])
+        : savedCommand(init, "repeat", [{ bottleIds: ["second", "third"] }]);
     }
     reads += 1;
     if (reads === 1) return Response.json({ ...workspace, revision: null });
@@ -2070,8 +2027,13 @@ test("the next entry stays editable during a catalogue refresh, then reuses the 
   fireEvent.click(screen.getByRole("button", { name: "Add 2 bottles" }));
   await screen.findByText("Added 2 · Unplaced");
   expect(requests).toMatchObject([
-    { expectedRevision: null },
-    { expectedRevision: "addition", actions: [{ quantity: 2, fields: { beverageId: "release" } }] },
+    { arguments: { expectedRevision: null } },
+    {
+      arguments: {
+        expectedRevision: "addition",
+        entries: [{ beverage: { id: "release" }, action: { add: { quantity: 2 } } }],
+      },
+    },
   ]);
   expect(reads).toBe(2);
 });
@@ -2095,12 +2057,12 @@ test.each(["manual", "retry", "expiry"])(
       ],
     };
     sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-    const writes: CellarChange[] = [];
+    const writes: CellarCommand[] = [];
     const send: typeof fetch = async (url, init) => {
       if (typeof init?.body === "string") {
-        writes.push(cellarWrite.parse(JSON.parse(init.body)));
+        writes.push(cellarCommand.parse(JSON.parse(init.body)));
         if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
-        return Response.json({ revision: "saved", results: [{ updated: [0] }] });
+        return savedCommand(init, "saved", [{ selection: "exact", bottleIds: ["bottle_401"] }]);
       }
       const changed = writes.length > 0;
       if (typeof url === "string" && url.includes("?captureId=")) {
@@ -2142,8 +2104,11 @@ test.each(["manual", "retry", "expiry"])(
     expect(save.matches(":disabled")).toBe(false);
     fireEvent.click(save);
     await screen.findByText("Identified 1");
-    expect(writes).toMatchObject([{ expectedRevision: "r1" }, { expectedRevision: "other" }]);
-    expect(new Set(writes.map((w) => w.requestId)).size).toBe(2);
+    expect(writes.map((w) => w.arguments)).toMatchObject([
+      { expectedRevision: "r1" },
+      { expectedRevision: "other" },
+    ]);
+    expect(new Set(writes.map((w) => w.arguments.requestId)).size).toBe(2);
   },
 );
 
@@ -2249,11 +2214,11 @@ test.each(["new", "unidentified", "id:new", "id:unidentified", "  id:●  "])(
       bottles: [original],
       beverages: [...workspace.data.beverages, { id, name: "Other bottle", details: null }],
     };
-    const writes: CellarChange[] = [];
+    const writes: CellarCommand[] = [];
     const send: typeof fetch = async (_, init) => {
       if (typeof init?.body === "string") {
-        writes.push(cellarWrite.parse(JSON.parse(init.body)));
-        return Response.json({ revision: "changed", results: [{ updated: [0] }] });
+        writes.push(cellarCommand.parse(JSON.parse(init.body)));
+        return savedCommand(init, "changed", [{ selection: "exact", bottleIds: [original.id] }]);
       }
       return Response.json({ ...workspace, data });
     };
@@ -2271,14 +2236,15 @@ test.each(["new", "unidentified", "id:new", "id:unidentified", "  id:●  "])(
     fireEvent.click(save);
     expect(writes).toMatchObject([
       {
-        actions: [
-          {
-            kind: "update",
-            type: "bottle",
-            ids: [original.id],
-            fields: { expectedBeverageId: "wine", beverageId: id },
-          },
-        ],
+        command: "change_bottles",
+        arguments: {
+          changes: [
+            {
+              target: { bottleIds: [original.id] },
+              action: { reassign: { expectedBeverageId: "wine", beverageId: id } },
+            },
+          ],
+        },
       },
     ]);
   },
@@ -2318,15 +2284,12 @@ test("an unidentified split pins both sizes until individually corrected after a
     groups: [{ ...group(), beverage: null, bottles: [{ ...part(), quantity: "4" }] }],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "r1", draft }));
-  const writes: CellarChange[] = [];
+  const writes: CellarCommand[] = [];
   const send: typeof fetch = async (url, init) => {
     if (typeof init?.body === "string") {
-      writes.push(cellarWrite.parse(JSON.parse(init.body)));
+      writes.push(cellarCommand.parse(JSON.parse(init.body)));
       if (writes.length === 1) return Response.json({ error: "stale" }, { status: 409 });
-      return Response.json({
-        revision: "r2",
-        results: [{ created: ["a", "b", "c"] }, { created: ["d"] }],
-      });
+      return savedCommand(init, "r2", [{ bottleIds: ["a", "b", "c"] }, { bottleIds: ["d"] }]);
     }
     if (typeof url === "string" && url.includes("readingId="))
       return Response.json({
@@ -2349,21 +2312,22 @@ test("an unidentified split pins both sizes until individually corrected after a
   };
   const page = render(<CellarBrowser request={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Use 750 mL" }));
+  expect(screen.getByText(/automatically link those bottles/u)).toBeDefined();
+  expect(screen.queryByLabelText("Link these photos to the unidentified bottles")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Split" }));
   page.unmount();
   render(<CellarBrowser request={send} />);
   await screen.findByText("On the label");
   fireEvent.click(screen.getByRole("button", { name: "Add 4 bottles" }));
-  const cited = {
-    selectionVersion: version,
-    fields: { readingId, beverageId: null, netContent: { value: 750 } },
-  };
   expect(writes).toMatchObject([
     {
-      actions: [
-        { ...cited, quantity: 3 },
-        { ...cited, quantity: 1 },
-      ],
+      arguments: {
+        entries: [3, 1].map((quantity) => ({
+          beverage: null,
+          evidence: { readingId, selectionVersion: version },
+          action: { add: { quantity, volumeMl: 750 } },
+        })),
+      },
     },
   ]);
   const keeps = await screen.findAllByRole("button", { name: "Keep 750 mL" });
@@ -2379,13 +2343,11 @@ test("an unidentified split pins both sizes until individually corrected after a
   fireEvent.change(second, { target: { value: "375" } });
   fireEvent.click(save);
   await screen.findByText("Added 4 · Unplaced");
-  expect(writes[1]?.actions).toEqual(
-    [750, 375].map((value, i) => ({
-      kind: "create",
-      type: "bottle",
-      quantity: i === 0 ? 3 : 1,
-      fields: { beverageId: null, locationId: null, netContent: { value, unitCode: "MLT" } },
+  expect(commands.register_bottles.parse(writes[1]?.arguments).entries).toEqual(
+    [750, 375].map((volumeMl, i) => ({
+      beverage: null,
+      action: { add: { quantity: i === 0 ? 3 : 1, volumeMl } },
     })),
   );
-  expect(writes[1]?.requestId).not.toBe(writes[0]?.requestId);
+  expect(writes[1]?.arguments.requestId).not.toBe(writes[0]?.arguments.requestId);
 });

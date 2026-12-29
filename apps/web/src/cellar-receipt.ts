@@ -1,4 +1,15 @@
-import type { Session, Workspace, Write } from "./cellar-intake.ts";
+import {
+  prerequisiteGroups,
+  type Draft,
+  type Session,
+  type Workspace,
+  type Write,
+} from "./cellar-intake.ts";
+import {
+  commandReceipt,
+  type CellarCommand,
+  type CommandReceipt,
+} from "../shared/cellar-command.ts";
 import { locationNames } from "./cellar-stock.ts";
 import { actionSize, type WriteReceipt } from "../shared/cellar-change.ts";
 
@@ -85,14 +96,14 @@ function describeBottles(
   ids: string[],
   identified: string[],
   destinations: Set<string | null>,
-  workspace: Workspace,
+  workspace: Workspace | undefined,
   moved: number,
   unchanged: number,
 ) {
   const messages = [];
   if (ids.length > 0) messages.push("Added " + ids.length);
   if (identified.length > 0) messages.push("Identified " + identified.length);
-  if (destinations.size === 1 && identified.length === 0) {
+  if (workspace && destinations.size === 1 && identified.length === 0) {
     const [location] = destinations;
     const label =
       location === null ? "Unplaced" : locationNames(workspace.data.locations).get(location ?? "");
@@ -102,4 +113,145 @@ function describeBottles(
   if (unchanged)
     messages.push(unchanged + (unchanged === 1 ? " was" : " were") + " already there.");
   return messages;
+}
+
+function requireIds(ids: string[] | undefined, expected?: string[]) {
+  if (
+    !ids ||
+    new Set(ids).size !== ids.length ||
+    ids.some((id) => expected !== undefined && !expected.includes(id))
+  )
+    throw new Error("Invalid receipt IDs");
+  return ids;
+}
+
+function applyBeverages(draft: Draft, results: CommandReceipt["results"]): Draft {
+  const positions = prerequisiteGroups(draft);
+  if (positions.length !== results.length) throw new Error("Missing beverage");
+  const groups = [...draft.groups];
+  for (const [i, index] of positions.entries()) {
+    const ids = requireIds(results[i]?.beverageIds);
+    const group = groups[index];
+    if (!group || ids.length !== 1 || ids[0] === undefined) throw new Error("Missing beverage");
+    groups[index] = { ...group, beverage: ids[0] };
+  }
+  return { ...draft, groups, beveragesSaved: true };
+}
+
+function stockOutcome(
+  write: Extract<CellarCommand, { command: "change_bottles" }>,
+  ack: CommandReceipt,
+) {
+  const { results, revision } = ack;
+  let moved = 0;
+  let unchanged = 0;
+  let changed = false;
+  for (const [i, { target, action }] of write.arguments.changes.entries()) {
+    const result = results[i];
+    if (!("bottleIds" in target) || result?.selection !== "exact")
+      throw new Error("Missing exact selection");
+    const ids = requireIds(result.bottleIds, target.bottleIds);
+    if (ids.length > 0) changed = true;
+    if ("set" in action && action.set.locationId !== undefined) {
+      moved += ids.length;
+      unchanged += target.bottleIds.length - ids.length;
+    }
+    if ("remove" in action || "restore" in action) {
+      if (revision === null || ids.length !== 1 || ids[0] === undefined)
+        throw new Error("Missing departure");
+      if ("restore" in action) return { message: "Restored to stock.", ids: [], revision };
+      return {
+        message: "Consumed 1 bottle.",
+        ids: [],
+        revision,
+        undo: { id: ids[0], corrects: revision },
+      };
+    }
+  }
+  return {
+    message:
+      describeBottles([], [], new Set(), undefined, moved, unchanged).join(" · ") ||
+      (changed ? "Saved." : "No changes."),
+    ids: [],
+    revision,
+  };
+}
+
+export function confirmCommand(
+  write: CellarCommand,
+  response: unknown,
+  workspace: Workspace,
+  draft: Draft,
+): {
+  outcome: NonNullable<Session["outcome"]>;
+  draft?: Draft;
+} {
+  const ack = commandReceipt.parse(response);
+  const { results, revision } = ack;
+  const args = write.arguments;
+  const count =
+    "entries" in args ? args.entries.length : "changes" in args ? args.changes.length : 1;
+  if (write.command !== ack.command || args.requestId !== ack.requestId || results.length !== count)
+    throw new Error("Mismatched receipt");
+  if (write.command === "edit_beverages") {
+    if (revision === null) throw new Error("Missing beverage revision");
+    return {
+      draft: applyBeverages(draft, results),
+      outcome: {
+        revision,
+        ids: [],
+        message: "Beverages saved. Review and save the bottles to finish.",
+      },
+    };
+  }
+  if (write.command === "edit_locations") {
+    const changed = write.arguments.changes.some((change, i) => {
+      const ids = requireIds(
+        results[i]?.locationIds,
+        "rename" in change ? [change.rename.id] : undefined,
+      );
+      if ("create" in change && ids.length !== 1) throw new Error("Missing location");
+      return ids.length > 0;
+    });
+    return { outcome: { message: changed ? "Saved." : "No changes.", ids: [], revision } };
+  }
+  if (write.command === "change_bottles") return { outcome: stockOutcome(write, ack) };
+  if (write.command !== "register_bottles" || revision === null)
+    throw new Error("Unexpected receipt");
+  return registered(write.arguments.entries, results, revision, workspace);
+}
+function registered(
+  entries: Extract<CellarCommand, { command: "register_bottles" }>["arguments"]["entries"],
+  results: CommandReceipt["results"],
+  revision: string,
+  workspace: Workspace,
+) {
+  const ids: string[] = [];
+  const identified: string[] = [];
+  const destinations = new Set<string | null>();
+  for (const [i, { action, beverage }] of entries.entries()) {
+    const result = results[i];
+    if (beverage && "create" in beverage && result?.beverageIds?.length !== 1)
+      throw new Error("Missing new beverage");
+    if ("add" in action) {
+      const added = requireIds(result?.bottleIds);
+      if (added.length !== action.add.quantity) throw new Error("Incomplete addition");
+      ids.push(...added);
+      destinations.add(action.add.locationId ?? null);
+    } else {
+      const assigned = requireIds(result?.bottleIds, action.identify.bottleIds);
+      if (result?.selection !== "exact" || assigned.length !== action.identify.bottleIds.length)
+        throw new Error("Incomplete identification");
+      identified.push(...assigned);
+    }
+  }
+  requireIds([...ids, ...identified]);
+  return {
+    outcome: {
+      revision,
+      ids,
+      identified,
+      message: describeBottles(ids, identified, destinations, workspace, 0, 0).join(" · "),
+    },
+  };
 }

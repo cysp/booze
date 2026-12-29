@@ -10,7 +10,8 @@ import {
   fresh,
   group,
   identify,
-  groupActions,
+  groupEntries,
+  prerequisiteGroups,
   split,
   setAll,
   type Row,
@@ -276,6 +277,38 @@ function initialDescription(g: Allocation, review: Review, wording: string) {
   const name = wording && wording !== suggestedSearch ? wording : (description?.name ?? wording);
   return { name, vintage: g.vintage ?? description?.vintage };
 }
+function PhotoLink({ cellar, g, change }: Pick<Editor, "cellar" | "g" | "change">) {
+  const { draft } = cellar;
+  if (
+    g.beverage !== null ||
+    draft.version === undefined ||
+    draft.evidenceIds.length === 0 ||
+    draft.requiresSelection === true
+  )
+    return null;
+  const linkedBySize = g.bottles.filter((b) => b.sizeReadingId !== undefined).length;
+  return (
+    <>
+      {linkedBySize > 0 && (
+        <p>Sizes taken from the reading automatically link those bottles to the photos.</p>
+      )}
+      {linkedBySize < g.bottles.length && (
+        <label>
+          <input
+            type="checkbox"
+            checked={g.selectionVersion === draft.version}
+            onChange={(event) => {
+              change({ selectionVersion: event.target.checked ? draft.version : undefined });
+            }}
+          />
+          {linkedBySize
+            ? "Also link the remaining unidentified bottles"
+            : "Link these photos to the unidentified bottles"}
+        </label>
+      )}
+    </>
+  );
+}
 function Identity({ cellar, g, change, review, claimed }: Editor) {
   const { draft } = cellar;
   const { missing, outside } = selection(g, cellar);
@@ -385,6 +418,7 @@ function Identity({ cellar, g, change, review, claimed }: Editor) {
           {options}
         </select>
       </label>
+      <PhotoLink cellar={cellar} g={g} change={change} />
       {!claimed && g.bottles.length > 0 && <CurrentStock cellar={cellar} g={g} />}
       {wording && g.beverage === "" && (
         <button
@@ -687,7 +721,7 @@ function issue(
   )
     return "Check the cited label.";
   try {
-    groupActions(cellar.draft, g, claimed, 0);
+    groupEntries(cellar.draft, g, claimed);
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : "Check the details.";
@@ -796,6 +830,37 @@ function validCorrection(g: Allocation, target: Bottle | undefined) {
   );
 }
 
+function SaveDraft({
+  draft,
+  blocked,
+  save,
+  loading,
+  correcting,
+  caption,
+}: {
+  draft: Cellar["draft"];
+  blocked: boolean;
+  save: () => void;
+  loading: boolean;
+  correcting: boolean;
+  caption: string;
+}) {
+  const shared = prerequisiteGroups(draft).length > 0;
+  return (
+    <>
+      {shared && <p>Save shared beverages first, then confirm the bottles separately.</p>}
+      <button className="primary" disabled={blocked} onClick={save}>
+        {loading
+          ? "Checking photos…"
+          : shared
+            ? "Save beverages first"
+            : correcting
+              ? "Save identity"
+              : caption}
+      </button>
+    </>
+  );
+}
 function Summary({
   cellar,
   g,
@@ -883,14 +948,15 @@ function Summary({
           </button>
         );
       })}
-      {claimed && <p>This scan has already been used. Only selected identities will change.</p>}
-      <button className="primary" disabled={blocked} onClick={save}>
-        {loading
-          ? "Checking photos…"
-          : correcting
-            ? "Save identity"
-            : actionLabel(added, assigned.length, newRows.length > 0)}
-      </button>
+      {claimed && <p>Only selected identities will change.</p>}
+      <SaveDraft
+        draft={draft}
+        blocked={blocked}
+        save={save}
+        loading={loading}
+        correcting={correcting}
+        caption={actionLabel(added, assigned.length, newRows.length > 0)}
+      />
       {!correcting && (
         <div className="actions">
           <button
@@ -924,6 +990,37 @@ function Summary({
   );
 }
 
+function PreviousLinks({
+  draft,
+  start,
+}: {
+  draft: Cellar["draft"];
+  start: (draft: Cellar["draft"]) => void;
+}) {
+  return (
+    <>
+      {draft.beveragesSaved && <p>Shared beverages saved. Bottle changes still pending.</p>}
+      {(draft.linkedCount ?? 0) > 0 && (
+        <p>Photos already linked to {draft.linkedCount} bottles. Check Stock before adding more.</p>
+      )}
+      {draft.claim && !draft.upload && draft.evidenceIds.length > 0 && (
+        <button
+          onClick={() => {
+            start({
+              ...draft,
+              reusePhotos: true,
+              claim: undefined,
+              groups: [group(draft.location)],
+              active: 0,
+            });
+          }}
+        >
+          Use photos for a new addition
+        </button>
+      )}
+    </>
+  );
+}
 export function CellarIntake({
   showReceipt,
   cellar,
@@ -982,6 +1079,7 @@ export function CellarIntake({
   const reviewControls = (
     <>
       {notice}
+      <PreviousLinks draft={draft} start={start} />
       {staleCapture !== undefined && !opening && (
         <button
           disabled={!!draft.upload}

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
-import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
+import { cellarCommand, type CellarCommand } from "../shared/cellar-command.ts";
+import { savedCommand } from "./test/command.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
 import { fresh, group, identify, saved, type Workspace } from "./cellar-intake.ts";
 
@@ -57,13 +58,14 @@ test("expiry on a claimed scan leaves the selected ID available for manual ident
     groups: [{ ...identify(["chosen"]), beverage: "wine", selectionVersion: version }],
   };
   sessionStorage.setItem(key, JSON.stringify({ revision: "registration", draft }));
-  const writes: CellarChange[] = [];
+  const writes: CellarCommand[] = [];
   const send: typeof fetch = async (url, init) => {
     if (typeof init?.body === "string") {
-      const write = cellarWrite.parse(JSON.parse(init.body));
+      const write = cellarCommand.parse(JSON.parse(init.body));
       writes.push(write);
-      if (write.captureId !== undefined) return Response.json({ error: "stale" }, { status: 409 });
-      return Response.json({ revision: "identified", results: [{ updated: [0] }] });
+      if (write.command === "register_bottles" && write.arguments.entries[0]?.evidence)
+        return Response.json({ error: "stale" }, { status: 409 });
+      return savedCommand(init, "identified", [{ selection: "exact", bottleIds: ["chosen"] }]);
     }
     if (url === "/api/cellar/media?captureId=" + captureId)
       return Response.json({
@@ -91,13 +93,16 @@ test("expiry on a claimed scan leaves the selected ID available for manual ident
   fireEvent.click(screen.getByRole("button", { name: save }));
   await screen.findByText("Identified 1");
   expect(writes).toHaveLength(2);
-  expect(writes[0]).toMatchObject({ captureId, actions: [{ selectionVersion: version }] });
-  expect(writes[1]?.requestId).not.toBe(writes[0]?.requestId);
-  expect(writes[1]).not.toHaveProperty("captureId");
-  expect(writes[1]?.actions[0]).not.toHaveProperty("selectionVersion");
-  expect(writes[1]?.actions).toMatchObject([
-    { kind: "update", ids: ["chosen"], fields: { expectedBeverageId: null, beverageId: "wine" } },
-  ]);
+  expect(writes[0]).toMatchObject({
+    arguments: { entries: [{ evidence: { captureId, selectionVersion: version } }] },
+  });
+  expect(writes[1]?.arguments.requestId).not.toBe(writes[0]?.arguments.requestId);
+  expect(JSON.stringify(writes[1])).not.toContain("selectionVersion");
+  expect(writes[1]).toMatchObject({
+    arguments: {
+      entries: [{ action: { identify: { bottleIds: ["chosen"] } }, beverage: { id: "wine" } }],
+    },
+  });
 });
 
 test("history from a closed bottle sheet cannot replace a later Drink receipt", async () => {
@@ -112,7 +117,7 @@ test("history from a closed bottle sheet cannot replace a later Drink receipt", 
     }
     if (init?.method === "POST") {
       consumed = true;
-      return Response.json({ revision: "drink", results: [{ updated: [0] }] });
+      return savedCommand(init, "drink", [{ selection: "exact", bottleIds: ["chosen"] }]);
     }
     if (url === "/api/cellar?workspace=1") reads += 1;
     if (!consumed) return Response.json(stock("wine"));
@@ -142,11 +147,10 @@ test("the next known addition uses the receipt after saving an older manual draf
   let reads = 0;
   const send: typeof fetch = async (_, init) => {
     if (typeof init?.body === "string") {
-      revisions.push(cellarWrite.parse(JSON.parse(init.body)).expectedRevision);
-      return Response.json({
-        revision: "created" + revisions.length,
-        results: [{ created: ["new" + revisions.length] }],
-      });
+      revisions.push(cellarCommand.parse(JSON.parse(init.body)).arguments.expectedRevision);
+      return savedCommand(init, "created" + revisions.length, [
+        { bottleIds: ["new" + revisions.length] },
+      ]);
     }
     reads += 1;
     return Response.json(stock("wine"));

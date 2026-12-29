@@ -51,14 +51,12 @@ describe("physical additions", () => {
         ],
       },
     ];
-    expect(submitDraft(draft, workspace()).actions).toEqual([
-      {
-        quantity: 2,
-        kind: "create",
-        type: "bottle",
-        fields: { locationId: "garage", beverageId: null },
+    expect(submitDraft(draft, workspace())).toMatchObject({
+      command: "register_bottles",
+      arguments: {
+        entries: [{ beverage: null, action: { add: { locationId: "garage", quantity: 2 } } }],
       },
-    ]);
+    });
     expect(
       repeat(
         [
@@ -83,7 +81,7 @@ describe("physical additions", () => {
       groups: [{ ...group(), beverage: "v", bottles: [{ ...part("garage"), size: "750" }] }],
     });
   });
-  it("sends one mixed claim", () => {
+  it("sends one mixed registration with evidence only where cited", () => {
     const draft = fresh();
     draft.captureId = crypto.randomUUID();
     draft.groups = ["4", "3", "2", "3"].map((quantity, i) => ({
@@ -94,17 +92,15 @@ describe("physical additions", () => {
     }));
     const write = submitDraft(draft, workspace());
     expect(write).toMatchObject({
-      captureId: draft.captureId,
-      actions: [
-        { type: "beverage", fields: { name: "Release 0" } },
-        { type: "bottle", quantity: 4, fields: { beverageId: { created: 0 } } },
-        { type: "beverage", fields: { name: "Release 1" } },
-        { type: "bottle", quantity: 3, fields: { beverageId: { created: 2 } } },
-        { type: "beverage", fields: { name: "Release 2" } },
-        { type: "bottle", quantity: 2, fields: { beverageId: { created: 4 } } },
-        { type: "bottle", quantity: 3, fields: { beverageId: null } },
-      ],
+      command: "register_bottles",
+      arguments: {
+        entries: [4, 3, 2, 3].map((quantity, i) => ({
+          beverage: i === 3 ? null : { create: { name: "Release " + i } },
+          action: { add: { quantity } },
+        })),
+      },
     });
+    expect(JSON.stringify(write)).not.toContain("captureId");
   });
   it("keeps exact pending writes separate from local edits and other owners", () => {
     const draft = fresh();
@@ -155,11 +151,17 @@ it("rechecks only the named choice made against a replaced photo", () => {
   resumed.groups = [{ ...named, selectionVersion: next }, ...rest];
   const result = submitDraft(resumed, workspace());
   expect(result).toMatchObject({
-    actions: [
-      { fields: { locationId: "garage", beverageId: "wine" }, selectionVersion: next },
-      { fields: { beverageId: "other" } },
-      { fields: { beverageId: null } },
-    ],
+    arguments: {
+      entries: [
+        {
+          beverage: { id: "wine" },
+          action: { add: { locationId: "garage" } },
+          evidence: { captureId, selectionVersion: next },
+        },
+        { beverage: { id: "other" } },
+        { beverage: null },
+      ],
+    },
   });
 });
 
@@ -200,7 +202,11 @@ it("counts expanded quantities, a new release toward the change limit", () => {
   draft.groups = [
     { ...group(), beverage: newBeverage, name: "Farm", bottles: [{ ...part(), quantity: "31" }] },
   ];
-  expect(submitDraft(draft, workspace()).actions).toHaveLength(2);
+  expect(submitDraft(draft, workspace())).toMatchObject({
+    arguments: {
+      entries: [{ beverage: { create: { name: "Farm" } }, action: { add: { quantity: 31 } } }],
+    },
+  });
   draft.groups.push({ ...group(), beverage: null });
   expect(() => submitDraft(draft, workspace())).toThrow(/32 changes/u);
 });
@@ -238,26 +244,28 @@ it("keeps one choice for split rows and a grouped identification, independent of
   if (!rows[0] || !rows[1]) throw new Error();
   Object.assign(rows[1], { quantity: "2", size: "750", location: "fridge" });
   Object.assign(rows[0], { quantity: "4" });
-  expect(submitDraft(draft, w).actions).toMatchObject([
-    { type: "beverage", fields: { name: "Farm" } },
-    {
-      type: "bottle",
-      quantity: 4,
-      fields: { beverageId: { created: 0 }, locationId: "garage", netContent: { value: 375 } },
+  expect(submitDraft(draft, w)).toMatchObject({
+    command: "edit_beverages",
+    arguments: { changes: [{ create: { name: "Farm" } }] },
+  });
+  draft.groups[0] = { ...release, beverage: "farm" };
+  expect(submitDraft(draft, w)).toMatchObject({
+    command: "register_bottles",
+    arguments: {
+      entries: [
+        {
+          beverage: { id: "farm" },
+          action: { add: { quantity: 4, locationId: "garage", volumeMl: 375 } },
+        },
+        {
+          beverage: { id: "farm" },
+          action: { add: { quantity: 2, locationId: "fridge", volumeMl: 750 } },
+        },
+        { beverage: { id: "farm" }, action: { identify: { bottleIds: ["b1", "b2"] } } },
+        { beverage: { create: { name: "Farm" } }, action: { add: { locationId: "garage" } } },
+      ],
     },
-    {
-      type: "bottle",
-      quantity: 2,
-      fields: { beverageId: { created: 0 }, locationId: "fridge", netContent: { value: 750 } },
-    },
-    {
-      kind: "update",
-      ids: ["b1", "b2"],
-      fields: { beverageId: { created: 0 }, expectedBeverageId: null },
-    },
-    { type: "beverage", fields: { name: "Farm" } },
-    { type: "bottle", fields: { beverageId: { created: 4 }, locationId: "garage" } },
-  ]);
+  });
   draft.groups.push({ ...identify(["b2"]), beverage: "wine" });
   expect(() => submitDraft(draft, w)).toThrow(/unavailable/u);
   draft.groups.pop();
@@ -290,15 +298,43 @@ it("copies only unambiguous shared facts and pins the assignment on corrections"
   const [g] = d.groups;
   if (!g) throw new Error();
   g.beverage = null;
-  expect(submitDraft(d, w).actions).toEqual([
-    {
-      type: "bottle",
-      kind: "update",
-      ids: ["x"],
-      selection: "identified",
-      fields: { beverageId: null, expectedBeverageId: "wine" },
+  expect(submitDraft(d, w)).toMatchObject({
+    command: "change_bottles",
+    arguments: {
+      changes: [
+        {
+          target: { bottleIds: ["x"] },
+          action: { reassign: { expectedBeverageId: "wine", beverageId: null } },
+        },
+      ],
     },
-  ]);
+  });
   w.data.bottles = [{ ...b, beverageId: "changed" }];
   expect(() => submitDraft(d, w)).toThrow(/unavailable/u);
+});
+
+it("keeps a deliberate addition on a previously linked capture through a reload", () => {
+  const captureId = crypto.randomUUID(),
+    version = crypto.randomUUID();
+  const draft = {
+    ...fresh(),
+    reusePhotos: true as const,
+    captureId,
+    version,
+    evidenceIds: [version],
+    groups: [{ ...group(), beverage: "new-wine", selectionVersion: version }],
+  };
+  const review = {
+    captureId,
+    version,
+    evidenceIds: [version],
+    reading: null,
+    requiresSelection: false,
+    operationId: "previous",
+    bottles: [{ id: "old", status: "inStock", beverageId: null }],
+  };
+  const resumed = reopen(draft, review);
+  expect(submitDraft(resumed, workspace())).toMatchObject({
+    arguments: { entries: [{ beverage: { id: "new-wine" }, action: { add: { quantity: 1 } } }] },
+  });
 });

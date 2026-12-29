@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
-import { cellarWrite, type CellarChange } from "../shared/cellar-change.ts";
+import { cellarCommand, type CommandInput } from "../shared/cellar-command.ts";
+import { savedCommand } from "./test/command.ts";
 import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
 import type { Bottle } from "./cellar-intake.ts";
@@ -32,15 +33,16 @@ function bottle(id: string): Bottle {
 const chosen = "second";
 function fixture() {
   const state = { revision: "base", loseReply: false, failRefresh: false, departure: "" };
-  const writes: CellarChange[] = [];
+  const writes: CommandInput<"change_bottles">[] = [];
   const send: typeof fetch = async (_url, init) => {
     if (typeof init?.body === "string") {
-      const write = cellarWrite.parse(JSON.parse(init.body));
+      const input = cellarCommand.parse(JSON.parse(init.body));
+      if (input.command !== "change_bottles") throw new Error("Unexpected command");
+      const write = input.arguments;
       writes.push(write);
-      const [action] = write.actions;
-      if (action?.kind !== "update" || action.type !== "bottle")
-        throw new Error("Unexpected change");
-      if (action.fields.removal) {
+      const action = write.changes[0]?.action;
+      if (!action) throw new Error("Missing action");
+      if ("remove" in action) {
         state.departure = "drink";
         state.revision = state.departure;
         if (state.loseReply) {
@@ -50,12 +52,12 @@ function fixture() {
       } else {
         if (write.expectedRevision !== state.revision)
           return Response.json({ error: "stale" }, { status: 409 });
-        if (action.fields.restore?.corrects !== state.departure)
+        if (!("restore" in action) || action.restore.corrects !== state.departure)
           return Response.json({ error: "invalid", index: 0 }, { status: 400 });
         state.departure = "";
         state.revision = "restored";
       }
-      return Response.json({ revision: state.revision, results: [{ updated: [0] }] });
+      return savedCommand(init, state.revision, [{ selection: "exact", bottleIds: [chosen] }]);
     }
     if (state.failRefresh && state.departure) throw new Error("Offline");
     const bottles = [
@@ -118,7 +120,7 @@ test("Drink targets the selected physical bottle directly, and Undo survives a f
   expect(writes).toMatchObject([
     {
       expectedRevision: "base",
-      actions: [{ ids: [chosen], fields: { removal: { outcome: "consumed" } } }],
+      changes: [{ target: { bottleIds: [chosen] }, action: { remove: { outcome: "consumed" } } }],
     },
   ]);
   await click("Add bottles");
@@ -126,7 +128,7 @@ test("Drink targets the selected physical bottle directly, and Undo survives a f
   await screen.findByText("Restored to stock.");
   expect(writes[1]).toMatchObject({
     expectedRevision: "drink",
-    actions: [{ ids: [chosen], fields: { restore: { corrects: "drink" } } }],
+    changes: [{ target: { bottleIds: [chosen] }, action: { restore: { corrects: "drink" } } }],
   });
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
@@ -147,7 +149,7 @@ test("a lost Drink reply replays unchanged and an unrelated edit permits retry o
   await screen.findByText(/Nothing undone/u);
   await click("Undo");
   await screen.findByText("Restored to stock.");
-  expect(writes[3]).toMatchObject({ expectedRevision: "unrelated", actions: writes[2]?.actions });
+  expect(writes[3]).toMatchObject({ expectedRevision: "unrelated", changes: writes[2]?.changes });
   expect(writes[3]?.requestId).not.toBe(writes[2]?.requestId);
 });
 test("a second departure cannot be reversed by the first Drink receipt", async () => {
@@ -164,7 +166,7 @@ test("a second departure cannot be reversed by the first Drink receipt", async (
   await screen.findByText(/Could not undo this drink/u);
   expect(writes[1]).toMatchObject({
     expectedRevision: "second-drink",
-    actions: [{ ids: [chosen], fields: { restore: { corrects: "drink" } } }],
+    changes: [{ target: { bottleIds: [chosen] }, action: { restore: { corrects: "drink" } } }],
   });
   expect(state.departure).toBe("second-drink");
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
