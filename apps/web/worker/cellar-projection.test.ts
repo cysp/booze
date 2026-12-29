@@ -706,6 +706,71 @@ await test("retired forms never disclose program text or create receipts", async
   assert.equal(db.prepare("SELECT count(*) as n FROM cellar_operations").get()?.["n"], 3);
 });
 
+await test("specific command rejections keep the original JSON and give MCP a separate safe hint", async (t) => {
+  const { call, post, db } = fixture(t);
+  const request = { requestId: crypto.randomUUID(), expectedRevision: "change" };
+  const cases = [
+    {
+      command: "change_bottles",
+      changes: [
+        {
+          target: { match: { beverageId: "wine" }, quantity: 1 },
+          action: { set: { purchase: { seller: "PRIVATE seller" } } },
+        },
+      ],
+      error: { error: "invalid", index: 0 },
+      hint: /exact bottleIds/u,
+    },
+    {
+      command: "annotate",
+      entries: [
+        { note: { text: "PRIVATE note" } },
+        { observation: { subject: { type: "beverage", id: "wine" }, opened: true } },
+      ],
+      error: { error: "invalid", index: 1 },
+      hint: /bottle subject/u,
+    },
+    {
+      command: "register_bottles",
+      entries: [
+        {
+          beverage: { create: { name: "PRIVATE release" } },
+          action: { add: { quantity: 32 } },
+        },
+      ],
+      error: { error: "limit", index: 0, limit: "actions" },
+      hint: /32 actions.*inline beverage/iu,
+    },
+    {
+      command: "change_bottles",
+      changes: [
+        {
+          target: { bottleIds: ["two"] },
+          action: { restore: { corrects: "PRIVATE wrong operation" } },
+        },
+      ],
+      error: { error: "invalid", index: 0, member: 0 },
+      hint: /bottleHistory/u,
+    },
+  ];
+  for (const { command, error, hint, ...body } of cases) {
+    const args = { ...request, ...body };
+    const failure = await call(args, "cellar." + command);
+    assert.equal(failure.isError, true);
+    assert.deepEqual(JSON.parse(failure.content[0]?.text ?? ""), error);
+    assert.match(failure.content[1]?.text ?? "", hint);
+    assert.doesNotMatch(JSON.stringify(failure), /PRIVATE/u);
+    const http = await post({ command, arguments: args });
+    assert.deepEqual(await http.json(), error);
+  }
+  const stale = await call(
+    { ...request, expectedRevision: null, changes: [{ create: { name: "PRIVATE" } }] },
+    "cellar.edit_locations",
+  );
+  assert.deepEqual(stale.content, [{ type: "text", text: '{"error":"stale"}' }]);
+  assert.equal(db.prepare("SELECT count(*) n FROM cellar_operations").get()?.["n"], 3);
+});
+
 await test("only the authorised owner discovers commands and read-only queries", async (t) => {
   const { rpc, call } = fixture(t);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
@@ -732,30 +797,30 @@ await test("only the authorised owner discovers commands and read-only queries",
     "cellar.repair_beverages",
   ]);
   const write = tools.find((tool) => tool.name === "cellar.register_bottles");
-  assert.deepEqual(write?.inputSchema.required?.toSorted(), [
+  assert.ok(write);
+  assert.deepEqual(write.inputSchema.required?.toSorted(), [
     "entries",
     "expectedRevision",
     "requestId",
   ]);
-  assert.equal(write?.annotations?.readOnlyHint, false);
-  assert.equal(write?.annotations?.idempotentHint, true);
+  assert.equal(write.annotations?.readOnlyHint, false);
+  assert.equal(write.annotations?.idempotentHint, true);
   for (const tool of tools) {
+    assert.equal(tool.inputSchema["additionalProperties"], false);
+    assert.ok(tool.description !== undefined);
     if (tool.name === "cellar.read") {
-      assert.match(tool.description ?? "", /result:null.*unknown/u);
-      assert.match(tool.description ?? "", /empty ID lists.*settled/u);
+      assert.match(tool.description, /result:null.*unknown/u);
+      assert.match(tool.description, /empty ID lists.*settled/u);
     } else {
-      assert.match(tool.description ?? "", /replay.*unchanged.*receipt:requestId/iu);
-      assert.match(tool.description ?? "", /stale.*refresh.*retryConflict/iu);
+      assert.match(tool.description, /replay.*unchanged.*receipt:requestId/iu);
+      assert.match(tool.description, /stale.*refresh.*retryConflict/iu);
     }
   }
   const change = tools.find((tool) => tool.name === "cellar.change_bottles");
-  assert.match(change?.description ?? "", /both.*original IDs/u);
-  assert.match(
-    change?.description ?? "",
-    /bottleHistory.*corrects.*void operation to undo a void/u,
-  );
-  assert.doesNotMatch(write?.description ?? "", /keep_photos/u);
-  for (const tool of tools) assert.equal(tool.inputSchema["additionalProperties"], false);
+  assert.ok(change?.description !== undefined);
+  assert.match(change.description, /both.*original IDs/u);
+  assert.match(change.description, /bottleHistory.*corrects.*void operation to undo a void/u);
+  assert.doesNotMatch(write.description ?? "", /keep_photos/u);
   assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {
     revision: "change",
     result: null,

@@ -151,6 +151,16 @@ function toolError(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
 }
 
+// Keep the first text block machine-readable. Only the rejecting rule knows
+// which requirement failed. Never include submitted values or stored facts.
+const requirements = {
+  exactTargets:
+    "Use exact bottleIds for these edits. A match can set only locationId or reservedFor.",
+  bottleSubject: "Opening and remainingMl require a bottle subject.",
+  priorOperation:
+    "Use bottleHistory to find the operation ID for corrects. Confirm the intended correction before resubmitting.",
+} satisfies Record<NonNullable<ChangeError["requirement"]>, string>;
+
 function failure(error: unknown, handoff?: { reviewUrl: string; message: string }) {
   const problem =
     error instanceof ChangeError
@@ -163,7 +173,16 @@ function failure(error: unknown, handoff?: { reviewUrl: string; message: string 
       : error instanceof ProgramLimit
         ? { error: "limit", limit: error.message, ...handoff }
         : { error: "execution" };
-  return toolError(JSON.stringify(problem));
+  const reply = toolError(JSON.stringify(problem));
+  if (error instanceof ChangeError) {
+    const hint = error.requirement
+      ? requirements[error.requirement]
+      : error.limit === "actions"
+        ? `Limit ${maximumActions} actions per save. Count quantities or targeted IDs plus one action per inline beverage. Agree on any split with the owner first.`
+        : undefined;
+    if (hint !== undefined) reply.content.push({ type: "text", text: hint });
+  }
+  return reply;
 }
 
 const tasks: Record<keyof typeof commands, [string, string]> = {

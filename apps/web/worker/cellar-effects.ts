@@ -16,7 +16,15 @@ import {
   type AnnotationAction,
 } from "../shared/cellar-change.ts";
 
+type ChangeRequirement = "exactTargets" | "bottleSubject" | "priorOperation";
+
 export class ChangeError extends Error {
+  public static invalid(index: number, requirement: ChangeRequirement): ChangeError {
+    const error = new ChangeError("invalid", index);
+    error.requirement = requirement;
+    return error;
+  }
+
   public constructor(
     reason:
       | "captureClaimed"
@@ -42,6 +50,7 @@ export class ChangeError extends Error {
     | undefined;
   public member?: number;
   public limit?: string;
+  public requirement?: ChangeRequirement;
   public index: number | undefined;
 }
 
@@ -258,7 +267,7 @@ function decision(action: StockAction, prior: Prior | undefined, index: number) 
     throw new ChangeError("invalid", index);
   const asserted = restore?.corrects ?? voiding?.corrects ?? editRemoval?.corrects;
   if (asserted !== undefined && asserted !== prior?.operation)
-    throw new ChangeError("invalid", index);
+    throw ChangeError.invalid(index, "priorOperation");
   return { restore, voiding, editRemoval, removal };
 }
 function transition(
@@ -456,7 +465,7 @@ function annotate(
     action.fields.count === undefined &&
     action.fields.subject.type !== "bottle"
   )
-    throw new ChangeError("invalid", index);
+    throw ChangeError.invalid(index, "bottleSubject");
   const { subject: _, ...fields } = action.fields;
   const body =
     "subjects" in fields
