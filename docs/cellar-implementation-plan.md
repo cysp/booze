@@ -1,6 +1,6 @@
-# Codex-first cellar implementation checklist
+# Codex-first cellar implementation record
 
-**Next up · [13g. Verification and cutover](#13g-verification-and-cutover).** Review the [local results](#local-results-for-the-six-journeys) and CI on the proposed release. Obtain separate authority for a maintenance window and merge before starting the [release sequence](deployment.md#release-sequence).
+**Released.** [The six journeys](https://github.com/cysp/booze/pull/339) and [simplified read discovery](https://github.com/cysp/booze/pull/340) are live. Use the [current contract](cellar-mcp-design.md), [intake guide](guided-intake.md) and [deployment instructions](deployment.md) for ongoing work. Earlier checklists below record decisions and evidence at the time of each change. Do not repeat a completed cutover.
 
 ## Working through the backlog
 
@@ -15,7 +15,7 @@ The original baseline on 22 December 2026 was `192894a5a0619d72aba27dcf3d273eabb
 
 ## 13. Six cellar journeys
 
-**Implementation target · 28 December 2026.** Follow 13a–g where older plans or current contracts differ. The clean checkout `842756fe` and fetched main `2b9bc7d140291c14d0466f999338805aa5268927` have the same tree. Local results below cover [PR #339](https://github.com/cysp/booze/pull/339), including the review follow-up. Hosted checks remain open.
+**Implementation target · 28 December 2026.** Section 13 superseded earlier plans. The clean checkout `842756fe` and fetched main `2b9bc7d140291c14d0466f999338805aa5268927` have the same tree. Local results below cover [PR #339](https://github.com/cysp/booze/pull/339), including the review follow-up.
 
 Build guided intake from ordinary search, editing and a single save. Keep the [six MCP tools](cellar-mcp-design.md#mcp-tools), browser HTTP, one owner-scoped writer and one operation log. Both clients choose concrete changes. Code Mode computes answers over selected data. The browser owns unfinished edits in the tab and Codex uses the conversation. The handoff consists of acknowledged media, readings and committed outcomes. The owner can stop with an incomplete but accurate record. No session, purchase record or follow-up queue is required.
 
@@ -99,7 +99,7 @@ Prove [13a](#13a-current-stock) → [13b](#13b-writes-and-recovery) first. Then 
 
 #### 13g. Verification and cutover
 
-- [ ] **13g · Verify and cut over once** (all six journeys, after 13a–f). Carry forward applicable release checks from 12f. Its old contract and separate release are superseded. The reader change can ship independently. No production inventory, personal photos or paid inference in these trials.
+- [x] **13g · Verify and cut over once** (all six journeys, after 13a–f). Carry forward applicable release checks from 12f. Its old contract and separate release are superseded. The reader change can ship independently. No production inventory, personal photos or paid inference in these trials.
   - Run the [implementation checks](#checks-for-implementation) and a fresh unaided Codex conversation with synthetic photos and an isolated cellar. Use the same fixtures across browser, MCP and direct SQL. Check at 360 px, by keyboard and with announced status, with and without a reader. Test the recovery failures singly, then together.
   - Record decisions, taps or turns, calls by kind, SQL work, provider attempts, transferred bytes, time to first useful result, save confirmation and next usable entry. Compare identical baseline and candidate runs, including failures. Separate cold and warm, local and hosted, simulated and actual. Reuse test instrumentation. Keep measurements with the change.
   - Independently review each change against its counterexample. Compare the six paths with the baseline before merging. Block on lost data, privacy or access failures, false completeness, duplicate or partial effects, broken recovery or a failed ordinary journey. Check wrong-owner access, Clerk and MCP audience, client scope, sandbox limits and maintenance denial. Challenge any new round trip or repeated computation lacking a specific user benefit. Physical device behaviour is a follow-up.
@@ -109,7 +109,7 @@ Prove [13a](#13a-current-stock) → [13b](#13b-writes-and-recovery) first. Then 
   - Before any new durable change, revert only to a verified compatible pair. After a write, Keep or other new durable change, close, drain, preserve receipts and files, reconcile and fix forward.
 
   - [x] Complete local integration, independent review, restore and dry run. See [local results](#local-results-for-the-six-journeys).
-  - [ ] Await release review and authority. Reconcile pending work, close and drain, capture the real recovery point, deploy once and verify both clients as above. Follow the [release sequence](deployment.md#release-sequence) for one private migration rehearsal and the final paired recovery point. Reuse the isolated agent and reader results above. No hosted writes or fresh inference are required. The [guidance](cellar-mcp-design.md#booze-cellar-guidance) is staged here only.
+  - [x] [Deployed the six journeys](https://github.com/cysp/booze/actions/runs/52390192002). ChatGPT rejected coded lookups as ambiguous. After the [discovery fix](https://github.com/cysp/booze/actions/runs/52394850029) and tool refresh, standalone Codex and the ChatGPT connector both exposed six read forms. In each client direct and coded bottle status and history length agreed at one revision. These were read-only checks.
   - [ ] Optional phone follow-up. The local 360 px trial covers layout, keyboard, status and accessibility checks. Physical capture and screen reader behaviour remain unmeasured.
 
 #### Local results for the six journeys

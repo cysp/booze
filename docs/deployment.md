@@ -2,7 +2,7 @@
 
 ## Configuration
 
-**First production cutover requires a supervised window.** Follow the [Clerk migration checklist](clerk-migration.md) before merging. A push to `main` can trigger deployment.
+A push to `main` can trigger [deployment](#routine-releases). The [Clerk migration checklist](clerk-migration.md) applies only to the supervised initial switch to production Clerk.
 
 Set two variables in the GitHub `production` environment. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as GitHub secrets and the four Worker secrets below in Cloudflare.
 
@@ -63,7 +63,7 @@ oauth.callback_port = 8765
 
 Let Codex discover the resource from Booze. Setting `oauth_resource` as well [duplicated the resource parameter in both tested builds](clerk-integration-research.md#codex-registration-check). Before consent, check for a single `resource=https://booze.chikachow.org/mcp` and the registered callback.
 
-Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. Expect [the configured tools](cellar-mcp-design.md#mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
+Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. After changing [MCP guidance](cellar-mcp-design.md#booze-cellar-guidance), refresh Booze Cellar’s tools in ChatGPT and start a fresh Codex session. Expect [the configured tools](cellar-mcp-design.md#mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
 
 For failures check issuer, audience, client ID, owner and sole site membership. Cross-origin browser MCP requests are denied. Keep credentials, codes and callback query strings out of logs.
 
@@ -77,7 +77,9 @@ When a change affects loading, compare the base and proposed production builds i
 
 ## Release sequence
 
-The [six-journey cutover](cellar-implementation-plan.md#13g-verification-and-cutover) requires separate approval for the merge and outage. The merge can trigger deployment automatically. Run this sequence once.
+For current deployments follow [routine releases](#routine-releases). The [six-journey cutover](cellar-implementation-plan.md#13g-verification-and-cutover) below is complete.
+
+### Historical six-journey cutover
 
 Rehearse the SQL migration once on a disposable copy of the verified D1 restore from step 2, before merging. To shorten the outage, an authorised recent private backup can serve instead. In that case check intervening changes against the final recovery point, including media changes outside the inventory revision. Verify the ledger, owner, IDs, assignments and links. Compare departure facts against recorded transitions, including ambiguous cases left unknown. Resolve unexplained differences before merging.
 
@@ -86,8 +88,10 @@ Keep the paired D1 and R2 recovery point in either case. Verify the retained fil
 1. Stop intake and resolve pending saves, uploads, launches and removals. Settle [temporary media](#recovery-preparation) before closing because maintenance suspends cleanup. Preserve exact requests for uncertain outcomes. The new tab format leaves earlier drafts untouched and warns the owner. It cannot replay a previous version’s submission. Reconcile the original claim, operations and affected stock before repeating anything. An absent operation cannot exclude a settled no-op.
 2. Close and drain under [maintenance](#maintenance-window) **before merging**. Take a [paired recovery point](#recovery-preparation) and check the migration ledger. Keep writers closed across migration, deployment and verification. An old writer can change status without maintaining `removal_json`. Older readers also assume complete effects.
 3. Apply the effective-removal migration through the release job. Preserve legacy effects, operation order, request keys, claims, retained readings and files. Verify the serving commit and health. In [read-only verification](#read-only-verification), check owner access, current IDs, past departures, history, a known retained photo and scheduled configuration. Expect only read and photo viewing tools.
-4. Refresh browser tabs. Publish the [Booze Cellar guidance](cellar-mcp-design.md#booze-cellar-guidance) only with approval. Reconcile before reopening, then check discovery of all six tools in a fresh client. Use isolated data for write checks.
+4. Refresh browser tabs. Reconcile before reopening, then check discovery of all six tools in a fresh client. Use isolated data for write checks.
 5. Before any new durable change, revert only to a verified compatible application and data pair. After a save, Keep or any other durable change, close and drain again, preserve receipts and files, reconcile and [fix forward](#recover-after-later-writes).
+
+### Routine releases
 
 Routine releases use the existing D1 and R2 data in place. The [completed switch](cellar-implementation-plan.md#10-switch-once-and-retire-old-paths) is recorded separately. Never rerun the conversion or deploy a historical writer over the current cellar.
 
