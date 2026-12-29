@@ -31,7 +31,7 @@ Send a self-contained function. Its local closure stays in the client. Return co
 
 ### From a query to a change
 
-Use a query to identify the targets and consequences the owner needs to consider. Send [concrete actions](cellar-mcp-design.md#how-changes-work) once the instruction is clear. The writer accepts no code. It checks the exact IDs and revision and calculates effects inside Booze. A read confers no authority to act. The browser can save without a working sandbox.
+Use a query to identify the targets and consequences the owner needs to consider. Send [a command](cellar-mcp-design.md#how-changes-work) once the instruction is clear. Commands accept no code. Booze resolves constrained matches, checks exact IDs and calculates effects at the inspected revision. A read confers no authority to act. The browser can save without a working sandbox.
 
 ### Retrying a successful empty selection
 

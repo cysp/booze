@@ -9,18 +9,16 @@ Start with one label. Use what the owner has already supplied. Ask for the one f
 The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in the catalogue. Glare covers the year. Ask “Is it 2020, 2021 or another year?” If useful, suggest tilting the label to show the name and year together. Preserve the count and destination. Once the release is clear, skip further questions.
 
 - In the browser, set quantity and location while the label is being read. Enter the vintage inline and choose a release. A suggested match fills the same editor as a manual choice. After saving, the receipt and the next camera action appear together. The next addition carries forward only the location.
-- In chat, visible facts can settle the choice without sending a file to Booze. If the owner has already authorised the exact addition, use one [write](cellar-mcp-design.md#one-write-and-its-recovery). Here `farm-red-2020`, `garage` and `change-7` stand for the IDs and revision inspected.
+- In chat, visible facts can settle the choice without sending a file to Booze. If the owner has already authorised the exact addition, use one [`cellar.register_bottles` call](cellar-mcp-command-design.md#register-bottles). Here `farm-red-2020`, `garage` and `change-7` stand for the IDs and revision inspected.
 
 ```json
 {
   "requestId": "ba39cbe6-0919-4314-a45f-81bcfab7bee6",
   "expectedRevision": "change-7",
-  "actions": [
+  "entries": [
     {
-      "kind": "create",
-      "type": "bottle",
-      "quantity": 6,
-      "fields": { "beverageId": "farm-red-2020", "locationId": "garage" }
+      "beverage": { "id": "farm-red-2020" },
+      "action": { "add": { "quantity": 6, "locationId": "garage" } }
     }
   ]
 }
@@ -28,7 +26,7 @@ The owner wants six identical bottles in Garage. Farm Red 2020 and 2021 are in t
 
 Show **Added 6 · Garage** from the [receipt](../apps/web/src/cellar-receipt.ts). **View bottles** filters Stock to those six IDs. Keep them for a follow-up such as “Those six cost $30 each.” Report the addition without calculating a new cellar total. If refresh fails, show that the save succeeded and offer a refresh. Never repeat a confirmed addition.
 
-For a mixed shelf, start in Garage, describe four half bottles, then choose another beverage for two full bottles in Fridge. Select two already recorded unknowns under their intended choice. Preserve their placements. Save once and show **Added 6 · Identified 2** with separate links. The next entry starts in Garage. There is no promised total. If the owner says “I see six” and four are recorded, clarify whether six is a count or an addition before changing stock.
+For a mixed shelf, start in Garage, describe four half bottles, then choose another beverage for two full bottles in Fridge. Select two already recorded unknowns under their intended choice. Preserve their placements. If a new beverage spans several entries, save it first and use its returned ID. Save the bottle entries together and show **Added 6 · Identified 2** with separate links. The next entry starts in Garage. There is no promised total. If the owner says “I see six” and four are recorded, clarify whether six is a count or an addition before changing stock.
 
 ### Comparing explicit facts
 
@@ -81,7 +79,7 @@ Upload `purpose` controls retention. Browser upload `mode` independently control
 
 The [upload handler](../apps/web/worker/cellar-media.ts) reserves the ordered batch under the owner and request ID. Retries bind the same bytes, purpose, mode, source and target. Pending files stay private until the [selection](../apps/web/worker/cellar-selection.ts) publishes in one conditional transaction. It checks ownership, the expected version and availability, then records the new order and any pending attempt.
 
-When a known Add includes keeping photos, check the catalogue and location together, import the chosen photos together and save from the successful receipt. Use its `captureId` and set each dependent bottle action’s `selectionVersion` to `selection.version`. Report the write receipt directly. The upload leaves the inspected stock revision unchanged. No intermediate review or subsequent read is needed for this path.
+When a known Add includes keeping photos, check the catalogue and location together, import the chosen photos together and save from the successful receipt. On each dependent entry, set `evidence.captureId` to the returned `captureId` and `evidence.selectionVersion` to `selection.version`. Report the write receipt directly. The upload leaves the inspected stock revision unchanged. No intermediate review or subsequent read is needed for this path.
 
 `selection.ids` gives the complete order, while `evidenceIds` lists just the uploaded files. Recovery returns the original publication version even after a later edit. Check the current selection when resuming, changing angles or resolving a stale rejection. A fresh receipt already establishes the order for [immediate recognition](#interaction-while-waiting).
 
@@ -103,13 +101,11 @@ To remove retained media, review the affected readings in the browser and confir
 
 ### Resume without unnecessary conflicts
 
-Reopen the [capture review](../apps/web/worker/cellar-review.ts) by ID. Check any committed operation and bottle IDs first, even if photos have expired. Preserve independent choices. A retake, removed input or changed reading requires review only for a choice relying on it. If evidence disappears, continue manually without another upload. Never redirect identification to a replacement bottle.
+Recover an uncertain [save by request ID](cellar-mcp-command-design.md#receipts-and-recovery) before starting another one. Reopen the [capture review](../apps/web/worker/cellar-review.ts) to see the current selection and previously linked bottles. These links may span several saves. A retake, removed input or changed reading requires review only for a choice relying on it. Preserve independent choices. If evidence disappears, continue manually without another upload.
 
-- **Add** creates physical IDs. **Identify** updates explicit, disjoint in-stock unknown IDs with `fields.expectedBeverageId: null` and the chosen `beverageId`. Either works without photos. To correct an existing assignment, name the prior beverage.
-- A save can combine both. When using a scan, submit its top-level `captureId`. The first successful Add or Identify closes Add for that capture permanently. A competing Add or an Identify overtaken by the first claim receives the winning operation, bottle IDs and created count, possibly zero. When the IDs exceed the MCP reply limit, the response gives the operation and counts. Open the scan in Booze for the full list. Later Identify saves can select further unknown IDs. A correction, void or expired photo never reopens Add.
-- Attach `selectionVersion` only to bottle actions relying on the reviewed views. Include `fields.readingId` and the supporting `fields.region` when used. A typed answer is an owner fact. The [writer](../apps/web/worker/cellar-prior.ts) rechecks dependencies at commit even when the stock revision has stayed the same. Temporary inputs can validate a decision. Only retained evidence can be cited durably.
-
-The browser builds [actions from editing groups](../apps/web/src/cellar-intake.ts). Codex submits the same [write contract](cellar-mcp-design.md#two-action-forms). Recover an uncertain save from the exact request before starting another one.
+- **Add** creates physical IDs. **Identify** assigns a beverage to exact in-stock unknown IDs. The [browser](../apps/web/src/cellar-intake.ts) and MCP can combine both in one registration. To correct a known assignment, use `change_bottles` and name the prior beverage.
+- Reopening linked photos offers identification. Choose **Use photos for a new addition** only after checking previous results. Reusing evidence with a fresh request ID can add bottles again.
+- Put `captureId`, `selectionVersion` and any supporting `readingId` and `region` inside the entry’s `evidence`. A suggested size depends on the reading even for unidentified bottles. The [writer](../apps/web/worker/cellar-prior.ts) checks these dependencies at commit. Temporary views can validate a choice. Only retained originals and readings can be cited durably. A region uses the one-based index in the reviewed reading, even after a retake changes upload order.
 
 ## Evidence and limits
 

@@ -34,7 +34,7 @@ pnpm exec cf deploy --prebuilt --no-provision --dry-run
 
 Run `pnpm run test:browser` in `apps/web`. The [loopback harness](../apps/web/scripts/cellar-move.ts) uses a private temporary database, bucket, fixture reader, SDK client and browser build without a Clerk key. It exercises the Worker with and without recognition, whole-cellar reads and guest isolation. No legacy server or Codex process is required. The release itself requires Clerk credentials. Test hosted changes only with separate authorisation and isolated bindings.
 
-Refresh MCP discovery in each client without executing a live write. Expect [six tools](cellar-mcp-design.md#mcp-tools) in writable mode with a reader. Check that `cellar.import_photos` declares `photos` via `openai/fileParams` and defaults to temporary Find. Retention uses `cellar.keep_photos`. Only `cellar.read` accepts code. Verify `cellar.write` takes explicit actions and `cellar.recognise` is absent without a reader. Check the [native import procedure](guided-intake.md#direct-transfer-from-codex) against the connected instructions. Use the picker when native references are unavailable. Disclose the recognition provider before requesting a reading.
+Refresh MCP discovery in each client without executing a live write. Expect [eleven tools](cellar-mcp-design.md#mcp-tools) in writable mode with a reader. Check that `cellar.import_photos` declares `photos` via `openai/fileParams` and defaults to temporary Find. Retention uses `cellar.keep_photos`. Only `cellar.read` accepts code. Check all six command inputs at default client settings, including `withinBottleIds`, regions, purchase prices and drinking windows. Confirm the general writer is gone and `cellar.recognise` is absent without a reader. Check the [native import procedure](guided-intake.md#direct-transfer-from-codex) against the connected instructions. Use the picker when native references are unavailable. Disclose the recognition provider before requesting a reading.
 
 ### Physical phone trial
 
@@ -77,7 +77,14 @@ When a change affects loading, compare the base and proposed production builds i
 
 ## Release sequence
 
-For current deployments follow [routine releases](#routine-releases). The [six-journey cutover](cellar-implementation-plan.md#13g-verification-and-cutover) below is complete.
+Follow [routine releases](#routine-releases) and apply the following steps when switching from the general writer.
+
+### Bottle command cutover
+
+1. Before merging, stop intake and reconcile outstanding requests in each tab and conversation. Recover uncertain saves on the old contract using the exact original requests. A settled no-op may have no visible history. Preserve any unsent draft separately. Drain old writes and prepare a [recovery point](#recovery-preparation). Use the [maintenance window](#maintenance-window) to prevent concurrent writes during the switch.
+2. The release adds nullable `receipt_json` to `cellar_operations`. Leave existing operations, fingerprints, capture claims, evidence and IDs intact. Check migration lineage, the serving version and traffic allocation. Verify the owner's stock, assignments, history and retained photos under read-only verification before reopening.
+3. Reload the browser and refresh MCP discovery in both clients. Check [eleven tools](#isolated-candidate-rehearsal) with a reader. Exercise commands, request lookup and retries on isolated data. Restore only unsent intent after checking current facts. The browser can recover an exact settled legacy request. If no settlement is visible it keeps the request pending. Check the original request, stock and history in another tab and reconcile before any new submission. Never infer failure from an absent receipt.
+4. If verification fails, keep writes closed and investigate. After new commands settle, an older writer cannot preserve their receipt and evidence semantics. Use a forward fix or the [recovery procedure](#recover-after-later-writes) that accounts for every intervening change.
 
 ### Historical six-journey cutover
 
