@@ -93,17 +93,19 @@ function SaveStatus({
             openStock();
             void cellar.submit(
               {
-                requestId: crypto.randomUUID(),
-                expectedRevision: cellar.refreshFailed ? undo.corrects : cellar.workspace.revision,
-                actions: [
-                  {
-                    kind: "update",
-                    type: "bottle",
-                    ids: [undo.id],
-                    selection: "identified",
-                    fields: { restore: { corrects: undo.corrects } },
-                  },
-                ],
+                command: "change_bottles",
+                arguments: {
+                  requestId: crypto.randomUUID(),
+                  expectedRevision: cellar.refreshFailed
+                    ? undo.corrects
+                    : cellar.workspace.revision,
+                  changes: [
+                    {
+                      target: { bottleIds: [undo.id] },
+                      action: { restore: { corrects: undo.corrects } },
+                    },
+                  ],
+                },
               },
               false,
             );
@@ -342,7 +344,15 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
             onClick={() => {
               showReceipt();
               if (!pending.reset)
-                setScreen(pending.write.actions[0]?.type === "location" ? "Locations" : "Stock");
+                setScreen(
+                  (
+                    "command" in pending.write
+                      ? pending.write.command === "edit_locations"
+                      : pending.write.actions[0]?.type === "location"
+                  )
+                    ? "Locations"
+                    : "Stock",
+                );
               void cellar.submit(pending.write, pending.reset);
             }}
           >

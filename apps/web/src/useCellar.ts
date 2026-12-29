@@ -1,6 +1,6 @@
 import { locationNames, stockCounts } from "./cellar-stock.ts";
-import { describeReceipt } from "./cellar-receipt.ts";
-import { maximumActions, writeReceipt } from "../shared/cellar-change.ts";
+import { confirmCommand, describeReceipt } from "./cellar-receipt.ts";
+import { maximumActions, writeReceipt, type CellarAction } from "../shared/cellar-change.ts";
 import { uploadReceipt } from "../shared/cellar-capture.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -26,7 +26,7 @@ import {
   type Draft,
   type Session,
   type Workspace,
-  type Write,
+  type Submission,
 } from "./cellar-intake.ts";
 
 export const api = "/api/cellar";
@@ -224,58 +224,75 @@ function limitMessage(limit: string | undefined) {
   }
 }
 
-function rejectedMessage(
-  { error, limit, index, member, winner }: z.infer<typeof rejection>,
-  write: Write,
-) {
-  if (winner)
-    return (
-      "Scan already used. Added " +
-      winner.createdCount +
-      " and identified " +
-      (winner.bottleIds.length - winner.createdCount) +
-      ". Your edits were not saved."
-    );
-  const messages = ["Nothing saved."];
-  if (error === "limit") messages.push(limitMessage(limit));
-  if (error === "stale") messages.push("The cellar changed. Review your selection again.");
-  if (index !== undefined) {
-    const action = write.actions[index];
-    let target = "Check change " + (index + 1);
-    if (member !== undefined && action?.type === "bottle" && action.kind === "update") {
-      target += ", bottle " + (member + 1);
-    }
-    messages.push(target + ".");
-  }
-  if (messages.length === 1) messages.push("Check your selection and evidence.");
-  return messages.join(" ");
+// Only keep the editable fields for a rejected stock or location form.
+function isRepeat(write: Submission) {
+  return (
+    "command" in write &&
+    write.command === "register_bottles" &&
+    write.arguments.entries.every(
+      (e) => "add" in e.action && e.beverage !== null && "id" in e.beverage,
+    )
+  );
 }
-
+function rejectedEdit(write: Submission): CellarAction | undefined {
+  if (!("command" in write)) return write.actions[0];
+  if (write.command === "edit_locations") {
+    const change = write.arguments.changes[0];
+    if (!change) return undefined;
+    if ("create" in change) return { kind: "create", type: "location", fields: change.create };
+    return {
+      kind: "update",
+      type: "location",
+      id: change.rename.id,
+      fields: { name: change.rename.name },
+    };
+  }
+  if (write.command !== "change_bottles") return undefined;
+  const first = write.arguments.changes[0];
+  if (!first || !("bottleIds" in first.target)) return undefined;
+  const { action } = first;
+  if (!("set" in action || "restore" in action)) return undefined;
+  const fields =
+    "restore" in action
+      ? action
+      : { locationId: action.set.locationId, reservedFor: action.set.reservedFor };
+  return { kind: "update", type: "bottle", ids: first.target.bottleIds, fields };
+}
 function rejectionOutcome(
   problem: z.infer<typeof rejection>,
-  write: Write,
+  write: Submission,
+  beveragesSaved: boolean,
 ): NonNullable<Session["outcome"]> {
-  const [action] = write.actions;
-  if (action?.type === "bottle" && action.kind === "update") {
-    const [id] = action.ids;
-    const corrects = action.fields.restore?.corrects;
-    if (id !== undefined && corrects !== undefined) {
-      // Only a stale snapshot permits another attempt. The original departure
-      // stays pinned, including when recovering a previously uncertain Undo.
-      if (problem.error === "stale")
-        return {
-          message: "The cellar changed. Nothing undone. Check Stock before trying Undo again.",
-          ids: [],
-          undo: { id, corrects },
-        };
-      return { message: "Could not undo this drink. Check the bottle’s history.", ids: [] };
-    }
+  const { error, index, limit, member } = problem;
+  const action = rejectedEdit(write);
+  if (
+    action?.type === "bottle" &&
+    action.kind === "update" &&
+    action.fields.restore?.corrects !== undefined &&
+    action.ids[0] !== undefined
+  ) {
+    if (error === "stale")
+      return {
+        message: "The cellar changed. Nothing undone. Check Stock before trying Undo again.",
+        ids: [],
+        undo: { id: action.ids[0], corrects: action.fields.restore.corrects },
+      };
+    return { message: "Could not undo this drink. Check the bottle’s history.", ids: [] };
   }
-  return {
-    message: rejectedMessage(problem, write),
-    ids: problem.winner?.bottleIds ?? [],
-    revision: problem.winner?.operationId,
-  };
+  const messages = [
+    beveragesSaved ? "Beverages saved. Bottle changes were not saved." : "Nothing saved.",
+  ];
+  if (error === "limit") messages.push(limitMessage(limit));
+  if (error === "stale") messages.push("The cellar changed. Review your selection again.");
+  if (index !== undefined)
+    messages.push(
+      "Check change " +
+        (index + 1) +
+        (member === undefined ? "" : ", bottle " + (member + 1)) +
+        ".",
+    );
+  if (messages.length === 1) messages.push("Check your selection and evidence.");
+  return { message: messages.join(" "), ids: [] };
 }
 
 const launch = z.object({ readingId: z.uuid() });
@@ -546,28 +563,25 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       );
     }
   }
-  async function submit(write: Write, reset: boolean) {
+  async function submit(write: Submission, reset: boolean) {
     if (refreshRequired || (pending && pending.write !== write)) return;
     await run(async () => {
       persist({ ...session, pending: { write, reset } });
       const response = await request(api, json(write));
       if (!response.ok) {
         const problem = await rejectedWrite(response);
-        const { error, winner } = problem;
-        const claim = winner
-          ? { operationId: winner.operationId, ids: winner.bottleIds }
-          : draft.claim;
+        const { error } = problem;
         recordOutcome(
           {
             ...session,
             pending: undefined,
-            draft: reset && error !== "limit" ? { ...draft, claim, refreshRequired: true } : draft,
+            draft: reset && error !== "limit" ? { ...draft, refreshRequired: true } : draft,
           },
           {
-            ...rejectionOutcome(problem, write),
+            ...rejectionOutcome(problem, write, reset && draft.beveragesSaved === true),
             // Keep only the editable action with the owner-scoped message.
             // A definitive conflict never reuses its previous request key.
-            rejectedEdit: !reset && error === "stale" ? write.actions[0] : undefined,
+            rejectedEdit: !reset && error === "stale" ? rejectedEdit(write) : undefined,
           },
         );
         if (error === "limit") return;
@@ -575,26 +589,25 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         else await refreshWorkspace();
         return;
       }
-      const ack = writeReceipt.parse(await response.json());
-      const outcome = describeReceipt(ack, write, workspace);
+      const reply: unknown = await response.json();
+      const { outcome, draft: remaining } =
+        "command" in write
+          ? confirmCommand(write, reply, workspace, draft)
+          : {
+              outcome: describeReceipt(writeReceipt.parse(reply), write, workspace),
+              draft: undefined,
+            };
+      const expected =
+        "command" in write ? write.arguments.expectedRevision : write.expectedRevision;
+      if (outcome.revision === undefined) throw new Error("Missing revision");
       recordOutcome(
         {
-          revision:
-            reset || session.revision === write.expectedRevision ? ack.revision : session.revision,
-          draft: reset ? fresh(draft.location) : draft,
+          revision: reset || session.revision === expected ? outcome.revision : session.revision,
+          draft: remaining ?? (reset ? fresh(draft.location) : draft),
         },
         outcome,
       );
-      // A repeat needs only the catalogue, locations and committed revision.
-      // Don't refresh the stock list until the owner actually opens it.
-      if (
-        reset &&
-        !pending &&
-        write.actions.every(
-          (a) =>
-            a.kind === "create" && a.type === "bottle" && typeof a.fields.beverageId === "string",
-        )
-      ) {
+      if (reset && !pending && isRepeat(write)) {
         setRefreshState("deferred");
         return;
       }
@@ -910,7 +923,7 @@ export type Cellar = {
   review: () => void;
   recoverMissing: (error: unknown, captureId: string) => boolean;
   photos: (next: Draft, files?: File[]) => Promise<void>;
-  submit: (write: Write, reset: boolean) => Promise<void>;
+  submit: (write: Submission, reset: boolean) => Promise<void>;
   decide: (body: object, next: Draft) => Promise<void>;
   request: typeof fetch;
   setMessage: (text: string) => void;

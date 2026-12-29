@@ -2,13 +2,8 @@ import { clean, makerStyles, stockTitle, title } from "../shared/cellar-catalogu
 import { canonicalAdditionInput } from "../shared/addition-operation.ts";
 import { z } from "zod";
 import { cellarDatasets, type CellarData } from "../shared/cellar.ts";
-import {
-  actionSize,
-  maximumActions,
-  cellarWrite,
-  cellarAction,
-  type CellarAction,
-} from "../shared/cellar-change.ts";
+import { maximumActions, cellarWrite, cellarAction } from "../shared/cellar-change.ts";
+import { cellarCommand, type CellarCommand, type CommandInput } from "../shared/cellar-command.ts";
 import { capturePlan } from "../shared/cellar-capture.ts";
 import { labelRegion } from "../shared/cellar-facts.ts";
 
@@ -32,6 +27,7 @@ export type Workspace = z.infer<typeof snapshot>;
 export type Bottle = CellarData["bottles"][number];
 export type Beverage = CellarData["beverages"][number];
 export type Write = z.infer<typeof cellarWrite>;
+export type Submission = CellarCommand | Write;
 
 const citation = z.object({ readingId: z.uuid(), region: labelRegion }).optional();
 const row = z.object({
@@ -82,7 +78,10 @@ export const draftSchema = z.object({
   groups: z.array(allocation).nonempty(),
   active: z.int().nonnegative(),
   captureId: z.uuid().optional(),
-  claim: z.object({ operationId: z.string(), ids: z.array(z.string()) }).optional(),
+  linkedCount: z.int().optional(),
+  reusePhotos: z.literal(true).optional(),
+  beveragesSaved: z.literal(true).optional(),
+  claim: z.object({ operationId: z.string().optional(), ids: z.array(z.string()) }).optional(),
   evidenceIds: z.array(z.uuid()),
   readingId: z.uuid().optional(),
   find: z.boolean(),
@@ -299,11 +298,11 @@ export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> 
   const records = new Map<string, Bottle[]>();
   const bottles = new Map(data.bottles.map((b) => [b.id, b]));
   for (const { captureId, bottleIds } of data.evidence) {
-    if (bottleIds.length === 0 || records.has(captureId)) continue;
-    const targets: Bottle[] = [];
+    if (bottleIds.length === 0) continue;
+    const targets = records.get(captureId) ?? [];
     for (const id of bottleIds) {
       const b = bottles.get(id);
-      if (b && b.status !== "void") targets.push(b);
+      if (b && b.status !== "void" && !targets.includes(b)) targets.push(b);
     }
     records.set(captureId, targets);
   }
@@ -332,7 +331,9 @@ export function manualSelection(
     : (draft.version ?? draft.readingId ?? draft.evidenceIds[0]);
 }
 export function needsConfirmation(g: Allocation, draft: Draft): boolean {
-  if (g.beverage === null || g.beverage === "") return false;
+  if (g.beverage === null)
+    return g.selectionVersion !== undefined && g.selectionVersion !== draft.version;
+  if (g.beverage === "") return false;
   return (
     (g.previewUpload !== undefined && g.previewUpload !== draft.upload?.id) ||
     (g.selectionVersion !== undefined && g.selectionVersion !== manualSelection(draft, g.beverage))
@@ -357,55 +358,44 @@ function bottleSource(draft: Draft, identity: Row["source"], sizeReadingId: stri
   return identity ?? (sizeReadingId === undefined ? undefined : { readingId: sizeReadingId });
 }
 
-function bottleAction(
-  draft: Draft,
-  g: Allocation,
-  b: Row | NonNullable<Allocation["existing"]>,
-  beverageId: string | { created: number } | null,
-): Extract<CellarAction, { type: "bottle" }> {
+type Registration = CommandInput<"register_bottles">["entries"][number];
+function citationFor(draft: Draft, g: Allocation, b: Row | NonNullable<Allocation["existing"]>) {
   const source = bottleSource(
     draft,
-    beverageId === null ? undefined : b.source,
+    g.beverage === null ? undefined : b.source,
     "selected" in b ? undefined : b.sizeReadingId,
   );
-  const selectionVersion = source ? draft.version : g.selectionVersion;
-  const dependency = selectionVersion === undefined ? {} : { selectionVersion };
-  if ("selected" in b) {
-    return {
-      kind: "update",
-      type: "bottle",
-      ids: b.selected,
-      selection: "identified",
-      ...dependency,
-      fields: { expectedBeverageId: b.expectedBeverageId, beverageId, ...source },
-    };
-  }
+  const selectionVersion = source ? (draft.version ?? source.readingId) : g.selectionVersion;
+  if (selectionVersion === undefined) return selectionVersion;
+  if (draft.captureId === undefined) throw new Error("Check the changed photos before saving.");
+  return { captureId: draft.captureId, selectionVersion, ...source };
+}
+
+function addEntry(
+  draft: Draft,
+  g: Allocation,
+  b: Row,
+  beverage: Registration["beverage"],
+): Registration {
   const quantity = Number(b.quantity);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > maximumActions)
     throw new Error("Choose a quantity from 1 to " + maximumActions + ".");
   if (b.size !== "" && (!Number.isFinite(Number(b.size)) || Number(b.size) <= 0))
     throw new Error("Enter a positive size in mL.");
   return {
-    kind: "create",
-    type: "bottle",
-    quantity,
-    ...dependency,
-    fields: {
-      beverageId,
-      locationId: b.location || null,
-      ...(b.size === "" ? {} : { netContent: { value: Number(b.size), unitCode: "MLT" } }),
-      ...source,
+    beverage,
+    action: {
+      add: {
+        quantity,
+        ...(b.location !== "" && { locationId: b.location }),
+        ...(b.size !== "" && { volumeMl: Number(b.size) }),
+      },
     },
+    evidence: citationFor(draft, g, b),
   };
 }
 
-// One deliberate choice owns its creation reference. Never coalesce equal descriptions.
-export function groupActions(
-  draft: Draft,
-  g: Allocation,
-  claimed: boolean,
-  index: number,
-): CellarAction[] {
+export function groupEntries(draft: Draft, g: Allocation, claimed: boolean): Registration[] {
   const { existing } = g;
   if ((existing || claimed || g.bottles.length === 0) && (existing?.selected.length ?? 0) === 0)
     throw new Error("Select the exact bottles to identify.");
@@ -413,48 +403,96 @@ export function groupActions(
     throw new Error("Choose a beverage for each group.");
   if (g.beverage === existing?.expectedBeverageId) throw new Error("Choose a different identity.");
   if (needsConfirmation(g, draft)) throw new Error("Check the changed photos before saving.");
-  const actions: CellarAction[] = [];
-  const beverageId = isNewBeverage(g.beverage) ? { created: index } : g.beverage;
-  if (isNewBeverage(g.beverage)) {
-    if (!g.name.trim()) throw new Error("Describe the new beverage.");
-    actions.push({ kind: "create", type: "beverage", fields: release(g) });
-  }
-  if (!claimed) for (const b of g.bottles) actions.push(bottleAction(draft, g, b, beverageId));
-  if (existing) actions.push(bottleAction(draft, g, existing, beverageId));
-  return actions;
+  const beverage = entryBeverage(g);
+  const entries: Registration[] = [];
+  if (!claimed)
+    for (const b of g.bottles) {
+      entries.push(addEntry(draft, g, b, beverage));
+    }
+  if (existing)
+    entries.push({
+      beverage,
+      action: { identify: { bottleIds: existing.selected } },
+      evidence: citationFor(draft, g, existing),
+    });
+  return entries;
+}
+
+// Only a beverage shared by several entries or needed for reassignment
+// requires an earlier save. Keep its draft position through exact recovery.
+export function prerequisiteGroups(draft: Draft): number[] {
+  return draft.groups.flatMap((g, i) =>
+    isNewBeverage(g.beverage) &&
+    ((g.existing && g.existing.expectedBeverageId !== null) ||
+      (draft.claim ? 0 : g.bottles.length) + Number(!!g.existing) > 1)
+      ? [i]
+      : [],
+  );
 }
 
 export function submitDraft(
   draft: Draft,
   workspace: Workspace,
   revision = workspace.revision,
-): Write {
-  const captureId = draft.claim && draft.evidenceIds.length === 0 ? undefined : draft.captureId;
+): CellarCommand {
   if (draft.find || draft.upload) throw new Error("Finish the photo review first.");
-  const claimed = draft.claim !== undefined;
-  const targets = new Map<string, string | null>();
-  if (draft.groups.some((g) => g.existing))
-    for (const b of workspace.data.bottles)
-      if (b.status === "inStock") targets.set(b.id, b.beverageId);
-  const actions: CellarAction[] = [];
-  for (const g of draft.groups) {
-    const { existing } = g;
-    if (existing)
-      for (const id of existing.selected) {
-        if (targets.get(id) !== existing.expectedBeverageId || !targets.delete(id))
+  const targets = new Map(
+    workspace.data.bottles.filter((b) => b.status === "inStock").map((b) => [b.id, b.beverageId]),
+  );
+  const entries: Registration[] = [];
+  const shared = prerequisiteGroups(draft);
+  let count = 0;
+  for (const [i, g] of draft.groups.entries()) {
+    if (g.existing)
+      for (const id of g.existing.selected) {
+        if (targets.get(id) !== g.existing.expectedBeverageId || !targets.delete(id))
           throw new Error("Select the exact bottles to identify. One or more are unavailable.");
       }
-    actions.push(...groupActions(draft, g, claimed, actions.length));
+    const rows = groupEntries(draft, g, !!draft.claim);
+    count += rows.reduce(
+      (n, item) =>
+        n +
+        ("add" in item.action ? item.action.add.quantity : item.action.identify.bottleIds.length),
+      0,
+    );
+    if (isNewBeverage(g.beverage) && !shared.includes(i)) count += 1;
+    entries.push(...rows);
   }
-  const count = actions.reduce((n, a) => n + actionSize(a), 0);
   if (count > maximumActions)
     throw new Error("Use at most " + maximumActions + " changes including new beverages.");
-  return cellarWrite.parse({
-    requestId: crypto.randomUUID(),
-    expectedRevision: revision,
-    ...(captureId === undefined ? {} : { captureId }),
-    actions,
-  });
+  const base = { requestId: crypto.randomUUID(), expectedRevision: revision };
+  if (shared.length > 0)
+    return cellarCommand.parse({
+      command: "edit_beverages",
+      arguments: {
+        ...base,
+        changes: draft.groups.flatMap((g, i) =>
+          shared.includes(i) ? [{ create: release(g) }] : [],
+        ),
+      },
+    });
+  const correction = draft.groups.find((g) => typeof g.existing?.expectedBeverageId === "string");
+  if (correction?.existing) {
+    if (entries.length !== 1) throw new Error("Correct one identity at a time.");
+    return cellarCommand.parse({
+      command: "change_bottles",
+      arguments: {
+        ...base,
+        changes: [
+          {
+            target: { bottleIds: correction.existing.selected },
+            action: {
+              reassign: {
+                expectedBeverageId: correction.existing.expectedBeverageId,
+                beverageId: correction.beverage,
+              },
+            },
+          },
+        ],
+      },
+    });
+  }
+  return cellarCommand.parse({ command: "register_bottles", arguments: { ...base, entries } });
 }
 
 export const saved = z.object({
@@ -470,7 +508,9 @@ export const saved = z.object({
       revision: z.string().nullable().optional(),
     })
     .optional(),
-  pending: z.object({ write: cellarWrite, reset: z.boolean() }).optional(),
+  pending: z
+    .object({ write: z.union([cellarCommand, cellarWrite]), reset: z.boolean() })
+    .optional(),
 });
 export type Session = z.infer<typeof saved>;
 export function restore(workspace: Workspace, key: string): Session {
@@ -526,6 +566,8 @@ export function withoutPhotos(draft: Draft): Draft {
     ...draft,
     find: false,
     temporary: undefined,
+    linkedCount: undefined,
+    reusePhotos: undefined,
     claim: undefined,
     requiresSelection: undefined,
     evidenceIds: [],
@@ -540,10 +582,7 @@ export function withoutPhotos(draft: Draft): Draft {
 export function reviewedViews(review: z.infer<typeof resumed>): Partial<Draft> {
   return {
     temporary: review.temporary,
-    claim:
-      review.operationId === undefined
-        ? undefined
-        : { operationId: review.operationId, ids: (review.bottles ?? []).map((b) => b.id) },
+    linkedCount: review.bottles?.length,
     evidenceIds: review.evidenceIds,
     requiresSelection: review.requiresSelection,
     version: review.version,
@@ -574,5 +613,22 @@ export function reopen(local: Draft, review: z.infer<typeof resumed>): Draft {
         }),
     captureId,
     ...reviewedViews(review),
+    ...((local.captureId !== captureId ||
+      (review.operationId !== undefined && !local.reusePhotos)) &&
+    review.bottles?.length !== undefined &&
+    review.bottles.length > 0
+      ? {
+          claim: { ids: review.bottles.map((b) => b.id) },
+          find: local.captureId === captureId && local.find,
+        }
+      : {}),
   };
+}
+
+function entryBeverage(g: Allocation) {
+  if (isNewBeverage(g.beverage)) {
+    if (!g.name.trim()) throw new Error("Describe the new beverage.");
+    return { create: release(g) };
+  }
+  return g.beverage === null ? null : { id: g.beverage };
 }

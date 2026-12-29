@@ -6,7 +6,7 @@ import { cleanup, fixture, files, pngs, skipReading } from "./cellar-media-suppo
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 import { submitDraft, fresh, group, newBeverage, snapshot } from "../src/cellar-intake.ts";
 import { createdIds } from "./d1-support.ts";
-import { ChangeError, writeChange } from "./cellar-writer.ts";
+import { ChangeError, executeCommand, writeChange } from "./cellar-writer.ts";
 import { guidance } from "../shared/cellar-match.ts";
 import { browserPhotoLinks, browserWorkspace } from "./cellar-reader.ts";
 
@@ -27,10 +27,10 @@ await test("two owner-entered releases guide the next front without seeding an i
   const workspace = snapshot.parse(await browserWorkspace(ctx.db, ctx.scope, "current", true));
   const writer = ctx;
   const request = submitDraft(draft, workspace);
-  const ack = await writeChange(writer, request);
-  assert.deepEqual(await writeChange(writer, request), ack);
+  const ack = await executeCommand(writer, request);
+  assert.deepEqual(await executeCommand(writer, request), ack);
   assert.deepEqual(
-    ack.results.map((result) => ("created" in result ? result.created.length : 0)),
+    ack.results.flatMap((r) => [r.beverageIds?.length, r.bottleIds?.length]),
     [1, 3, 1, 3],
   );
   assert.deepEqual(

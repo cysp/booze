@@ -1,4 +1,5 @@
-import { cellarWrite } from "../shared/cellar-change.ts";
+import { cellarCommand } from "../shared/cellar-command.ts";
+import { savedCommand } from "./test/command.ts";
 import type { ReactNode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -127,8 +128,8 @@ it("retries an unknown 413 exactly and unlocks the draft on the cellar's request
     .mockResolvedValueOnce(
       Response.json({ error: "limit", limit: "requestBytes" }, { status: 413 }),
     )
-    .mockResolvedValueOnce(
-      Response.json({ revision: "r4", results: [{ created: ["red"] }, { created: ["one"] }] }),
+    .mockImplementationOnce(async (_, init) =>
+      savedCommand(init, "r4", [{ beverageIds: ["red"], bottleIds: ["one"] }]),
     )
     .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
   render(<CellarSession publishableKey="fixture" />);
@@ -146,10 +147,10 @@ it("retries an unknown 413 exactly and unlocks the draft on the cellar's request
   fireEvent.click(screen.getByRole("button", { name: "Add 1 bottle" }));
   await screen.findByText("Added 1 · Unplaced");
   const writes = send.mock.calls.flatMap(([, init]) =>
-    typeof init?.body === "string" ? [cellarWrite.parse(JSON.parse(init.body))] : [],
+    typeof init?.body === "string" ? [cellarCommand.parse(JSON.parse(init.body)).arguments] : [],
   );
   expect(writes[2]?.requestId).not.toBe(writes[0]?.requestId);
-  expect(writes[2]?.actions[0]?.fields).toMatchObject({ name: "Red" });
+  expect(writes[2]).toMatchObject({ entries: [{ beverage: { create: { name: "Red" } } }] });
 });
 
 it("offers retries on outages and an account switch on denial without showing the cellar", async () => {
@@ -399,7 +400,9 @@ it.each([
   "retains a rejected %s through an interrupted refresh and requires another confirmation",
   async (action, label, value, confirm) => {
     const send = staleEdit()
-      .mockResolvedValueOnce(Response.json({ revision: "r5", results: [{ updated: [0] }] }))
+      .mockImplementationOnce(async (_, init) =>
+        savedCommand(init, "r5", [{ selection: "exact", bottleIds: ["first"] }]),
+      )
       .mockResolvedValueOnce(Response.json({ ...stored, revision: "r5" }));
     render(<CellarSession publishableKey="fixture" />);
     fireEvent.click(await screen.findByRole("button", { name: /Unidentified/u }));
@@ -412,11 +415,14 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: confirm }));
     await screen.findByRole("button", { name: action });
     const writes = send.mock.calls.flatMap(([, init]) =>
-      typeof init?.body === "string" ? [cellarWrite.parse(JSON.parse(init.body))] : [],
+      typeof init?.body === "string" ? [cellarCommand.parse(JSON.parse(init.body)).arguments] : [],
     );
     expect(writes).toMatchObject([
-      { expectedRevision: "r3", actions: [{ ids: ["first"] }] },
-      { expectedRevision: "r4", actions: writes[0]?.actions },
+      { expectedRevision: "r3", changes: [{ target: { bottleIds: ["first"] } }] },
+      {
+        expectedRevision: "r4",
+        changes: writes[0] && "changes" in writes[0] ? writes[0].changes : undefined,
+      },
     ]);
     expect(writes[0]?.requestId).not.toBe(writes[1]?.requestId);
     fireEvent.click(screen.getByRole("button", { name: action }));
@@ -453,7 +459,9 @@ it("keeps a rejected location name through sign-in recovery and clears it after 
     .mockResolvedValueOnce(Response.json({ error: "stale" }, { status: 409 }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ ...stored, revision: "r4" }))
-    .mockResolvedValueOnce(Response.json({ revision: "r5", results: [{ created: ["rack"] }] }))
+    .mockImplementationOnce(async (_, init) =>
+      savedCommand(init, "r5", [{ locationIds: ["rack"] }]),
+    )
     .mockResolvedValueOnce(Response.json({ ...stored, revision: "r5" }));
   render(<CellarSession publishableKey="fixture" />);
   fireEvent.click(await screen.findByRole("button", { name: "Locations" }));

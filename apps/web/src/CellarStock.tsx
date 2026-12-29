@@ -38,12 +38,21 @@ import { useResume } from "./useResume.tsx";
 import { Photo } from "./CellarLabels.tsx";
 
 type Props = { cellar: Cellar; start: (draft: Draft) => void };
-function save(cellar: Cellar, action: CellarAction) {
+function saveBottle(
+  cellar: Cellar,
+  id: string,
+  action:
+    | { set: { locationId?: string | null; reservedFor?: string | null } }
+    | { remove: { outcome: "consumed" } },
+) {
   void cellar.submit(
     {
-      requestId: crypto.randomUUID(),
-      expectedRevision: cellar.workspace.revision,
-      actions: [action],
+      command: "change_bottles",
+      arguments: {
+        requestId: crypto.randomUUID(),
+        expectedRevision: cellar.workspace.revision,
+        changes: [{ target: { bottleIds: [id] }, action }],
+      },
     },
     false,
   );
@@ -71,11 +80,16 @@ function Place({ cellar, id, name }: { cellar: Cellar; id?: string; name: string
         disabled={value.trim() === "" || value === name}
         onClick={() => {
           const fields = { name: value.trim() };
-          save(
-            cellar,
-            id === undefined
-              ? { type: "location", kind: "create", fields }
-              : { type: "location", kind: "update", id, fields },
+          void cellar.submit(
+            {
+              command: "edit_locations",
+              arguments: {
+                requestId: crypto.randomUUID(),
+                expectedRevision: cellar.workspace.revision,
+                changes: [id === undefined ? { create: fields } : { rename: { id, ...fields } }],
+              },
+            },
+            false,
           );
         }}
       >
@@ -362,8 +376,8 @@ function BottleAction({
   cancel,
 }: Pick<BottleProps, "cellar" | "b" | "locations"> & { action: Action; cancel: () => void }) {
   const [value, setValue] = useState(action.value);
-  function update(fields: Extract<CellarAction, { type: "bottle"; kind: "update" }>["fields"]) {
-    save(cellar, { kind: "update", type: "bottle", ids: [b.id], selection: "identified", fields });
+  function update(fields: { locationId?: string | null; reservedFor?: string | null }) {
+    saveBottle(cellar, b.id, { set: fields });
     cancel();
   }
   return (
@@ -1058,13 +1072,7 @@ export function Stock({
           windows={windows(chosen)}
           drink={() => {
             expand(null);
-            save(cellar, {
-              kind: "update",
-              type: "bottle",
-              ids: [chosen.id],
-              selection: "identified",
-              fields: { removal: { outcome: "consumed" } },
-            });
+            saveBottle(cellar, chosen.id, { remove: { outcome: "consumed" } });
           }}
           close={() => {
             cellar.discardEdit();
