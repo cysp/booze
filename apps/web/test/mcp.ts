@@ -38,29 +38,42 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export async function checkDiscovery(url: URL, user: string): Promise<void> {
   const result = await session(url, user, async (client) => client.listTools());
   const inputs = Object.fromEntries(result.tools.map((t) => [t.name, t.inputSchema]));
-  assert.deepEqual(Object.keys(inputs).toSorted(), [
-    "cellar.import_photos",
-    "cellar.keep_photos",
-    "cellar.read",
-    "cellar.recognise",
-    "cellar.view_photo",
-    "cellar.write",
-  ]);
-  assert.doesNotMatch(JSON.stringify(inputs["cellar.read"]), /"preview"/u);
-  const write = inputs["cellar.write"];
-  assert.deepEqual(Object.keys(write?.properties ?? {}).toSorted(), [
-    "actions",
-    "captureId",
-    "expectedRevision",
-    "requestId",
-  ]);
-  assert.doesNotMatch(JSON.stringify(write), /"instruction"/u);
+  const writes = [
+    "cellar.annotate",
+    "cellar.change_bottles",
+    "cellar.edit_beverages",
+    "cellar.edit_locations",
+    "cellar.register_bottles",
+    "cellar.repair_beverages",
+  ];
+  assert.deepEqual(
+    Object.keys(inputs).toSorted(),
+    [
+      ...writes,
+      "cellar.import_photos",
+      "cellar.keep_photos",
+      "cellar.read",
+      "cellar.recognise",
+      "cellar.view_photo",
+    ].toSorted(),
+  );
+  assert.doesNotMatch(JSON.stringify(inputs["cellar.read"]), /"preview"|"actions"/u);
+  for (const name of writes) {
+    const write = inputs[name];
+    assert.equal(write?.["additionalProperties"], false);
+    assert.ok(
+      write?.required?.includes("requestId") === true &&
+        write.required.includes("expectedRevision"),
+    );
+    assert.doesNotMatch(JSON.stringify(write), /"instruction"|"created"|"netContent"/u);
+  }
   process.stdout.write(
     "SDK discovery bytes " +
       JSON.stringify({
         result: bytes(result),
-        readInput: bytes(inputs["cellar.read"]),
-        writeInput: bytes(inputs["cellar.write"]),
+        inputs: Object.fromEntries(
+          Object.entries(inputs).map(([key, value]) => [key, bytes(value)]),
+        ),
       }) +
       "\n",
   );
