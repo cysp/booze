@@ -1,4 +1,4 @@
-import { mediaSignal, retain, retainLookup, type Media } from "../cellar-media-api.ts";
+import { retain, retainLookup, type Media } from "../cellar-media-api.ts";
 import { readingRequest, requestReading } from "../cellar-reading.ts";
 import { captureReview, reviewQuery } from "../cellar-review.ts";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -309,7 +309,7 @@ export function registerCellarTools(
             ...input,
             recogniseLabels: true,
           });
-          return await review({ captureId, waitFor: readingId }, mediaSignal(extra), readingId);
+          return await review({ captureId, waitFor: readingId }, extra.mcpReq.signal, readingId);
         } catch (error) {
           return failure(error);
         }
@@ -388,7 +388,7 @@ export function registerCellarTools(
       const key = input.receipt;
       if (typeof key === "string") return receiptLookup(key);
       if (input.review !== undefined)
-        return review(reviewQuery.parse(input.review), mediaSignal(extra));
+        return review(reviewQuery.parse(input.review), extra.mcpReq.signal);
       let snapshot: { revision: string | null; asOf: string; data: Parameters<RunProgram>[1] };
       try {
         if (input.bottleHistory === undefined) {

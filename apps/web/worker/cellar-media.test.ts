@@ -9,6 +9,7 @@ import { stagePhotos, loadPhoto } from "./cellar-media.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
+import { modernPost } from "../test/mcp.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
 import { publishReading, type ReadingWorkflow } from "./cellar-reading.ts";
 import { cleanup, bottleClaim, files, fixture, pngs, skipReading } from "./cellar-media-support.ts";
@@ -366,15 +367,7 @@ function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingW
   async function rpc(method: string, params: object) {
     const reply = await app.request(
       "http://localhost/mcp",
-      {
-        method: "POST",
-        headers: {
-          "x-dev-user": "Alice",
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      },
+      modernPost(method, params, { "x-dev-user": "Alice" }),
       workflow ? { ...env, CELLAR_READING_WORKFLOW: workflow } : env,
     );
     return reply.json();

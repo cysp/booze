@@ -1,10 +1,4 @@
-import {
-  createMcpHandler,
-  isJsonContentType,
-  isLegacyRequest,
-  type McpServer,
-  WebStandardStreamableHTTPServerTransport,
-} from "@modelcontextprotocol/server";
+import { createMcpHandler, isJsonContentType, type McpServer } from "@modelcontextprotocol/server";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -61,45 +55,32 @@ export function createMcpRoutes<Env extends ClerkConfig>(
       if (subject === null) return unauthorizedMcpResponse(requestUrl);
 
       const server = await open(context, subject, requestUrl);
-      return serveMcp(context.req.raw, server);
+      if (context.req.method !== "POST")
+        return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
+      const request = context.req.raw;
+      const handler = createMcpHandler(() => server);
+      if (!isJsonContentType(request.headers.get("content-type"))) return handler.fetch(request);
+
+      // Use the same byte limit and strict UTF-8 decoding as browser saves.
+      // The SDK's default decoder replaces invalid bytes inside string values.
+      let parsedBody: unknown;
+      try {
+        parsedBody = await readRequestJson(request);
+      } catch (error) {
+        if (!(error instanceof HTTPException && error.status === 400)) throw error;
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error: Invalid JSON" },
+          },
+          { status: 400 },
+        );
+      }
+      if (request.signal.aborted) return new Response(null, { status: 499 });
+      return handler.fetch(request, { parsedBody });
     });
   return routes;
-}
-
-async function serveMcp(request: Request, server: McpServer): Promise<Response> {
-  if (request.method !== "POST")
-    return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
-  if (!isJsonContentType(request.headers.get("content-type")))
-    return Response.json(
-      { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Expected application/json" } },
-      { status: 415 },
-    );
-
-  // Bound and parse once before the SDK classifies the envelope. Neither
-  // transport needs to clone or re-read the Worker's incoming body.
-  let parsedBody: unknown;
-  try {
-    parsedBody = await readRequestJson(request);
-  } catch (error) {
-    if (!(error instanceof HTTPException && error.status === 400)) throw error;
-    return Response.json(
-      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: Invalid JSON" } },
-      { status: 400 },
-    );
-  }
-
-  // The SDK's default legacy fallback streams SSE. Keep single JSON replies
-  // for existing clients and leave modern header/envelope validation to v2.
-  if (await isLegacyRequest(request, parsedBody)) {
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-    await server.connect(transport);
-    try {
-      return await transport.handleRequest(request, { parsedBody });
-    } finally {
-      await server.close();
-    }
-  }
-  return createMcpHandler(() => server, { legacy: "reject" }).fetch(request, { parsedBody });
 }
 
 async function authenticateMcpUser(

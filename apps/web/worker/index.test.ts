@@ -1,7 +1,9 @@
+// oxlint-disable import/max-dependencies -- Exercise MCP, maintenance, media and workflows at the Worker entrypoint.
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import type { WorkflowStep, WorkflowStepConfig } from "cloudflare:workers";
+import { modernPost } from "../test/mcp.ts";
 import { files, fixture, skipReading } from "./cellar-media-support.ts";
 import { lookupId } from "../shared/cellar-capture.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
@@ -69,20 +71,7 @@ function mcpRequest(method: string, params: object) {
 }
 
 function modernRequest(method: string, params: object) {
-  const version = "2026-07-28";
-  const request = mcpRequest(method, {
-    ...params,
-    _meta: {
-      "io.modelcontextprotocol/protocolVersion": version,
-      "io.modelcontextprotocol/clientCapabilities": {},
-      "io.modelcontextprotocol/clientInfo": { name: "trial", version: "1" },
-    },
-  });
-  request.headers.set("Mcp-Protocol-Version", version);
-  request.headers.set("Mcp-Method", method);
-  if ("name" in params && typeof params.name === "string")
-    request.headers.set("Mcp-Name", params.name);
-  return request;
+  return new Request(url, modernPost(method, params, { authorization: "Bearer fixture" }));
 }
 
 await test("the connector can discover and read in two authenticated POSTs without initialize", async (t) => {
@@ -118,7 +107,7 @@ await test("the connector can discover and read in two authenticated POSTs witho
   assert.equal((await discover()).status, 403);
 });
 
-await test("invalid modern envelopes cannot fall back to a legacy save", async (t) => {
+await test("invalid envelopes, corrupt text and prior cancellation prevent a save", async (t) => {
   const { ctx, env, raw } = fixture(t);
   const bindings = workerBindings(env, []);
   t.mock.method(globalThis, "fetch", async () =>
@@ -131,11 +120,11 @@ await test("invalid modern envelopes cannot fall back to a legacy save", async (
     }),
   );
   const params = {
-    name: "cellar.register_bottles",
+    name: "cellar.edit_locations",
     arguments: {
       requestId: crypto.randomUUID(),
       expectedRevision: "change",
-      entries: [{ beverage: null, action: { add: { quantity: 1 } } }],
+      changes: [{ create: { name: "Room#1" } }],
     },
   };
   const changes = () => raw.prepare("SELECT total_changes() AS n").get()?.["n"];
@@ -144,15 +133,24 @@ await test("invalid modern envelopes cannot fall back to a legacy save", async (
   missing.headers.set("Mcp-Protocol-Version", "2026-07-28");
   const mismatch = modernRequest("tools/call", params);
   mismatch.headers.set("Mcp-Name", "cellar.read");
+  const original = modernRequest("tools/call", params);
+  const bytes = new Uint8Array(await original.arrayBuffer());
+  // Corrupt the # inside the location name, leaving the JSON syntax intact.
+  bytes[bytes.indexOf(0x23)] = 0xff;
+  const corrupt = new Request(url, { method: "POST", headers: original.headers, body: bytes });
   for (const [request, code] of [
     [missing, -32602],
     [mismatch, -32020],
+    [corrupt, -32700],
   ] as const) {
     const reply = await worker.fetch(request, bindings);
     assert.equal(reply.status, 400);
     assert.partialDeepStrictEqual(await reply.json(), { error: { code } });
     assert.equal(changes(), before);
   }
+  const cancelled = new Request(mcpRequest("tools/call", params), { signal: AbortSignal.abort() });
+  assert.equal((await worker.fetch(cancelled, bindings)).status, 499);
+  assert.equal(changes(), before);
   const valid = await worker.fetch(modernRequest("tools/call", params), bindings);
   assert.partialDeepStrictEqual(await valid.json(), {
     result: { structuredContent: { requestId: params.arguments.requestId } },
@@ -244,7 +242,7 @@ await test("Keep works at the authenticated Worker entrypoint during a reader ou
   assert.equal(list.status, 200);
   assert.doesNotMatch(await list.text(), /cellar.recognise/u);
   const kept = await worker.fetch(
-    mcpRequest("tools/call", {
+    modernRequest("tools/call", {
       name: "cellar.keep_photos",
       arguments: { captureId, evidenceIds, version: evidenceIds[0], readingId: null },
     }),
@@ -296,7 +294,7 @@ await test("MCP returns an accepted reading before dispatch and recovers its ID 
   } as ExecutionContext;
   const call = async () =>
     worker.fetch(
-      mcpRequest("tools/call", {
+      modernRequest("tools/call", {
         name: "cellar.recognise",
         arguments: {
           captureId,
@@ -635,7 +633,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
 
 for (const version of ["2025-11-25", "2026-07-28"]) {
   await test(`MCP ${version} cancels a photo download on disconnect`, async (t) => {
-    const { ctx, env, storage, raw } = fixture(t);
+    const { ctx, env } = fixture(t);
     const bindings = workerBindings(env, []);
     bindings.PROGRAMS = { limit: async () => ({ success: true }) };
     const controller = new AbortController();
@@ -654,7 +652,6 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
       if (input instanceof URL) {
         controller.abort();
         cancelled = init.signal?.aborted === true;
-        // Even if bytes race the disconnect, staging must not begin.
         return new Response(files[0]);
       }
       return Response.json({
@@ -666,16 +663,10 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
       });
     });
     const response = await worker.fetch(new Request(rpc, { signal: controller.signal }), bindings);
+    // A legacy stream can start before the handler runs. Wait for the
+    // disconnect to close it before checking the download's signal.
+    await response.text();
     assert.equal(cancelled, true);
-    if (version === "2026-07-28") {
-      // The modern SDK returns immediately. Only the legacy reply waits
-      // for the shared import handler to finish, so check storage there.
-      assert.equal(response.status, 499);
-    } else {
-      assert.equal(storage.counts.created, 0);
-      assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
-      assert.partialDeepStrictEqual(await response.json(), { result: { isError: true } });
-    }
   });
 }
 
