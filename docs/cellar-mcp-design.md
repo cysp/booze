@@ -54,6 +54,8 @@ The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instruct
 
 Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. The receipt confirms the outcome at its revision. Read again for new facts or when the owner asks to verify the stored records. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
 
+Result IDs identify changed records. For “put both bottles in Garage, then add a note to both”, a bottle already there can be absent from the move result. Carry the move revision forward and use both original bottle IDs for the note. Repeating a quantity match can select different bottles. If the full selection is unclear, resolve it or ask before saving the note.
+
 A definitive rejection can identify the zero-based entry `index`, its `member` or a limiting resource. Refresh stale facts, resolve ambiguous targets and recheck the owner’s intent before submitting a changed decision.
 
 ## What Codex sees
@@ -130,7 +132,7 @@ Use `change_bottles` with exact targets. `remove` accepts `consumed`, `gift`, `s
 
 ### Repair a duplicate beverage
 
-Resolve conflicting descriptions with the owner. In `repair_beverages`, send `action: {merge: {intoId: "A", fromIds: ["B", "C"]}}` with any edits to the survivor inside `merge`. Repeated subjects collapse in order. History preserves the source descriptions and survivor ID. A separate `action: {delete: {ids: ["D"]}}` fails even for references from void bottles or withdrawn annotations.
+Resolve conflicting descriptions with the owner. In `repair_beverages`, send `action: {merge: {intoId: "A", fromIds: ["B", "C"]}}` with any edits to the survivor inside `merge`. Use `intoId` for the survivor. If its own details stay unchanged, the result can list only the deleted beverage IDs in `beverageIds`. Repeated subjects collapse in order. History preserves the source descriptions and survivor ID. A separate `action: {delete: {ids: ["D"]}}` fails even for references from void bottles or withdrawn annotations.
 
 ## What needs to persist?
 

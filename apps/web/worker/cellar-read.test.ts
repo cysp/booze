@@ -276,7 +276,8 @@ await test("the drinking-window example counts bottles once and names locations 
     ...snapshot,
     revision: "r42",
     asOf: "2026-12-23T00:00:00Z",
-    locations: [{ ownerId: "alice", id: " garage/棚 ", name: "Rack B" }],
+    // A named place can share the display label for bottles with no location.
+    locations: [{ ownerId: "alice", id: " garage/棚 ", name: "Unplaced" }],
     assessments: [
       ...snapshot.assessments,
       { ...snapshot.assessments[0], id: "now", subject: later },
@@ -286,7 +287,7 @@ await test("the drinking-window example counts bottles once and names locations 
     await read(query, run, fixtureReader(changed)),
     reply(
       [
-        { locationId: " garage/棚 ", name: "Rack B", count: 2 },
+        { locationId: " garage/棚 ", name: "Unplaced", count: 2 },
         { locationId: null, name: "Unplaced", count: 1 },
       ],
       "r42",
