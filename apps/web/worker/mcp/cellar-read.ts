@@ -214,8 +214,21 @@ export function registerCellarTools(
     const captureId = "captureId" in input ? input.captureId : undefined;
     try {
       const snapshot = await captureReview(media, input, signal);
+      // A review follows the capture. A recognition receipt belongs to one
+      // attempt, even if another client replaced its views while we waited.
+      const { result } = snapshot;
       const structuredContent =
-        readingId === undefined ? snapshot : { ...snapshot, captureId, readingId };
+        readingId === undefined
+          ? snapshot
+          : {
+              ...snapshot,
+              captureId,
+              readingId,
+              result:
+                "reading" in result && result.reading?.id === readingId
+                  ? result
+                  : { captureId, reading: { id: readingId, status: "superseded" } },
+            };
       const text = JSON.stringify(structuredContent);
       if (new TextEncoder().encode(text).byteLength > maximumResultBytes)
         throw new ProgramLimit("resultBytes");
@@ -248,7 +261,7 @@ export function registerCellarTools(
       {
         title: "Send label photos to Gemini via Cloudflare AI Gateway and OpenRouter",
         description:
-          "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. For a fresh complete import with selection.readingId null, use its captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null directly. Otherwise resume with cellar.read review first. Return to the browser if requiresSelection is true or version is missing. Reuse pending or ready readings. Retry only after failure. The result includes the current review or a pending reading to resume. Use captureId, the exact ordered evidenceIds and version, predecessor set to the last reading ID or null, and a fresh requestId. Retry unchanged on uncertainty. Never keeps a lookup or changes stock.",
+          "Send photos already in Booze to Gemini via Cloudflare AI Gateway and OpenRouter for an authorised reading. For a fresh complete import with selection.readingId null, use its captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null directly. Otherwise review the capture first. For a full review with requiresSelection or no version, use the browser. Resume pending via cellar.read review:{captureId,waitFor:readingId}. Reuse ready readings. Use a fresh requestId for a new reading, with the exact version and ordered evidenceIds. After failure set predecessor to the failed reading ID. Retry unchanged on uncertainty. If superseded, review the current capture before proceeding. Never keeps a lookup or changes stock.",
         inputSchema: recognise,
         outputSchema: z.looseObject({ captureId: z.uuid(), readingId: z.uuid(), result: z.json() }),
         annotations: {

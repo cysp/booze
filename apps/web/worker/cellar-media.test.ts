@@ -542,19 +542,9 @@ await test("browser to MCP intake works without a reader and the old transfer en
   );
 });
 
-await test("MCP reads a browser selection once and keeps it only on request", async (t) => {
-  const { env, ctx, storage, raw } = fixture(t);
-  const { captureId, evidenceIds } = await stagePhotos(
-    ctx,
-    lookupId(),
-    files,
-    null,
-    "find",
-    skipReading,
-  );
-  const originals = new Map(storage.objects);
+function recognitionClient({ ctx, env }: ReturnType<typeof fixture>) {
   const launched: string[] = [];
-  const { call, list, guest } = mediaClient(env, {
+  const client = mediaClient(env, {
     async createBatch({ instances }) {
       launched.push(...instances.map((r) => r.id));
       for (const { id } of instances)
@@ -566,6 +556,22 @@ await test("MCP reads a browser selection once and keeps it only on request", as
       return { created: instances, errors: [] };
     },
   });
+  return { ...client, launched };
+}
+
+await test("MCP reads a browser selection once and keeps it only on request", async (t) => {
+  const setup = fixture(t);
+  const { env, ctx, storage, raw } = setup;
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    lookupId(),
+    files,
+    null,
+    "find",
+    skipReading,
+  );
+  const originals = new Map(storage.objects);
+  const { call, list, guest, launched } = recognitionClient(setup);
   const { tools } = await list();
   const write = tools.find((entry) => entry.name === "cellar.write");
   assert.equal(write?.annotations?.openWorldHint, false);
@@ -662,6 +668,57 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
     1,
   );
+});
+
+await test("an exact recognition retry never pairs the original ID with a retake", async (t) => {
+  const setup = fixture(t);
+  const { ctx } = setup;
+  const { call, launched } = recognitionClient(setup);
+  const front = await stagePhotos(ctx, lookupId(), files.slice(0, 1), null, "find", skipReading);
+  const { captureId } = front;
+  const request = ({ selection }: typeof front) => ({
+    requestId: crypto.randomUUID(),
+    captureId,
+    version: selection.version,
+    evidenceIds: selection.ids,
+    predecessor: null,
+  });
+  const original = request(front);
+  const first = await call("cellar.recognise", original);
+  const { readingId } = z.object({ readingId: z.uuid() }).parse(first.structuredContent);
+  const kept = await call("cellar.keep_photos", {
+    captureId,
+    version: original.version,
+    evidenceIds: original.evidenceIds,
+    readingId,
+  });
+  assert.notEqual(kept.isError, true);
+  const retake = await stagePhotos(ctx, lookupId(), files.slice(1), captureId, "find", {
+    ...skipReading,
+    version: original.version,
+  });
+  const retry = async () => {
+    const replay = await call("cellar.recognise", original);
+    const receipt = z
+      .object({ captureId: z.uuid(), readingId: z.uuid(), result: z.unknown() })
+      .parse(replay.structuredContent);
+    assert.equal(receipt.captureId, captureId);
+    assert.equal(receipt.readingId, readingId);
+    assert.deepEqual(receipt.result, {
+      captureId,
+      reading: { id: readingId, status: "superseded" },
+    });
+  };
+  await retry();
+  const next = await call("cellar.recognise", request(retake));
+  const current = z.object({ readingId: z.uuid() }).parse(next.structuredContent);
+  assert.notEqual(current.readingId, readingId);
+  await retry();
+  const review = await call("cellar.read", { review: { captureId, waitFor: readingId } });
+  assert.partialDeepStrictEqual(review.structuredContent, {
+    result: { reading: { id: current.readingId, inputs: retake.selection.ids } },
+  });
+  assert.deepEqual(launched, [readingId, current.readingId]);
 });
 
 await test("MCP photo viewing exposes only retained bytes and never starts recognition", async (t) => {
