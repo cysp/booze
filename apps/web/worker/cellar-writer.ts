@@ -131,7 +131,8 @@ export async function replayChange(
   request: CellarChange,
 ): Promise<WriteReceipt> {
   const row = await lookup(context, await additionFingerprint(request.requestId));
-  if (row.id === null) throw new ChangeError("stale");
+  // An old Worker could still be committing. Keep this delivery pending.
+  if (row.id === null) throw new ChangeError("unsettled");
   if (row.input !== (await additionFingerprint(request))) throw new ChangeError("retryConflict");
   return legacyReceipt(request, row.id, row.effects);
 }
@@ -183,24 +184,11 @@ function checkMutationLimit(effects: Effect[]) {
   if (effects.length + links.length > maximumActions) throw limitError("mutations");
 }
 
-async function prepare(
-  { db, scope }: WriterContext,
-  request: CellarChange,
-  evidence?: Awaited<ReturnType<typeof planCommand>>["evidence"],
-) {
-  const { actions, captureId } = request;
-  validateActions(actions);
-  const inventory = await changeFacts(db, scope, actions, request.expectedRevision);
-  const effects = calculateEffects(actions, inventory);
+function legacyCapture({ actions, captureId }: CellarChange, effects: Effect[]) {
   let version;
   let used = false;
   for (const effect of effects) {
     if (effect.type !== "bottle" || effect.indirect) continue;
-    if (evidence) {
-      const source = evidence.get(effect.index);
-      if (source) effect.captureId = source.captureId;
-      continue;
-    }
     const action = actions[effect.index];
     if (action?.type !== "bottle") throw new ChangeError("invalid", effect.index);
     if (action.selectionVersion !== undefined) {
@@ -216,6 +204,30 @@ async function prepare(
     }
   }
   if (captureId !== undefined && !used) throw new ChangeError("invalid");
+  return version;
+}
+
+async function prepare(
+  { db, scope }: WriterContext,
+  request: CellarChange,
+  evidence?: Awaited<ReturnType<typeof planCommand>>["evidence"],
+) {
+  const { actions, captureId } = request;
+  validateActions(actions);
+  const inventory = await changeFacts(db, scope, actions, request.expectedRevision);
+  const effects = calculateEffects(actions, inventory);
+  const version = evidence ? undefined : legacyCapture(request, effects);
+  if (evidence)
+    for (const effect of effects) {
+      if (effect.type !== "bottle" || effect.indirect) continue;
+      if (effect.selection === "identified") effect.selection = "exact";
+      const source = evidence.get(effect.index);
+      if (source) {
+        effect.captureId = source.captureId;
+        if (source.readingId !== undefined) effect.readingId = source.readingId;
+        if (source.region) effect.region = source.region;
+      }
+    }
   checkMutationLimit(effects);
   const guard = await mediaGuard(
     db,

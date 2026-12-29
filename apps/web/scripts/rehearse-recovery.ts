@@ -8,7 +8,8 @@ import { publishReading } from "../worker/cellar-reading.ts";
 import { exportOwner } from "./cellar-transfer/export.ts";
 import { readExport } from "./cellar-transfer/format.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
-import { writeChange } from "../worker/cellar-writer.ts";
+import { cellarCommand } from "../shared/cellar-command.ts";
+import { executeCommand, readReceipt, replayChange, writeChange } from "../worker/cellar-writer.ts";
 import { requirePersonalCellar } from "../worker/api/auth.ts";
 import { maintenanceKey, maintenanceMode } from "../worker/maintenance.ts";
 import { cellarReader } from "../worker/cellar-reader.ts";
@@ -196,34 +197,28 @@ async function addBottle(env: DrillBindings, identity = scope) {
     })),
   );
   const { revision } = await cellarReader(ctx.db, identity)(["bottles"]);
-  const request = cellarWrite.parse({
-    requestId: crypto.randomUUID(),
-    expectedRevision: revision,
-    captureId,
-    actions: [
-      {
-        kind: "create",
-        type: "bottle",
-        selectionVersion: selection.version,
-        fields: {
-          beverageId: "reserve",
-          locationId: "garage",
-          reservedFor: "PRIVATE dinner",
-          readingId,
+  const request = cellarCommand.parse({
+    command: "register_bottles",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      entries: [
+        {
+          beverage: { id: "reserve" },
+          action: { add: { quantity: 1, locationId: "garage", reservedFor: "PRIVATE dinner" } },
+          evidence: { captureId, selectionVersion: selection.version, readingId },
         },
-      },
-    ],
+      ],
+    },
   });
-  const receipt = await writeChange(ctx, request);
-  const result = receipt.results[0];
-  assert.ok(result && "created" in result);
-  const bottle = result.created[0];
+  const receipt = await executeCommand(ctx, request);
+  const bottle = receipt.results[0]?.bottleIds?.[0];
   const original = evidenceIds[0];
   assert.ok(bottle !== undefined && original !== undefined);
   return { request, receipt, bottle, original, uploadId, readingId };
 }
 
-// One temporary lookup leaves a durable claim and a shared note. Neither
+// A pre-cutover temporary lookup leaves a durable claim and a shared note. Neither
 // expiry nor voiding the bottle may erase its links or reopen the addition.
 async function expiredClaim(env: DrillBindings, first: Awaited<ReturnType<typeof addBottle>>) {
   const ctx = writer(env);
@@ -409,9 +404,9 @@ async function rehearseSwitch(
   const migrated = await verify(baseline, old, [first.bottle]);
   await bucket.delete(maintenanceKey);
   assert.equal(await maintenanceMode(bucket), "open");
-  assert.deepEqual(await writeChange(migrated, first.request), first.receipt);
-  assert.deepEqual(await writeChange(migrated, expired.request), expired.receipt);
-  assert.deepEqual(await writeChange(migrated, expired.noop), expired.settled);
+  assert.deepEqual(await executeCommand(migrated, first.request), first.receipt);
+  assert.deepEqual(await replayChange(migrated, expired.request), expired.receipt);
+  assert.deepEqual(await replayChange(migrated, expired.noop), expired.settled);
   await assert.rejects(
     writeChange(migrated, { ...expired.noop, expectedRevision: expired.voided.revision }),
     /retryConflict/u,
@@ -436,7 +431,11 @@ async function rehearseSwitch(
   await bucket.delete(maintenanceKey);
   assert.equal(await maintenanceMode(bucket), "open");
   for (const addition of [first, later]) {
-    assert.deepEqual(await writeChange(restored, addition.request), addition.receipt);
+    assert.deepEqual(await executeCommand(restored, addition.request), addition.receipt);
+    assert.deepEqual(
+      (await readReceipt(restored, addition.request.arguments.requestId)).result,
+      addition.receipt,
+    );
     const upload = await stagePhotos(
       restored,
       addition.uploadId,

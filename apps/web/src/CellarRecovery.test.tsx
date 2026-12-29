@@ -119,6 +119,25 @@ it("keeps the same pending save through failed authentication and waits for expl
   expect(screen.queryByRole("button", { name: "View bottles" })).toBeNull();
 });
 
+it("keeps an unconfirmed pre-cutover save for exact replay while an old Worker finishes", async () => {
+  const write = startRecovery();
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(inventory))
+    .mockResolvedValueOnce(Response.json({ error: "unsettled" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(success))
+    .mockResolvedValueOnce(Response.json({ ...inventory, revision: "r4" }));
+  render(<CellarSession publishableKey="fixture" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
+  await screen.findByText(/Earlier save unconfirmed/u);
+  expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).pending?.write).toEqual(
+    write,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Recover save" }));
+  await screen.findByText("Added 1 · Unplaced");
+  expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify(write));
+});
+
 it("retries an unknown 413 exactly and unlocks the draft on the cellar's request limit", async () => {
   clerk.session.getToken.mockResolvedValue("current");
   const send = vi

@@ -689,7 +689,7 @@ await test("retired forms never disclose program text or create receipts", async
   assert.equal(db.prepare("SELECT count(*) as n FROM cellar_operations").get()?.["n"], 3);
 });
 
-await test("only the authorised owner discovers actions and read-only queries", async (t) => {
+await test("only the authorised owner discovers commands and read-only queries", async (t) => {
   const { rpc, call } = fixture(t);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
   const init = await rpc("initialize", {
@@ -793,6 +793,18 @@ const assign = (
   type: "bottle",
   ids: [id],
   fields: { beverageId, expectedBeverageId },
+});
+
+await test("an unconfirmed legacy submission stays pending without creating a new operation", async (t) => {
+  const { post, db } = fixture(t);
+  const reply = await post({
+    requestId: crypto.randomUUID(),
+    expectedRevision: "change",
+    actions: [{ kind: "create", type: "bottle", fields: {} }],
+  });
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), { error: "unsettled" });
+  assert.equal(db.prepare("select count(*) n from cellar_operations").get()?.["n"], 3);
 });
 
 await test("oversized browser writes return an editable limit without recording the request", async (t) => {

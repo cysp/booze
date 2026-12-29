@@ -563,30 +563,39 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
       );
     }
   }
+  async function handleRejection(write: Submission, reset: boolean, response: Response) {
+    if (!("command" in write) && response.status === 503) {
+      setMessage(
+        "Earlier save unconfirmed. Wait for the release to finish and recover again. Check Stock and history in another tab before repeating anything.",
+      );
+      return;
+    }
+    const problem = await rejectedWrite(response);
+    const { error } = problem;
+    recordOutcome(
+      {
+        ...session,
+        pending: undefined,
+        draft: reset && error !== "limit" ? { ...draft, refreshRequired: true } : draft,
+      },
+      {
+        ...rejectionOutcome(problem, write, reset && draft.beveragesSaved === true),
+        // Keep only the editable action with the owner-scoped message.
+        // A definitive conflict never reuses its previous request key.
+        rejectedEdit: !reset && error === "stale" ? rejectedEdit(write) : undefined,
+      },
+    );
+    if (error === "limit") return;
+    if (reset) await refreshRejected();
+    else await refreshWorkspace();
+  }
   async function submit(write: Submission, reset: boolean) {
     if (refreshRequired || (pending && pending.write !== write)) return;
     await run(async () => {
       persist({ ...session, pending: { write, reset } });
       const response = await request(api, json(write));
       if (!response.ok) {
-        const problem = await rejectedWrite(response);
-        const { error } = problem;
-        recordOutcome(
-          {
-            ...session,
-            pending: undefined,
-            draft: reset && error !== "limit" ? { ...draft, refreshRequired: true } : draft,
-          },
-          {
-            ...rejectionOutcome(problem, write, reset && draft.beveragesSaved === true),
-            // Keep only the editable action with the owner-scoped message.
-            // A definitive conflict never reuses its previous request key.
-            rejectedEdit: !reset && error === "stale" ? rejectedEdit(write) : undefined,
-          },
-        );
-        if (error === "limit") return;
-        if (reset) await refreshRejected();
-        else await refreshWorkspace();
+        await handleRejection(write, reset, response);
         return;
       }
       const reply: unknown = await response.json();

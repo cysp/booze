@@ -161,6 +161,12 @@ export function cellarRoutes(
     )
     .onError((cause) => {
       if (cause instanceof ChangeError) {
+        // Existing tabs retain the original submission on an uncertain 5xx.
+        if (cause.message === "unsettled")
+          return Response.json(
+            { error: cause.message },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          );
         const status =
           cause.message === "limit"
             ? 413

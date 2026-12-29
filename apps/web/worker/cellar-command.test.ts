@@ -3,6 +3,8 @@ import test from "node:test";
 import { cellarCommand, type CellarCommand } from "../shared/cellar-command.ts";
 import { executeCommand, readReceipt, replayChange, writeChange } from "./cellar-writer.ts";
 import { fixture, files, skipReading } from "./cellar-media-support.ts";
+import { labelExtractionFixture } from "../test/label-extraction.ts";
+import { publishReading } from "./cellar-reading.ts";
 import { browserPhotoLinks } from "./cellar-reader.ts";
 import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 
@@ -192,7 +194,7 @@ await test("evidence is optional, independent per entry, reusable and guarded in
 await test("a legacy request can only recover its exact settled result", async (t) => {
   const { ctx } = fixture(t);
   const old = { requestId: crypto.randomUUID(), expectedRevision: "change", actions: [] };
-  await assert.rejects(replayChange(ctx, old), /stale/u);
+  await assert.rejects(replayChange(ctx, old), /unsettled/u);
   const ack = await writeChange(ctx, old);
   assert.deepEqual(await replayChange(ctx, old), ack);
   await assert.rejects(replayChange(ctx, { ...old, expectedRevision: null }), /retryConflict/u);
@@ -276,4 +278,155 @@ await test("after withdrawal an existing command link permits only a full replac
     });
   await assert.rejects(replace(true), /stale|unavailable/u);
   assert.equal((await replace(false)).captureId, captureId);
+});
+
+await test("a region follows the reviewed order after a front retake and links only its own view", async (t) => {
+  const { ctx, read } = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const replaceId = selection.ids[0];
+  assert.ok(replaceId !== undefined);
+  const { selection: next } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    captureId,
+    "retain",
+    { mode: "read", append: false, version: selection.version, replaceId },
+  );
+  const { readingId } = next;
+  assert.ok(readingId !== null);
+  const regions = [1, 2].map((image_index) => ({ image_index, x: 1, y: 1, width: 90, height: 90 }));
+  assert.ok(
+    await publishReading(ctx, readingId, async () => ({
+      model: "fixture",
+      extractorId: "test",
+      result: {
+        ...labelExtractionFixture(),
+        raw_text_by_image: regions.map(({ image_index }) => ({
+          image_index,
+          text: "Red",
+          notes: [],
+        })),
+        subjects: regions.map((region) => ({ name: "Red", regions: [region], uncertainties: [] })),
+      },
+    })),
+  );
+  const evidence = { captureId, selectionVersion: next.version, readingId };
+  const entries = regions.map((region) => ({
+    ...entry,
+    beverage: null,
+    evidence: { ...evidence, region },
+  }));
+  const save = async (rows: object[]) =>
+    executeCommand(ctx, command("register_bottles", "change", { entries: rows }));
+  await assert.rejects(
+    save([
+      entries[0] ?? {},
+      { ...entry, evidence: { ...evidence, region: { ...regions[1], width: 80 } } },
+    ]),
+    { message: "stale", index: 1 },
+  );
+  const ack = await save([...entries, { ...entry, evidence }]);
+  const { data } = await read(["evidence", "operations"]);
+  for (const [i, id] of next.ids.entries()) {
+    assert.deepEqual(data.evidence?.find((row) => row.id === id)?.bottleIds, [
+      ack.results[i]?.bottleIds?.[0],
+      ack.results[2]?.bottleIds?.[0],
+    ]);
+  }
+  assert.partialDeepStrictEqual(data.operations?.at(-1)?.changes, [
+    { evidenceIds: next.ids.slice(0, 1) },
+    { evidenceIds: next.ids.slice(1) },
+    { evidenceIds: next.ids },
+  ]);
+});
+
+await test("a missing retained note citation reports the public entry and rolls back prior notes", async (t) => {
+  const { ctx, read } = fixture(t);
+  const note = { text: "A choice" };
+  const request = command("annotate", "change", {
+    entries: [{ note }, { note: { ...note, evidence: { captureId: crypto.randomUUID() } } }],
+  });
+  await assert.rejects(executeCommand(ctx, request), { message: "stale", index: 1 });
+  assert.equal((await read([])).revision, "change");
+  assert.equal((await readReceipt(ctx, request.arguments.requestId)).result, null);
+});
+
+const exactChange = (id: string, change: object) => ({
+  target: { bottleIds: [id] },
+  action: change,
+});
+await test("a paired Drink correction is atomic and cannot supersede a later departure", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  const drink = { remove: { outcome: "consumed" } };
+  const save = async (revision: string | null, ...changes: object[]) =>
+    executeCommand(ctx, command("change_bottles", revision, { changes }));
+  const first = await save("change", exactChange("two", drink));
+  const undo = exactChange("two", { restore: { corrects: first.revision } });
+  await assert.rejects(save(first.revision, undo, exactChange("one", drink)));
+  assert.equal(
+    raw.prepare("select status from cellar_bottles where id='two'").get()?.["status"],
+    "consumed",
+  );
+  const corrected = await save(
+    first.revision,
+    undo,
+    exactChange("one", { remove: { outcome: "consumed", releaseReservation: true } }),
+  );
+  assert.deepEqual(corrected.results, [
+    { selection: "exact", bottleIds: ["two"] },
+    { selection: "exact", bottleIds: ["one"] },
+  ]);
+  const later = await save(corrected.revision, exactChange("two", drink));
+  await assert.rejects(save(later.revision, undo), { message: "invalid", index: 0 });
+  const history = (await read(["operations"])).data.operations;
+  assert.partialDeepStrictEqual(history?.at(-1)?.changes, [{ selection: "exact", id: "two" }]);
+});
+
+await test("a merge reports indirect assignments and note subjects, and blocks referenced deletion", async (t) => {
+  const { ctx, read } = fixture(t);
+  const add = await executeCommand(
+    ctx,
+    command("register_bottles", "change", {
+      entries: [{ ...entry, beverage: { create: { name: "Duplicate" } } }],
+    }),
+  );
+  const id = add.results[0]?.beverageIds?.[0];
+  const note = await executeCommand(
+    ctx,
+    command("annotate", add.revision, {
+      entries: [{ note: { text: "Tasting", subjects: [{ type: "beverage", id }] } }],
+    }),
+  );
+  const repair = async (action: object) =>
+    executeCommand(ctx, command("repair_beverages", note.revision, { action }));
+  await assert.rejects(repair({ delete: { ids: [id] } }));
+  const merge = await repair({ merge: { intoId: "wine", fromIds: [id], name: "Merged" } });
+  assert.deepEqual(merge.results, [
+    {
+      beverageIds: [id, "wine"],
+      bottleIds: add.results[0]?.bottleIds,
+      annotationIds: note.results[0]?.annotationIds,
+    },
+  ]);
+  const { data } = await read(["beverages", "annotations", "bottles"]);
+  assert.deepEqual(
+    data.beverages?.map((b) => b.name),
+    ["Merged"],
+  );
+  assert.equal(
+    data.bottles?.find((b) => b.id === add.results[0]?.bottleIds?.[0])?.beverageId,
+    "wine",
+  );
+  assert.deepEqual(
+    data.annotations?.find((a) => a.id === note.results[0]?.annotationIds?.[0])?.subjects,
+    [{ type: "beverage", id: "wine" }],
+  );
 });
