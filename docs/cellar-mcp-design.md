@@ -79,7 +79,7 @@ To find a bottle's retained photos, match its ID in `evidence[].bottleIds`. Each
 For example, ask “By location, how many unreserved bottles have at least one current assessment of their beverage suggesting I drink them by 2026?” Use the discovered tool as `read`. Count each bottle once even when several sources agree.
 
 ```js
-const query = ({ currentStock, assessments }) => {
+const query = ({ currentStock, assessments, locations }) => {
   const due = new Set(
     assessments
       .filter((a) => {
@@ -93,12 +93,20 @@ const query = ({ currentStock, assessments }) => {
     if (b.reserved || !due.has(b.beverageId)) continue;
     counts.set(b.locationId, (counts.get(b.locationId) ?? 0) + 1);
   }
-  return Array.from(counts, ([locationId, count]) => ({ locationId, count }));
+  const names = new Map(locations.map((l) => [l.id, l.name]));
+  return Array.from(counts, ([locationId, count]) => ({
+    locationId,
+    name: locationId === null ? "Unplaced" : (names.get(locationId) ?? locationId),
+    count,
+  }));
 };
-const reply = await read({ datasets: ["currentStock", "assessments"], code: query.toString() });
+const reply = await read({
+  datasets: ["currentStock", "assessments", "locations"],
+  code: query.toString(),
+});
 ```
 
-Use the location ID to resolve a name. Keep null as Unplaced. A [limit error](cellar-code-mode.md#what-generated-code-can-do) cannot establish absence.
+The names and counts come from the same revision. Group by ID so two places with the same name stay distinct. A [limit error](cellar-code-mode.md#what-generated-code-can-do) cannot establish absence.
 
 ## How changes work
 
