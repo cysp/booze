@@ -615,25 +615,26 @@ await test("the seven-bottle move can distinguish a stale selection even when ra
   ]);
 });
 
-await test("a mixed edit can change both bottles while moving just one", async (t) => {
+await test("moves depend on the receipt entry even when a later no-op shares the revision", async (t) => {
   const { call } = fixture(t);
-  const response = await call(
+  const changes = [
     {
-      requestId: crypto.randomUUID(),
-      expectedRevision: "change",
-      changes: [
-        {
-          target: { bottleIds: ["one", "two"] },
-          action: { set: { locationId: "garage", reservedFor: "PRIVATE lunch" } },
-        },
-      ],
+      target: { bottleIds: ["one", "two"] },
+      action: { set: { locationId: "garage", reservedFor: "PRIVATE lunch" } },
     },
+    { target: { bottleIds: ["three"] }, action: { set: { locationId: "garage" } } },
+  ];
+  const response = await call(
+    { requestId: crypto.randomUUID(), expectedRevision: "change", changes },
     "cellar.change_bottles",
   );
   const receipt = z
     .object({ revision: z.uuid(), results: z.unknown() })
     .parse(response.structuredContent);
-  assert.deepEqual(receipt.results, [{ selection: "exact", bottleIds: ["one", "two"] }]);
+  assert.deepEqual(receipt.results, [
+    { selection: "exact", bottleIds: ["one", "two"] },
+    { selection: "exact", bottleIds: ["three"] },
+  ]);
   const history = await call({ dataset: "operations", id: receipt.revision });
   const { result } = z
     .object({ result: operationHistory.element })
@@ -642,9 +643,29 @@ await test("a mixed edit can change both bottles while moving just one", async (
     result.changes
       .filter((c) => c.type === "bottle" && c.before?.locationId !== c.after.locationId)
       .map((c) => c.id),
-    ["two"],
+    ["two", "three"],
   );
   assert.doesNotMatch(JSON.stringify(history), /PRIVATE/u);
+
+  const requestId = crypto.randomUUID();
+  const unchanged = await call(
+    { requestId, expectedRevision: receipt.revision, changes },
+    "cellar.change_bottles",
+  );
+  assert.deepEqual(unchanged.structuredContent, {
+    command: "change_bottles",
+    requestId,
+    revision: receipt.revision,
+    results: [
+      { selection: "exact", bottleIds: [] },
+      { selection: "exact", bottleIds: [] },
+    ],
+  });
+  const lookup = await call({ receipt: requestId });
+  assert.deepEqual(
+    z.object({ result: z.unknown() }).parse(lookup.structuredContent).result,
+    unchanged.structuredContent,
+  );
 });
 
 await test("direct write, browser update and authorised replay share one revision and hide reasons", async (t) => {
@@ -864,7 +885,9 @@ await test("only the authorised owner discovers commands and read-only queries",
   const change = tools.find((tool) => tool.name === "cellar.change_bottles");
   assert.ok(change?.description !== undefined);
   assert.match(change.description, /both.*original IDs/u);
-  assert.match(change.description, /those moved.*location-only.*mixed edits.*locationId/iu);
+  assert.match(change.description, /those moved.*entry.*changed bottleIds/iu);
+  assert.match(change.description, /empty means none moved/iu);
+  assert.match(change.description, /mixed edit.*locationId.*receipt\.revision/iu);
   assert.match(change.description, /bottleHistory.*corrects.*void operation to undo a void/u);
   assert.doesNotMatch(write.description ?? "", /keep_photos/u);
   assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {
