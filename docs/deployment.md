@@ -65,6 +65,8 @@ Let Codex discover the resource from Booze. Setting `oauth_resource` as well [du
 
 Use `codex mcp login booze` for CLI sign-in. Complete hosted consent in each client. After changing [MCP guidance](cellar-mcp-design.md#booze-cellar-guidance), refresh Booze Cellar’s tools in ChatGPT and start a fresh Codex session. Expect [the configured tools](cellar-mcp-design.md#mcp-tools) in a fresh conversation. Compare a read-only stock count and revision with the browser. Resolve outstanding writes against receipts before retrying. A new request ID can record another addition.
 
+When checking [protocol negotiation](cellar-mcp-design.md#cloudflare-implementation), use a fresh client and a read-only call. A successful `server/discover` should need no subsequent `initialize`. A rejected probe followed by a successful legacy handshake can hide a regression. A client that starts with `initialize` can continue to use the legacy protocol. Compare method, version, status and timing without logging arguments or credentials.
+
 For failures check issuer, audience, client ID, owner and sole site membership. Cross-origin browser MCP requests are denied. Keep credentials, codes and callback query strings out of logs.
 
 ### Client bundle checks
