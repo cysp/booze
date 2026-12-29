@@ -58,6 +58,8 @@ A reading suggests identities. Only the owner can establish that six bottles sha
 
 On resume, incomplete publication or uncertainty, check `cellar.read` with `review: { captureId }` or [recover by upload ID](#direct-transfer-from-codex). Reuse pending and ready results. If `requiresSelection` is true or the version is missing, use the browser. Retry identical input after a lost response. A deliberate retry after failure uses a fresh request ID and the failed reading as predecessor.
 
+If another reading or selection has replaced the accepted attempt, `cellar.recognise` can return the original `readingId` with `result.reading.status` set to `"superseded"`. Review the capture to see the current views and reading before making a choice. A superseded receipt alone gives no reason to start another reading.
+
 [Foreground review](../apps/web/worker/cellar-review.ts) returns a ready answer immediately. Recognition and `cellar.read` with `review: { captureId, waitFor: readingId }` check the expected attempt for up to five seconds, subject to cancellation. Checks are spaced up to 1,200 ms apart. Unchanged polls skip catalogue comparison. At the deadline a pending result supplies the capture and reading IDs. Resume with those IDs. A timeout never starts another reading. If the review exceeds the result budget, use the authenticated browser `reviewUrl`.
 
 ## One capture behind both clients
