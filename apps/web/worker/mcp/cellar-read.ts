@@ -345,7 +345,7 @@ export function registerCellarTools(
           title,
           description:
             description +
-            ` One atomic save. Supply the inspected expectedRevision (initially null) and a fresh requestId UUID. Limit ${maximumActions} changes including expanded quantities and IDs. Retry unchanged on uncertainty. Reuse receipt IDs and revision.`,
+            ` One atomic save. Use the inspected revision as expectedRevision (initially null) and a fresh requestId UUID. Limit ${maximumActions} changes including expanded quantities and IDs. Retry unchanged on uncertainty. The receipt confirms the outcome. Reuse its IDs and revision. Read again for new facts or requested verification.`,
           annotations: {
             readOnlyHint: false,
             destructiveHint: command !== "register_bottles",
@@ -367,8 +367,9 @@ export function registerCellarTools(
     "cellar.read",
     {
       description:
-        'One form per call. Query {"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}. JS receives one object of selected arrays. Start with currentStock (id, locationId, beverageId, volumeMl, opened, reserved, eligibleForAllocation). Count matching bottles once including opened, reserved and unidentified. For a location listing join locations and beverages by id in the same query for name and beverage details.vintage. Null locationId means Unplaced. Use pastStock for consumed and removed. ' +
-        'Return compact JSON without undefined. Include relevant IDs for likely follow-ups. Select annotations, purchases and reservations only when needed. A complete empty result is valid. Aggregate private facts inside the query. Flag limits. Qualify counts and totals when missing or incomparable facts could affect the answer. Types {"schema":["currentStock"]}. On resultBytes for types, request one at a time. Revision {meta:true}. Exact ID including void {"dataset":"bottles","id":"..."}, optional code gets a singleton array under the dataset name. Timeline {bottleHistory:id} includes shared changes, optional code gets {entries}.' +
+        'One form per call. Query {"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}. JS receives one object of selected arrays. Join needed datasets in one query for {revision,asOf,result}. Start with currentStock (id, locationId, beverageId, volumeMl, opened, reserved, eligibleForAllocation). Count matching bottles once including opened, reserved and unidentified. Join locations and beverages by id for name and beverage details.vintage. Null locationId means Unplaced. Use pastStock for consumed and removed. ' +
+        "Select annotations, purchases and reservations only when needed. In purchases each row is {id,purchase} where id is the bottle ID. Aggregate private facts inside the query. Return compact JSON without undefined. Include IDs for likely follow-ups. A complete empty result is valid. Flag limits. Qualify counts and totals when missing or incomparable facts could affect the answer. " +
+        'Types {"schema":["currentStock"]}. On resultBytes for types, request one at a time. Revision alone {meta:true}. Exact ID including void {"dataset":"bottles","id":"..."}, optional code gets a singleton array under the dataset name. Timeline {bottleHistory:id} includes shared changes, optional code gets {entries}.' +
         (writer
           ? " Recover a submitted save with {receipt:requestId}. Null means unknown, possibly in flight. Never retry with a new ID. The outer revision is current."
           : "") +
