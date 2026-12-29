@@ -28,7 +28,7 @@ export async function allocate(
       "set" in action &&
       Object.keys(action.set).some((key) => !["locationId", "reservedFor"].includes(key))
     )
-      throw new ChangeError("invalid", index);
+      throw ChangeError.invalid(index, "exactTargets");
     const subset = target.match.withinBottleIds;
     if (subset && new Set(subset).size !== subset.length) throw new ChangeError("duplicate", index);
     requests.push({ ...target.match, quantity: target.quantity, idx: index });
