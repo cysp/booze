@@ -13,7 +13,7 @@ import { cellarReader, type RunProgram } from "./cellar-reader.ts";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, version?: string) {
   const db = seededCellar(t);
   const env = { DB: asD1(db), CELLAR_SITE_ID: "personal", CELLAR_OWNER_SUBJECT: "dev:Alice" };
   const run = t.mock.fn<RunProgram>(async (code, data) => {
@@ -48,6 +48,9 @@ function fixture(t: TestContext) {
           "x-dev-user": user,
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
+          ...(version === undefined || method === "initialize"
+            ? {}
+            : { "mcp-protocol-version": version }),
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -690,16 +693,18 @@ await test("retired forms never disclose program text or create receipts", async
 });
 
 await test("only the authorised owner discovers commands and read-only queries", async (t) => {
-  const { rpc, call } = fixture(t);
+  const version = "2025-06-18";
+  const { rpc, call } = fixture(t, version);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
   const init = await rpc("initialize", {
-    protocolVersion: "2025-06-18",
+    protocolVersion: version,
     capabilities: {},
     clientInfo: { name: "trial", version: "1" },
   });
   const {
-    result: { instructions, capabilities },
+    result: { protocolVersion, instructions, capabilities },
   } = z.object({ result: InitializeResultSchema }).parse(await init.json());
+  assert.equal(protocolVersion, version);
   assert.equal(capabilities.tools?.listChanged, false);
   // Keep the complete shared guidance visible during tool selection.
   assert.ok(instructions !== undefined && instructions.length <= 512);
