@@ -364,9 +364,10 @@ export function registerCellarTools(
     server.registerTool(
       "cellar.keep_photos",
       {
-        title: "Keep selected photos in Booze",
+        title: "Keep selected photos and current reading",
         description:
-          "Keep the exact photos and reading without recognition or stock changes. In cellar.read review:{captureId} check requiresSelection=false and match the authorised version, ordered photo IDs and reading ID. Only then does result.temporary=false confirm retention. " +
+          "Keep the selected photos and current reading together, even if pending. No recognition or stock changes. readingId:null requires no current reading. If only photos are authorised and the current reading is temporary, skip Keep. In that case check selected IDs in evidence (withdrawn=false) and explain what expires. " +
+          "In cellar.read review:{captureId} check requiresSelection=false and match the authorised version, ordered photo IDs and reading ID. Only then does result.temporary=false confirm retention. " +
           "Use result.captureId, result.version, result.evidenceIds in order and readingId=result.reading?.id or null. For a fresh complete import use captureId, version=selection.version, evidenceIds=selection.ids and readingId=selection.readingId. " +
           "Check the returned selection and reading ID. Replay unchanged on a lost reply. On stale, review the capture and confirm the authorised selection again.",
         inputSchema: retain,
