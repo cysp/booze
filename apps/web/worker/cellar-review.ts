@@ -1,4 +1,4 @@
-// oxlint-disable import/max-dependencies -- Assemble the capture, reading, catalogue and claim for both clients.
+// oxlint-disable import/max-dependencies -- Assemble the capture, reading, catalogue and linked bottles for both clients.
 import { sql } from "drizzle-orm";
 import { beverageDetails } from "../shared/cellar-facts.ts";
 import { z } from "zod";
@@ -55,17 +55,18 @@ export async function receipt(
 }
 
 type Linked = {
-  operation: string;
+  operation: string | null;
   id: string;
   status: string;
   beverageId: string | null;
 };
-async function claim({ db, scope }: MediaContext, capture: string): Promise<Linked[]> {
+async function linkedBottles({ db, scope }: MediaContext, capture: string): Promise<Linked[]> {
   return db.all<Linked>(sql`
- select o.id operation,b.id,b.status,b.beverage_id beverageId from cellar_operations o,json_each(o.effects_json) e
+ select case when o.capture_id is not null then o.id end operation,b.id,b.status,b.beverage_id beverageId from cellar_operations o,json_each(o.effects_json) e
  join cellar_bottles b on b.site_id=o.site_id and b.id=json_extract(e.value,'$.id')
- where ${inPersonalCellar(scope, sql`o.site_id`)} and o.capture_id=${capture}
- and json_extract(e.value,'$.type')='bottle' and json_extract(e.value,'$.captureId')=o.capture_id order by e.key`);
+ where ${inPersonalCellar(scope, sql`o.site_id`)} and e.value->>'type'='bottle'
+ and e.value->>'captureId'=${capture}
+ group by b.id order by min(o.revision),e.key`);
 }
 
 async function attempt(ctx: MediaContext, id: string) {
@@ -157,7 +158,7 @@ async function reviewState(
 ) {
   const [choice, bottles, photos] = await Promise.all([
     selected(ctx, id),
-    claim(ctx, id),
+    linkedBottles(ctx, id),
     ctx.db.all<{
       id: string;
       source: string;
@@ -187,7 +188,7 @@ async function reviewState(
     temporary:
       current?.temporary === 1 ||
       photos.some((p) => p.source === "lookup" && views.evidenceIds.includes(p.id)),
-    operationId: bottles[0]?.operation,
+    operationId: bottles[0]?.operation ?? undefined,
     bottles: bottles.map((b) => ({ id: b.id, status: b.status, beverageId: b.beverageId })),
     corrections,
     reading: reading ?? null,

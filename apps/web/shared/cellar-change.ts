@@ -39,12 +39,14 @@ const beverage = z.strictObject({ name: wording, details: beverageDetails.nullab
 const update = { kind: z.literal("update"), id };
 const nonempty = (value: object) => Object.keys(value).length > 0;
 // Only direct children are editable. Arrays, prices and measured values are atomic.
-function edits<S extends z.ZodRawShape>(
+export function edits<S extends z.ZodRawShape>(
   schema: z.ZodObject<S>,
 ): z.ZodOptional<
   z.ZodNullable<z.ZodObject<{ [K in keyof S]: z.ZodOptional<z.ZodNullable<S[K]>> }>>
 >;
-function edits(schema: z.ZodObject<Record<string, z.ZodType>>) {
+export function edits(
+  schema: z.ZodObject<Record<string, z.ZodType>>,
+): z.ZodOptional<z.ZodNullable<z.ZodObject>> {
   const fields = Object.fromEntries(
     Object.entries(schema.shape).map(([key, value]) => [key, value.nullish()]),
   );

@@ -5,7 +5,9 @@ import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-m
 import { cellarWrite } from "../../shared/cellar-change.ts";
 
 import { ChangeError, limitError } from "../cellar-effects.ts";
-import { writeChange } from "../cellar-writer.ts";
+import { cellarCommand } from "../../shared/cellar-command.ts";
+import { z } from "zod";
+import { executeCommand, replayChange, readReceipt } from "../cellar-writer.ts";
 import { requireMutationJson, readRequestJson } from "../api/request-body.ts";
 import { createD1Client } from "@chikachow/booze-db";
 import { type ClerkConfig, requirePersonalCellar, verifiedClerkUserId } from "../api/auth.ts";
@@ -42,6 +44,23 @@ function defer(context: { executionCtx: { waitUntil: (task: Promise<void>) => vo
 async function open(env: Env, subject: string) {
   const db = createD1Client(env.DB.withSession("first-primary"));
   return { db, scope: await requirePersonalCellar(db, subject, env) };
+}
+
+async function submit(request: Request, writer: Awaited<ReturnType<typeof open>>) {
+  requireMutationJson(request);
+  let body: unknown;
+  try {
+    body = await readRequestJson(request);
+  } catch (cause) {
+    if (cause instanceof HTTPException && cause.status === 413) throw limitError("requestBytes");
+    throw cause;
+  }
+
+  const input = cellarCommand.safeParse(body);
+  if (input.success) return executeCommand(writer, input.data);
+  const pending = cellarWrite.safeParse(body);
+  if (!pending.success) throw new ChangeError("invalid");
+  return replayChange(writer, pending.data);
 }
 
 export function cellarRoutes(
@@ -89,19 +108,12 @@ export function cellarRoutes(
         );
       }
       if (request.method === "POST") {
-        requireMutationJson(request);
-        let body: unknown;
-        try {
-          body = await readRequestJson(request);
-        } catch (cause) {
-          if (cause instanceof HTTPException && cause.status === 413)
-            throw limitError("requestBytes");
-          throw cause;
-        }
-        const input = cellarWrite.safeParse(body);
-        const writer = { db, scope, client: "http" as const };
-        if (!input.success) throw new ChangeError("invalid");
-        return context.json(await writeChange(writer, input.data));
+        return context.json(await submit(request, { db, scope }));
+      }
+      const receipt = context.req.query("receipt");
+      if (receipt !== undefined) {
+        if (!z.uuid().safeParse(receipt).success) throw new ChangeError("invalid");
+        return context.json(await readReceipt({ db, scope }, receipt));
       }
       if (context.req.query("workspace") === "1") {
         const bottle = context.req.query("photoBottle");

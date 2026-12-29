@@ -87,7 +87,7 @@ export const authorisedReading = sql`((${latestReading}) or (${pinned} and ${ava
 
 // A historical choice can cite an explicit reading or the first photo of
 // one intact upload. Neither can serve as the parent of a managed upload.
-export function currentViews(site: string, capture: string, version: string): SQL {
+export function currentViews(site: string, capture: string | SQL, version: string | SQL): SQL {
   const managed = head(site, capture);
   return sql`exists(select 1 from cellar_evidence where site_id=${site} and capture_id=${capture} and ${versionOf}=${version}
  and case when ${managed} is not null then ${versionOf}=${managed}

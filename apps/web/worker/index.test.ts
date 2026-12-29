@@ -438,7 +438,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.match(tools, /"name":"cellar.view_photo"/u);
   assert.doesNotMatch(
     tools,
-    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.write"|"name":"cellar.keep_photos"|"preview":/u,
+    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.register_bottles"|"name":"cellar.keep_photos"|"preview":/u,
   );
   const read = await call("cellar.read", { dataset: "locations", id: "garage" });
   assert.match(await read.text(), /Garage/u);
@@ -459,14 +459,18 @@ await test("verification admits owner reads and photos, blocks cached writes and
   const write = { requestId: crypto.randomUUID(), expectedRevision: "change" };
   assert.match(await (await call("cellar.import_photos", {})).text(), /not found/iu);
   assert.match(await (await call("cellar.keep_photos", {})).text(), /not found/iu);
-  const blocked = await call("cellar.write", { ...write, datasets: [], code: "() => []" });
+  const blocked = await call("cellar.register_bottles", {
+    ...write,
+    datasets: [],
+    code: "() => []",
+  });
   assert.match(await blocked.text(), /not found/iu);
   const save = async () =>
     browser("", {
       method: "POST",
       body: JSON.stringify({
-        ...write,
-        actions: [{ kind: "create", type: "bottle", fields: {} }],
+        command: "register_bottles",
+        arguments: { ...write, entries: [{ beverage: null, action: { add: { quantity: 1 } } }] },
       }),
     });
   const body = new FormData();
@@ -492,7 +496,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.equal((await send(new Request(discovery))).status, 503);
   assert.equal((await list()).status, 503);
   await ctx.bucket.delete(maintenanceKey);
-  assert.match(await (await list()).text(), /"name":"cellar.write"/u);
+  assert.match(await (await list()).text(), /"name":"cellar.register_bottles"/u);
   assert.doesNotMatch(await (await browser("?workspace=1")).text(), /"readOnly"/u);
   assert.equal((await save()).status, 200);
   assert.equal((await upload()).status, 200);
