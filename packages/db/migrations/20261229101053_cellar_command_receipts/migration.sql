@@ -1,0 +1,1 @@
+ALTER TABLE `cellar_operations` ADD `receipt_json` text;
