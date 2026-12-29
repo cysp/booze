@@ -751,7 +751,12 @@ await test("a release is shared across sizes while package details and private p
     ],
   );
   const price = await call({ dataset: "purchases", id: "one" });
-  assert.match(JSON.stringify(price.structuredContent), /PRIVATE shop/u);
+  assert.partialDeepStrictEqual(price.structuredContent, {
+    result: {
+      id: "one",
+      purchase: { seller: "PRIVATE shop", unitPrice: { value: "31.00", currency: "AUD" } },
+    },
+  });
   assert.equal((await call({ schema: ["beverages", "purchases"] })).isError, undefined);
 });
 

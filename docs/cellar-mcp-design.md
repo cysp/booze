@@ -52,7 +52,7 @@ The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instruct
 
 ### One write and its recovery
 
-Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
+Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. The receipt confirms the outcome at its revision. Read again for new facts or when the owner asks to verify the stored records. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
 
 A definitive rejection can identify the zero-based entry `index`, its `member` or a limiting resource. Refresh stale facts, resolve ambiguous targets and recheck the owner’s intent before submitting a changed decision.
 
@@ -72,7 +72,7 @@ Use one read form per call. A successful response is `{revision, asOf, result}`.
 
 Select only the [arrays](../apps/web/shared/cellar.ts) needed. Use `currentStock` for `inStock` and `pastStock` for `consumed` and `removed`. Select both together for a combined answer at one revision. Join by `bottle.beverageId` to `beverages`. Use `locations` for names and empty places. Exact ID and timeline requests also accept [read-only code](cellar-code-mode.md#why-name-the-datasets).
 
-Use `assessments` for drinking windows and `evidence` and `readings` for retained sources. Select `annotations`, `purchases` and `reservations` only when necessary. Filter private content inside the query. Stock queries omit voids. General queries omit purchases of void stock and annotation links to void bottles. Shared annotations retain their visible subjects. Omit a record whose last subject disappears. Cellar-wide notes remain visible. Exact lookup and export retain full relationships.
+Use `assessments` for drinking windows and `evidence` and `readings` for retained sources. Select `annotations`, `purchases` and `reservations` only when necessary. Filter private content inside the query. For example, join `purchases` to stock by bottle ID (`p.id === b.id`) and check `p.purchase.unitPrice` inside the query. Stock queries omit voids. General queries omit purchases of void stock and annotation links to void bottles. Shared annotations retain their visible subjects. Omit a record whose last subject disappears. Cellar-wide notes remain visible. Exact lookup and export retain full relationships.
 
 To find a bottle's retained photos, match its ID in `evidence[].bottleIds`. Each view lists distinct linked bottles in first citation order. A capture review lists the bottles linked across all selections and may include a historic claim’s operation ID. Use the request ID to recover a specific save.
 
