@@ -141,6 +141,32 @@ await test("browser and MCP see the same authorised stock, revision and privacy 
   });
 });
 
+await test("currentStock reports opened and reserved independently, including both on one bottle", async (t) => {
+  const { db, call } = fixture(t);
+  db.exec(`
+    UPDATE cellar_bottles SET reserved_for='PRIVATE dinner' WHERE site_id='personal' AND id='three';
+    INSERT INTO cellar_annotations(site_id,id,author,kind,body_json)
+      VALUES ('personal','second','Alice','observation','{"opened":true}');
+    INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,bottle_id)
+      VALUES ('personal','second',0,'two');
+  `);
+  const result = await call({ datasets: ["currentStock"], code: "data => data" });
+  const { currentStock } = z
+    .object({ result: selectedDatasets })
+    .parse(result.structuredContent).result;
+  assert.deepEqual(
+    currentStock?.map(({ id, opened, reserved }) => [id, opened, reserved]),
+    [
+      ["five", false, false],
+      ["four", false, false],
+      ["one", false, true],
+      ["three", true, true],
+      ["two", true, false],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|reservedFor/u);
+});
+
 await test("exact ID bypasses large selections and never reveals foreign records or empty receipts", async (t) => {
   const { db, call, browser, env } = fixture(t);
   for (const [dataset, id] of [

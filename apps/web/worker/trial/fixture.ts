@@ -1,4 +1,9 @@
-import { cellarDatasets, type SelectedDatasets, type CellarData } from "../../shared/cellar.ts";
+import {
+  cellarDatasets,
+  stockRows,
+  type SelectedDatasets,
+  type CellarData,
+} from "../../shared/cellar.ts";
 import type { CellarReader } from "../cellar-reader.ts";
 type Owned<T> = T & { ownerId: string };
 export type CellarSnapshot = {
@@ -22,7 +27,7 @@ export function projectCellar(
   }
   for (const name of ["bottles", "currentStock", "pastStock"] as const) {
     if (!names.includes(name)) continue;
-    selected[name] = cellarDatasets.shape.bottles.parse(
+    selected[name] = stockRows.parse(
       snapshot.bottles
         .filter(owned)
         .filter(
@@ -79,6 +84,7 @@ const bottle = {
   bottleNumber: null,
   volumeMl: null,
   reservedFor: null,
+  opened: false,
   eligibleForAllocation: true,
 } as const;
 const assessment = {
