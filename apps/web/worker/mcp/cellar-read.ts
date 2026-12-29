@@ -216,7 +216,8 @@ const tasks: Record<keyof typeof commands, [string, string]> = {
   ],
 };
 const reviewFallback =
-  "If a full review has requiresSelection=true or no version, use the browser. ";
+  "If a full review has requiresSelection=true or no version, use the browser. " +
+  "If hasLinkedNotes is true, check for corrections in Booze before relying on the label. ";
 const registrationEvidence =
   " Optional evidence uses captureId and selectionVersion per entry. Include readingId for any fact taken from a ready reading, even size. Copy any region from that reading. " +
   "For a lasting citation, use cellar.keep_photos before registering if the selection or cited reading is temporary. Pause if Keep fails or authority or retention of the exact selection and reading is uncertain. Temporary readings can guide a choice but their IDs and regions are omitted from history. Reusing photos can add more bottles.";
