@@ -69,7 +69,9 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
     description,
     /"datasets":\["currentStock"\],"code":"\(\{currentStock\}\) => currentStock.length"/u,
   );
-  assert.match(description, /currentStock.*one row per bottle.*opened and reserved booleans/u);
+  assert.match(description, /Combine related counts, joins and checks in one query/u);
+  assert.match(description, /currentStock has one row per bottle/u);
+  assert.match(description, /opened and reserved booleans can both be true/u);
   assert.match(description, /complete zero or empty result.*without a second query/u);
   assert.ok(
     description.includes("purchases {id,purchase} and reservations {id,reservedFor} by bottle ID"),

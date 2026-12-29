@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import {
   cellarDatasets,
   stockRows,
@@ -12,7 +13,7 @@ export type CellarSnapshot = {
   asOf: string;
   locations: readonly Owned<CellarData["locations"][number]>[];
   bottles: readonly Owned<
-    Omit<CellarData["bottles"][number], "reserved"> & { reservedFor: string | null }
+    Omit<z.infer<typeof stockRows>[number], "reserved"> & { reservedFor: string | null }
   >[];
   assessments: readonly Owned<CellarData["assessments"][number]>[];
 };
