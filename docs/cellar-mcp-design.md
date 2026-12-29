@@ -48,7 +48,7 @@ Connect to [`/mcp` with Clerk OAuth](deployment.md#codex-sign-in). Use `tools/li
 
 ### Booze Cellar guidance
 
-The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instructions during initialisation and describes each tool alongside its input. ChatGPT and Codex receive the same guidance from Booze. After a change, [refresh tool discovery](deployment.md#codex-sign-in) and check each client in a fresh conversation.
+The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instructions in `server/discover` or `initialize` and describes each tool alongside its input. ChatGPT and Codex receive the same guidance from Booze. After a change, [refresh tool discovery](deployment.md#codex-sign-in) and check each client in a fresh conversation.
 
 ### One write and its recovery
 
@@ -157,11 +157,13 @@ Switch both clients and the Worker together. Preserve opaque IDs, assignments, p
 
 ## Cloudflare implementation
 
+The same `/mcp` endpoint serves two stateless protocols. A [2026-07-28 client](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) can send `server/discover` followed directly by `tools/call`. Each POST carries its own protocol metadata. A malformed modern request fails before dispatch. Clients using `2025-06-18` or `2025-11-25` can still use `initialize` and `notifications/initialized` and receive JSON replies. An authenticated GET to `/mcp` returns 405 because the server has no event stream between calls.
+
 The [Streamable HTTP transport](../apps/web/worker/mcp/http.ts) checks Clerk OAuth, allowed client and audience. The [browser routes](../apps/web/worker/routes/cellar.ts) and MCP enforce the configured sole owner and [maintenance controls](../apps/web/worker/maintenance.ts). Keep credentials and file access outside generated code. The writer checks affected facts at the inspected revision. It guards access, revision, dependent media and the unique request key in the same [atomic D1 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) as the operation and mutations. A failed precondition aborts the batch.
 
 ## End-to-end trials
 
-See the [command acceptance checks](cellar-mcp-command-design.md#evidence-and-acceptance). The [local MCP SDK trial](../apps/web/scripts/cellar-move.ts) can check calls, receipts and database state. [Browser](../apps/web/test/cellar-browser-trial.ts) and [media](../apps/web/test/cellar-media-trial.ts) fixtures exercise handoff and recovery. Hosted authentication, native file delivery, actual model choices and physical phone behaviour need separate evidence.
+See the [command acceptance checks](cellar-mcp-command-design.md#evidence-and-acceptance). The [local MCP SDK trial](../apps/web/scripts/cellar-move.ts) checks the two-request modern path, compares instructions and tool definitions across protocols and retries a modern save from a legacy client. It verifies the receipt and stored state after replay. [Browser](../apps/web/test/cellar-browser-trial.ts) and [media](../apps/web/test/cellar-media-trial.ts) fixtures exercise handoff and recovery. Hosted authentication, native file delivery, actual model choices and physical phone behaviour need separate evidence.
 
 ## What would change the design?
 
