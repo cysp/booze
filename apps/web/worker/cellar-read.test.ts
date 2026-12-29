@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 import { runInNewContext } from "node:vm";
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import {
-  JSONRPCResultResponseSchema,
-  ListToolsResultSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { JSONRPCResultResponseSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 
 import { registerCellarTools, type RunProgram } from "./mcp/cellar-read.ts";
 
@@ -98,7 +95,7 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   ]);
   assert.partialDeepStrictEqual(properties["code"], { type: "string" });
   assert.equal(tool.inputSchema["additionalProperties"], false);
-  assert.deepEqual(tool.outputSchema?.required?.toSorted(), [
+  assert.deepEqual(z.array(z.string()).parse(tool.outputSchema?.["required"]).toSorted(), [
     "asOf",
 
     "result",
@@ -180,7 +177,7 @@ await test("rejects unsupported datasets and extra authority or program inputs",
   ]) {
     const result = await read(input, undefined, reader);
     assert.equal(reader.mock.callCount(), 0);
-    assert.match(JSON.stringify(result["content"]), /-32602/u);
+    assert.match(JSON.stringify(result["content"]), /Invalid arguments for tool cellar\.read/u);
     assert.equal(result["isError"], true);
     assert.equal(result["structuredContent"], undefined);
   }

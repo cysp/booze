@@ -68,6 +68,128 @@ function mcpRequest(method: string, params: object) {
   });
 }
 
+function modernRequest(method: string, params: object) {
+  const version = "2026-07-28";
+  const request = mcpRequest(method, {
+    ...params,
+    _meta: {
+      "io.modelcontextprotocol/protocolVersion": version,
+      "io.modelcontextprotocol/clientCapabilities": {},
+      "io.modelcontextprotocol/clientInfo": { name: "trial", version: "1" },
+    },
+  });
+  request.headers.set("Mcp-Protocol-Version", version);
+  request.headers.set("Mcp-Method", method);
+  if ("name" in params && typeof params.name === "string")
+    request.headers.set("Mcp-Name", params.name);
+  return request;
+}
+
+await test("the connector can discover and read in two authenticated POSTs without initialize", async (t) => {
+  const { ctx, env } = fixture(t);
+  const bindings = workerBindings(env, []);
+  let subject = ctx.scope.subject;
+  const verify = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ client_id: "chatgpt", expired: false, revoked: false, subject, aud: [url] }),
+  );
+  const discover = async () => worker.fetch(modernRequest("server/discover", {}), bindings);
+  const read = async () =>
+    worker.fetch(
+      modernRequest("tools/call", {
+        name: "cellar.read",
+        arguments: { meta: true },
+      }),
+      bindings,
+    );
+
+  const info = await discover();
+  assert.equal(info.status, 200);
+  assert.partialDeepStrictEqual(await info.json(), {
+    result: { supportedVersions: ["2026-07-28"], capabilities: { tools: { listChanged: false } } },
+  });
+  const response = await read();
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(await response.json(), {
+    result: { structuredContent: { revision: "change", result: null } },
+  });
+  assert.equal(verify.mock.callCount(), 2);
+  subject = "other";
+  assert.equal((await read()).status, 403);
+  assert.equal((await discover()).status, 403);
+});
+
+await test("invalid modern envelopes cannot fall back to a legacy save", async (t) => {
+  const { ctx, env, raw } = fixture(t);
+  const bindings = workerBindings(env, []);
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      client_id: "codex",
+      expired: false,
+      revoked: false,
+      subject: ctx.scope.subject,
+      aud: [url],
+    }),
+  );
+  const params = {
+    name: "cellar.register_bottles",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      entries: [{ beverage: null, action: { add: { quantity: 1 } } }],
+    },
+  };
+  const changes = () => raw.prepare("SELECT total_changes() AS n").get()?.["n"];
+  const before = changes();
+  const missing = mcpRequest("tools/call", params);
+  missing.headers.set("Mcp-Protocol-Version", "2026-07-28");
+  const mismatch = modernRequest("tools/call", params);
+  mismatch.headers.set("Mcp-Name", "cellar.read");
+  for (const [request, code] of [
+    [missing, -32602],
+    [mismatch, -32020],
+  ] as const) {
+    const reply = await worker.fetch(request, bindings);
+    assert.equal(reply.status, 400);
+    assert.partialDeepStrictEqual(await reply.json(), { error: { code } });
+    assert.equal(changes(), before);
+  }
+  const valid = await worker.fetch(modernRequest("tools/call", params), bindings);
+  assert.partialDeepStrictEqual(await valid.json(), {
+    result: { structuredContent: { requestId: params.arguments.requestId } },
+  });
+  assert.notEqual(changes(), before);
+});
+
+await test("the stateless MCP endpoint bounds and validates POST bodies before dispatch", async (t) => {
+  const { ctx, env } = fixture(t);
+  const bindings = workerBindings(env, []);
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      client_id: "codex",
+      expired: false,
+      revoked: false,
+      subject: ctx.scope.subject,
+      aud: [url],
+    }),
+  );
+  const { headers } = modernRequest("server/discover", {});
+  const send = async (body: string) =>
+    worker.fetch(new Request(url, { method: "POST", headers, body }), bindings);
+  const get = await worker.fetch(new Request(url, { headers }), bindings);
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get("allow"), "POST, OPTIONS");
+  assert.equal((await send(" ".repeat(512 * 1024 + 1))).status, 413);
+  const malformed = await send("{");
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), {
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32700, message: "Parse error: Invalid JSON" },
+  });
+  headers.set("content-type", "text/plain");
+  assert.equal((await send("{")).status, 415);
+});
+
 await test("only the authorised owner can submit fresh code to the worker limiter", async (t) => {
   const { env, ctx } = fixture(t);
   const bindings = workerBindings(env, []);
@@ -433,13 +555,15 @@ await test("verification admits owner reads and photos, blocks cached writes and
   subject = "other";
   assert.equal((await list()).status, 403);
   subject = ctx.scope.subject;
-  const tools = await (await list()).text();
-  assert.match(tools, /"name":"cellar.read"/u);
-  assert.match(tools, /"name":"cellar.view_photo"/u);
-  assert.doesNotMatch(
-    tools,
-    /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.register_bottles"|"name":"cellar.keep_photos"|"preview":/u,
-  );
+  for (const response of [await list(), await send(modernRequest("tools/list", {}))]) {
+    const tools = await response.text();
+    assert.match(tools, /"name":"cellar.read"/u);
+    assert.match(tools, /"name":"cellar.view_photo"/u);
+    assert.doesNotMatch(
+      tools,
+      /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.register_bottles"|"name":"cellar.keep_photos"|"preview":/u,
+    );
+  }
   const read = await call("cellar.read", { dataset: "locations", id: "garage" });
   assert.match(await read.text(), /Garage/u);
   const workspace = await browser("?workspace=1");
@@ -494,6 +618,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.equal(storage.counts.deletes, 0);
   await ctx.bucket.put(maintenanceKey, new ArrayBuffer(0));
   assert.equal((await send(new Request(discovery))).status, 503);
+  assert.equal((await send(modernRequest("server/discover", {}))).status, 503);
   assert.equal((await list()).status, 503);
   await ctx.bucket.delete(maintenanceKey);
   assert.match(await (await list()).text(), /"name":"cellar.register_bottles"/u);

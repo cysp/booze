@@ -833,8 +833,7 @@ await test("recognition reuses pending work and retries only a deliberately name
   assert.deepEqual(launches, [predecessor, next.readingId]);
 });
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { cellarServer } from "./mcp/cellar-read.ts";
 import { registerPhotoImport } from "./mcp/cellar-import.ts";
 import { z } from "zod";
