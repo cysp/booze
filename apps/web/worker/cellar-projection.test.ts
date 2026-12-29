@@ -1,9 +1,12 @@
+// oxlint-disable import/max-dependencies -- Exercise both public transports against historical transactions.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { createD1Client } from "@chikachow/booze-db";
 import { InitializeResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { writeChange } from "./cellar-writer.ts";
+import { cellarWrite } from "../shared/cellar-change.ts";
 import { selectedDatasets } from "../shared/cellar.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
 import { cellarReader, type RunProgram } from "./cellar-reader.ts";
@@ -332,23 +335,26 @@ await test("ordinary reads hide void subjects while exact recovery and editing p
     { type: "location", id: "garage" },
   ];
   const response = await post({
-    requestId: crypto.randomUUID(),
-    expectedRevision: "change",
-    actions: [
-      { kind: "create", type: "note", fields: { text: "shared", subjects } },
-      { kind: "create", type: "note", fields: { text: "hidden", subject: subjects[1] } },
-      { kind: "create", type: "note", fields: { text: "cellar" } },
-    ],
+    command: "annotate",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      entries: [
+        { note: { text: "shared", subjects } },
+        { note: { text: "hidden", subjects: [subjects[1]] } },
+        { note: { text: "cellar" } },
+      ],
+    },
   });
   assert.equal(response.status, 200);
   const { results, revision } = z
     .object({
-      results: z.array(z.object({ created: z.array(z.uuid()).length(1) })),
+      results: z.array(z.object({ annotationIds: z.array(z.uuid()).length(1) })),
       revision: z.uuid(),
     })
     .parse(await response.json());
-  const shared = results[0]?.created[0];
-  const cellar = results[2]?.created[0];
+  const shared = results[0]?.annotationIds[0];
+  const cellar = results[2]?.annotationIds[0];
   assert.ok(shared !== undefined && cellar !== undefined);
   // Model a retained void with a purchase, an observation and two note references.
   db.exec(
@@ -375,16 +381,12 @@ await test("ordinary reads hide void subjects while exact recovery and editing p
     { result: { subjects: [subjects[1]] } },
   );
   const edit = await post({
-    requestId: crypto.randomUUID(),
-    expectedRevision: revision,
-    actions: [
-      {
-        kind: "update",
-        type: "note",
-        id: shared,
-        fields: { text: "corrected", corrects: revision },
-      },
-    ],
+    command: "annotate",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      entries: [{ editNote: { id: shared, text: "corrected", corrects: revision } }],
+    },
   });
   assert.equal(edit.status, 200);
   const exact = await call({ dataset: "annotations", id: shared });
@@ -600,20 +602,29 @@ await test("direct write, browser update and authorised replay share one revisio
   const write = {
     requestId: crypto.randomUUID(),
     expectedRevision: "change",
-    actions: [
-      { kind: "update", type: "bottle", ids: ["two"], fields: { reservedFor: "PRIVATE occasion" } },
+    changes: [
+      { target: { bottleIds: ["two"] }, action: { set: { reservedFor: "PRIVATE occasion" } } },
     ],
   };
-  assert.equal((await mcp(write, "alice", "cellar.write")).status, 403);
-  const response = await call(write, "cellar.write");
+  const tool = "cellar.change_bottles";
+  assert.equal((await mcp(write, "alice", tool)).status, 403);
+  const response = await call(write, tool);
   assert.equal(response.isError, undefined);
   assert.doesNotMatch(JSON.stringify(response), /PRIVATE/u);
   const receipt = z
     .strictObject({
+      command: z.literal("change_bottles"),
+      requestId: z.literal(write.requestId),
       revision: z.uuid(),
-      results: z.tuple([z.object({ updated: z.tuple([z.literal(0)]) })]),
+      results: z.tuple([
+        z.strictObject({ selection: z.literal("exact"), bottleIds: z.tuple([z.literal("two")]) }),
+      ]),
     })
     .parse(response.structuredContent);
+  assert.deepEqual(
+    await (await post({ command: "change_bottles", arguments: write })).json(),
+    receipt,
+  );
   const inventory = await (await browser()).text();
   assert.doesNotMatch(inventory, /PRIVATE/u);
   assert.equal(
@@ -623,32 +634,40 @@ await test("direct write, browser update and authorised replay share one revisio
       .data.bottles?.find((b) => b.id === "two")?.reserved,
     true,
   );
-  const change = {
+  const args = {
     requestId: crypto.randomUUID(),
     expectedRevision: receipt.revision,
-    actions: [{ kind: "update", type: "bottle", ids: ["two"], fields: { reservedFor: null } }],
+    changes: [{ target: { bottleIds: ["two"] }, action: { set: { reservedFor: null } } }],
   };
+  const change = { command: "change_bottles", arguments: args };
   assert.equal((await post(change, "alice")).status, 403);
   assert.equal((await post(change, "Alice", "text/plain")).status, 415);
-  assert.equal((await post({ ...change, expectedRevision: "change" })).status, 409);
   assert.equal(
-    (
-      await post({
-        ...change,
-        actions: [{ kind: "create", type: "bottle", id: "PRIVATE", fields: {} }],
-      })
-    ).status,
-    400,
+    (await post({ ...change, arguments: { ...args, expectedRevision: "change" } })).status,
+    409,
   );
+  assert.equal((await post({ ...change, actions: [] })).status, 400);
   assert.equal((await post(change)).status, 200);
-  assert.equal((await post({ ...change, actions: [] })).status, 409);
-  assert.deepEqual(await call(write, "cellar.write"), response);
+  assert.equal(
+    (await post({ ...change, arguments: { ...args, changes: write.changes } })).status,
+    409,
+  );
+  assert.deepEqual(await call(write, tool), response);
+  const recovered = await call({ receipt: write.requestId });
+  assert.deepEqual(
+    z.object({ result: z.unknown() }).parse(recovered.structuredContent).result,
+    receipt,
+  );
+  assert.notEqual(
+    z.object({ revision: z.string() }).parse(recovered.structuredContent).revision,
+    receipt.revision,
+  );
   assert.doesNotMatch(
     JSON.stringify(await call({ dataset: "operations", id: receipt.revision })),
     /PRIVATE/u,
   );
   db.exec("DELETE FROM site_memberships WHERE site_id='personal'");
-  assert.equal((await mcp(write, "Alice", "cellar.write")).status, 403);
+  assert.equal((await mcp(write, "Alice", tool)).status, 403);
   assert.equal((await post(change)).status, 403);
 });
 
@@ -660,7 +679,10 @@ await test("retired forms never disclose program text or create receipts", async
     code: "PRIVATE unreviewed",
     datasets: [],
   };
-  for (const response of [await call({ preview: request }), await call(request, "cellar.write")]) {
+  for (const response of [
+    await call({ preview: request }),
+    await call(request, "cellar.change_bottles"),
+  ]) {
     assert.equal(response.isError, true);
     assert.doesNotMatch(JSON.stringify(response.content), /PRIVATE/u);
   }
@@ -686,11 +708,18 @@ await test("only the authorised owner discovers actions and read-only queries", 
   const {
     result: { tools },
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
-  assert.deepEqual(tools.map((tool) => tool.name).toSorted(), ["cellar.read", "cellar.write"]);
-  const write = tools.find((tool) => tool.name === "cellar.write");
-  assert.match(write?.description ?? "", /cellar\.read\(\{schema:\["actions"\]\}\)/u);
+  assert.deepEqual(tools.map((tool) => tool.name).toSorted(), [
+    "cellar.annotate",
+    "cellar.change_bottles",
+    "cellar.edit_beverages",
+    "cellar.edit_locations",
+    "cellar.read",
+    "cellar.register_bottles",
+    "cellar.repair_beverages",
+  ]);
+  const write = tools.find((tool) => tool.name === "cellar.register_bottles");
   assert.deepEqual(write?.inputSchema.required?.toSorted(), [
-    "actions",
+    "entries",
     "expectedRevision",
     "requestId",
   ]);
@@ -770,7 +799,10 @@ await test("oversized browser writes return an editable limit without recording 
   const { post } = fixture(t);
   const requestId = crypto.randomUUID();
   const save = async (name: string) =>
-    post({ requestId, expectedRevision: "change", actions: [release(name)] });
+    post({
+      command: "edit_beverages",
+      arguments: { requestId, expectedRevision: "change", changes: [{ create: { name } }] },
+    });
   const response = await save("x".repeat(512 * 1024));
   assert.equal(response.status, 413);
   assert.deepEqual(await response.json(), { error: "limit", limit: "requestBytes" });
@@ -778,22 +810,15 @@ await test("oversized browser writes return an editable limit without recording 
 });
 
 await test("equal-count swap resolves both names at that revision and keeps private history out", async (t) => {
-  const { browser, post, call, db } = fixture(t);
-  const save = async (expectedRevision: string, actions: object[]) => {
-    const response = await post({ requestId: crypto.randomUUID(), expectedRevision, actions });
-    assert.equal(response.status, 200);
-    return z
-      .object({
-        revision: z.uuid(),
-        results: z.array(
-          z.union([
-            z.object({ created: z.array(z.uuid()) }),
-            z.object({ updated: z.array(z.int()) }),
-          ]),
-        ),
-      })
-      .parse(await response.json());
-  };
+  const { browser, env, call, db } = fixture(t);
+  // Seed historical mixed-verb transactions to exercise history across the cutover.
+  const client = createD1Client(env.DB);
+  const scope = await requirePersonalCellar(client, "dev:Alice", env);
+  const save = async (expectedRevision: string | null, actions: object[]) =>
+    writeChange(
+      { db: client, scope },
+      cellarWrite.parse({ requestId: crypto.randomUUID(), expectedRevision, actions }),
+    );
   const addition = await save("change", [
     release("Old A"),
     release("Old B"),
@@ -992,29 +1017,30 @@ await test("an empty timeline requires an existing bottle in the owner's cellar"
 await test("private annotations supply estimates and personal ratings without changing ordinary assessments", async (t) => {
   const { call, post, browser } = fixture(t);
   const subject = { type: "bottle", id: "two" };
-  const create = (type: string, fields: object) => ({
-    kind: "create",
-    type,
-    fields: { subject, ...fields },
-  });
   const request = {
-    requestId: crypto.randomUUID(),
-    expectedRevision: "change",
-    actions: [
-      create("observation", { opened: true }),
-      create("observation", { remainingMl: 90 }),
-      create("assessment", {
-        reviewer: "PRIVATE",
-        rating: { value: "92", scale: "100" },
-        drinkingWindow: { toYear: 2030 },
-      }),
-    ],
+    command: "annotate",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      entries: [
+        { observation: { subject, opened: true } },
+        { observation: { subject, remainingMl: 90 } },
+        {
+          assessment: {
+            subject,
+            reviewer: "PRIVATE",
+            rating: { value: "92", scale: "100" },
+            drinkingWindow: { toYear: 2030 },
+          },
+        },
+      ],
+    },
   };
   const response = await post(request);
   assert.equal(response.status, 200);
   const { results, revision } = z
     .object({
-      results: z.array(z.object({ created: z.array(z.uuid()).length(1) })),
+      results: z.array(z.object({ annotationIds: z.array(z.uuid()).length(1) })),
       revision: z.uuid(),
     })
     .parse(await response.json());
@@ -1024,27 +1050,32 @@ await test("private annotations supply estimates and personal ratings without ch
       .parse(await (await browser()).json())
       .data.bottles?.find((b) => b.id === "two");
   assert.equal((await read())?.opened, true);
-  const assessment = await call({ dataset: "assessments", id: results[2]?.created[0] });
+  const assessment = await call({ dataset: "assessments", id: results[2]?.annotationIds[0] });
   assert.doesNotMatch(JSON.stringify(assessment), /PRIVATE/u);
   assert.match(JSON.stringify(assessment.structuredContent), /"fromYear":null,"toYear":2030/u);
   const withdraw = await post({
-    requestId: crypto.randomUUID(),
-    expectedRevision: revision,
-    actions: [
-      {
-        kind: "update",
-        type: "observation",
-        id: results[0]?.created[0],
-        fields: { withdraw: { corrects: revision, reason: "Wrong bottle" } },
-      },
-    ],
+    command: "annotate",
+    arguments: {
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      entries: [
+        {
+          withdraw: {
+            type: "observation",
+            id: results[0]?.annotationIds[0],
+            corrects: revision,
+            reason: "Wrong bottle",
+          },
+        },
+      ],
+    },
   });
   assert.equal(withdraw.status, 200);
   assert.equal((await read())?.opened, false);
   assert.equal((await read())?.eligibleForAllocation, false);
   assert.match(
     JSON.stringify(
-      (await call({ dataset: "annotations", id: results[1]?.created[0] })).structuredContent,
+      (await call({ dataset: "annotations", id: results[1]?.annotationIds[0] })).structuredContent,
     ),
     /remainingMl":90/u,
   );
@@ -1105,44 +1136,33 @@ await test("a stored assessment cannot masquerade as an instruction during disco
   assert.doesNotMatch(JSON.stringify(read), /PRIVATE/u);
 });
 
-await test("long IDs fit in receipts and a losing scan still names the winning operation", async (t) => {
+await test("long ID receipts return only affected IDs and oversized saves roll back", async (t) => {
   const { db, call } = fixture(t);
-  const captureId = crypto.randomUUID();
-  db.prepare(
-    "insert into cellar_evidence(site_id,id,capture_id,source,ready_at) values('personal',?,?,'photo',CURRENT_TIMESTAMP)",
-  ).run(crypto.randomUUID(), captureId);
   const ids = Array.from({ length: 32 }, (_, i) => "shelf".repeat(60) + i);
   const insert = db.prepare(
     "insert into cellar_bottles(site_id,id,location_id) values('personal',?,?)",
   );
   for (const [i, id] of ids.entries()) insert.run(id, i % 2 === 0 ? "garage" : null);
-  const update = { type: "bottle", kind: "update", ids };
-  const write = async (actions: object[], expectedRevision: string, scan?: string) =>
-    call(
-      { requestId: crypto.randomUUID(), captureId: scan, actions, expectedRevision },
-      "cellar.write",
-    );
-  const move = await write([{ ...update, fields: { locationId: "garage" } }], "change");
+  const change = {
+    expectedRevision: "change",
+    requestId: crypto.randomUUID(),
+    changes: [{ target: { bottleIds: ids }, action: { set: { locationId: "garage" } } }],
+  };
+  const move = await call(change, "cellar.change_bottles");
   assert.partialDeepStrictEqual(move.structuredContent, {
-    results: [{ updated: ids.flatMap((_, i) => (i % 2 === 1 ? [i] : [])) }],
+    results: [{ selection: "exact", bottleIds: ids.filter((_, i) => i % 2 === 1) }],
   });
   const { revision } = z.object({ revision: z.uuid() }).parse(move.structuredContent);
-  const identify = await write(
-    [{ ...update, fields: { expectedBeverageId: null, beverageId: "wine" } }],
-    revision,
-    captureId,
+  const response = await call(
+    {
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      entries: [{ beverage: { id: "wine" }, action: { identify: { bottleIds: ids } } }],
+    },
+    "cellar.register_bottles",
   );
-  const { revision: operationId } = z
-    .object({ revision: z.uuid() })
-    .parse(identify.structuredContent);
-  const loss = await write([{ type: "bottle", kind: "create", fields: {} }], revision, captureId);
-  const text = loss.content[0]?.text;
-  assert.ok(text !== undefined);
-  assert.ok(Buffer.byteLength(text) <= 8192);
-  assert.partialDeepStrictEqual(JSON.parse(text), {
-    error: "captureClaimed",
-    winner: { operationId, createdCount: 0, identifiedCount: 32 },
-  });
+  assert.match(JSON.stringify(response.content), /receiptBytes/u);
+  assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, { revision });
 });
 
 await test("Stock photo inspection returns just the visible links for the requested bottle or Stock group", async (t) => {

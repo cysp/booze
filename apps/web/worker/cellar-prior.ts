@@ -188,13 +188,14 @@ export async function mediaGuard(
   effects: Effect[],
   captureId?: string,
   version?: string,
+  selections: { captureId: string; selectionVersion: string }[] = [],
 ): Promise<SQL | undefined> {
   const sources = [];
   const notes = [];
   for (const e of effects) {
     if (e.type === "bottle" && e.readingId !== undefined) {
-      if (captureId === undefined) throw new ChangeError("invalid", e.index);
-      sources.push({ reading: e.readingId, region: e.region, captureId });
+      if (e.captureId === undefined) throw new ChangeError("invalid", e.index);
+      sources.push({ reading: e.readingId, region: e.region, captureId: e.captureId });
     }
     if (
       e.type === "annotation" &&
@@ -220,8 +221,7 @@ export async function mediaGuard(
       ? undefined
       : sql`not exists(select 1 from json_each(${JSON.stringify(notes)}) n where not exists(
     select 1 from cellar_evidence p where p.site_id=${scope.siteId} and p.capture_id=n.value and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null))`;
-  const upload =
-    captureId === undefined ? undefined : availableCapture(scope.siteId, captureId, version);
+  const upload = selectionGuard(scope.siteId, selections, captureId, version);
   if (sources.length === 0) return and(upload, retainedNotes);
   const rows = await db.all<{ id: string }>(sql`select id from cellar_evidence where
     ${inPersonalCellar(scope, sql`site_id`)} and id in (select value from json_each(${JSON.stringify(sources.map((s) => s.reading))})) and ${keptReading}`);
@@ -251,4 +251,18 @@ function availableCapture(site: string, captureId: string, version?: string) {
   if (version !== undefined) return currentViews(site, captureId, version);
   return sql`exists(select 1 from cellar_evidence where site_id=${site} and capture_id=${captureId}
     and source in ('photo','lookup') and ready_at is not null and withdrawn_at is null)`;
+}
+
+function selectionGuard(
+  site: string,
+  selections: { captureId: string; selectionVersion: string }[],
+  captureId?: string,
+  version?: string,
+) {
+  return selections.length > 0
+    ? sql`not exists(select 1 from json_each(${JSON.stringify(selections)}) v
+    where not ${currentViews(site, sql`v.value->>'captureId'`, sql`v.value->>'selectionVersion'`)})`
+    : captureId === undefined
+      ? undefined
+      : availableCapture(site, captureId, version);
 }

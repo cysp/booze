@@ -282,7 +282,12 @@ await test("only approved clients at this resource can discover the full tool se
     });
     assert.equal(response.status, 200);
     const body = await response.text();
-    for (const name of ["cellar.read", "cellar.write", "cellar.view_photo", "cellar.import_photos"])
+    for (const name of [
+      "cellar.read",
+      "cellar.register_bottles",
+      "cellar.view_photo",
+      "cellar.import_photos",
+    ])
       assert.ok(body.includes('"name":"' + name + '"'));
   }
   for (const act of [{ sub: "other" }, { sub: "user_A", act: { sub: "other" } }, null]) {

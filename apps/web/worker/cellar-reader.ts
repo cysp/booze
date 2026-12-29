@@ -133,8 +133,13 @@ const publicChange = sql`json_remove(case when e.value->>'type'='bottle'
     else e.value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
     '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason','$.editRemoval.reason')`;
 
-// Only the first operation claims a capture. Later identifications still link
-// bottles to its photos. Filter Stock groups after collecting all the links.
+export const eligibleForAllocation = sql`status='inStock' and reserved_for is null and bottle_number is null and position is null
+          and not exists (select 1 from json_each(details_json,'$.identifiers') where json_extract(value,'$.scope')='instance')
+          and not exists (select 1 from cellar_annotation_targets t join cellar_annotations a
+            on a.site_id=t.site_id and a.id=t.annotation_id
+            where t.site_id=cellar_bottles.site_id and t.bottle_id=cellar_bottles.id and a.withdrawn_at is null)`;
+
+// Filter Stock groups after collecting links from every citation.
 function captureLinks(siteId: string, matches?: SQL) {
   // Evidence keeps receipt order. Stock uses a stable ID order for display.
   const order = matches ? sql`bottle` : sql`firstRevision, member`;
@@ -288,14 +293,7 @@ function projection(
               .mapWith(Boolean)
               .as("opened"),
           reserved: sql`reserved_for is not null`.mapWith(Boolean).as("reserved"),
-          eligibleForAllocation:
-            sql`status='inStock' and reserved_for is null and bottle_number is null and position is null
-          and not exists (select 1 from json_each(details_json,'$.identifiers') where json_extract(value,'$.scope')='instance')
-          and not exists (select 1 from cellar_annotation_targets t join cellar_annotations a
-            on a.site_id=t.site_id and a.id=t.annotation_id
-            where t.site_id=cellar_bottles.site_id and t.bottle_id=cellar_bottles.id and a.withdrawn_at is null)`
-              .mapWith(Boolean)
-              .as("eligible"),
+          eligibleForAllocation: eligibleForAllocation.mapWith(Boolean).as("eligible"),
         })
         .from(bottles)
         .where(visible(bottles, bottleFilter(name, stock, complete)))

@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- Coordinate authorisation, command planning, guarded writes and replay.
 import {
   sites,
   cellarBottles,
@@ -28,6 +29,12 @@ import {
 } from "./cellar-effects.ts";
 import { currentRevision, maximumResultBytes } from "./cellar-reader.ts";
 
+import {
+  commandReceipt,
+  type CellarCommand,
+  type CommandReceipt,
+} from "../shared/cellar-command.ts";
+import { planCommand } from "./cellar-command.ts";
 import { changeFacts, mediaGuard } from "./cellar-prior.ts";
 
 export { ChangeError };
@@ -68,13 +75,14 @@ function receipt(
 
 // Anchor the whole decision in the same read that checks for a settled key.
 // Only a fresh request depends on the current head. Replays always win.
-async function recover({ db, scope }: WriterContext, retry: Retry, request: CellarChange) {
+async function lookup({ db, scope }: WriterContext, fingerprint: string) {
   const row = await db
     .select({
       head: currentRevision(scope.siteId),
       id: log.id,
       input: log.inputFingerprint,
       effects: log.effectsJson,
+      receipt: log.receiptJson,
     })
     .from(sites)
     .leftJoin(
@@ -82,7 +90,7 @@ async function recover({ db, scope }: WriterContext, retry: Retry, request: Cell
       and(
         eq(log.siteId, sites.id),
         eq(log.userId, scope.userId),
-        eq(log.requestFingerprint, retry.requestFingerprint),
+        eq(log.requestFingerprint, fingerprint),
       ),
     )
     .where(inPersonalCellar(scope, sites.id))
@@ -94,10 +102,38 @@ async function recover({ db, scope }: WriterContext, retry: Retry, request: Cell
     });
     throw new ChangeError("unavailable");
   }
-  if (row.id === null) return { head: row.head };
-  if (row.input !== retry.inputFingerprint) throw new ChangeError("retryConflict");
-  const effects = receiptEffects.parse(row.effects === null ? [] : JSON.parse(row.effects));
-  return { head: row.head, saved: receipt(request, row.id, effects) };
+  return row;
+}
+
+function savedReceipt(requestId: string, json: string): CommandReceipt {
+  return { requestId, ...commandReceipt.omit({ requestId: true }).parse(JSON.parse(json)) };
+}
+
+export async function readReceipt(
+  context: WriterContext,
+  requestId: string,
+): Promise<{ revision: string | null; asOf: string; result: CommandReceipt | null }> {
+  const row = await lookup(context, await additionFingerprint(requestId));
+  return {
+    revision: row.head,
+    asOf: new Date().toISOString(),
+    result: row.receipt === null ? null : savedReceipt(requestId, row.receipt),
+  };
+}
+
+// Only the exact original payload can reconstruct a pre-cutover receipt.
+// Do not submit unsaved legacy instructions as new commands.
+function legacyReceipt(request: CellarChange, id: string, effects: string | null) {
+  return receipt(request, id, receiptEffects.parse(effects === null ? [] : JSON.parse(effects)));
+}
+export async function replayChange(
+  context: WriterContext,
+  request: CellarChange,
+): Promise<WriteReceipt> {
+  const row = await lookup(context, await additionFingerprint(request.requestId));
+  if (row.id === null) throw new ChangeError("stale");
+  if (row.input !== (await additionFingerprint(request))) throw new ChangeError("retryConflict");
+  return legacyReceipt(request, row.id, row.effects);
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -147,7 +183,11 @@ function checkMutationLimit(effects: Effect[]) {
   if (effects.length + links.length > maximumActions) throw limitError("mutations");
 }
 
-async function prepare({ db, scope }: WriterContext, request: CellarChange) {
+async function prepare(
+  { db, scope }: WriterContext,
+  request: CellarChange,
+  evidence?: Awaited<ReturnType<typeof planCommand>>["evidence"],
+) {
   const { actions, captureId } = request;
   validateActions(actions);
   const inventory = await changeFacts(db, scope, actions, request.expectedRevision);
@@ -156,6 +196,11 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
   let used = false;
   for (const effect of effects) {
     if (effect.type !== "bottle" || effect.indirect) continue;
+    if (evidence) {
+      const source = evidence.get(effect.index);
+      if (source) effect.captureId = source.captureId;
+      continue;
+    }
     const action = actions[effect.index];
     if (action?.type !== "bottle") throw new ChangeError("invalid", effect.index);
     if (action.selectionVersion !== undefined) {
@@ -172,7 +217,18 @@ async function prepare({ db, scope }: WriterContext, request: CellarChange) {
   }
   if (captureId !== undefined && !used) throw new ChangeError("invalid");
   checkMutationLimit(effects);
-  const guard = await mediaGuard(db, scope, effects, captureId, version);
+  const guard = await mediaGuard(
+    db,
+    scope,
+    effects,
+    captureId,
+    version,
+    evidence &&
+      [...evidence.values()].map(({ captureId: source, selectionVersion }) => ({
+        captureId: source,
+        selectionVersion,
+      })),
+  );
   return { effects, guard };
 }
 
@@ -320,24 +376,30 @@ function mutation(
         .where(and(eq(cellarBottles.siteId, siteId), eq(cellarBottles.id, id)));
 }
 
-async function commit(
+async function commit<R extends WriteReceipt | CommandReceipt>(
   { db, scope, client }: WriterContext,
-  request: CellarChange,
+  expectedRevision: string | null,
   retry: Retry,
   { effects: planned, guard: media }: Awaited<ReturnType<typeof prepare>>,
   claim: string | null,
+  response: (id: string, effects: Effect<string>[]) => R,
 ) {
   const { siteId, userId } = scope;
   const effects = resolve(planned);
   const id = crypto.randomUUID();
-  const result = receipt(request, id, effects);
-  bound(result, maximumResultBytes, "receiptBytes");
+  const result = response(id, effects);
+  // Leave room for the current revision and timestamp on a later receipt lookup.
+  bound(
+    result,
+    "command" in result ? maximumResultBytes - 128 : maximumResultBytes,
+    "receiptBytes",
+  );
   const effectsJson = effects.length === 0 ? null : bound(effects, 65536, "effectBytes");
   // A failed prerequisite produces NULL for a NOT NULL column and aborts
   // the entire batch. No-op receipts must pass the same revision check.
   const sequence = sql`(select coalesce(max(revision),0) from cellar_operations where site_id=${siteId})`;
   const revision = effects.length === 0 ? null : sql`${sequence}+1`;
-  const guardedBase = sql`case when ${media ?? sql`1`} and ${currentRevision(siteId)} is ${request.expectedRevision} then ${sequence} end`;
+  const guardedBase = sql`case when ${media ?? sql`1`} and ${currentRevision(siteId)} is ${expectedRevision} then ${sequence} end`;
   const operation = db.insert(log).values({
     id,
     siteId,
@@ -348,6 +410,14 @@ async function commit(
     baseRevision: guardedBase,
     revision,
     effectsJson,
+    receiptJson:
+      "command" in result
+        ? JSON.stringify({
+            command: result.command,
+            revision: result.revision,
+            results: result.results,
+          })
+        : null,
   });
   const statements = effects.flatMap((e) => mutations(db, scope, e));
   const guard = cellarPermissionGuard(db, scope);
@@ -361,36 +431,101 @@ async function commit(
   return result;
 }
 
+export async function executeCommand(
+  context: WriterContext,
+  request: CellarCommand,
+): Promise<CommandReceipt> {
+  const { requestId, expectedRevision } = request.arguments;
+  return settle(
+    context,
+    request,
+    request.arguments,
+    (row) => {
+      if (row.receipt === null) throw new ChangeError("retryConflict");
+      return savedReceipt(requestId, row.receipt);
+    },
+    async (retry) => {
+      const plan = await planCommand(context, request);
+      try {
+        const prepared = await prepare(
+          context,
+          { requestId, expectedRevision, actions: plan.actions },
+          plan.evidence,
+        );
+        return await commit(context, expectedRevision, retry, prepared, null, (id, effects) =>
+          plan.receipt(effects.length > 0 ? id : expectedRevision, effects),
+        );
+      } catch (error) {
+        if (error instanceof ChangeError && error.index !== undefined)
+          error.index = plan.positions[error.index];
+        throw error;
+      }
+    },
+  );
+}
+
+// Used to exercise the historical transaction format in recovery rehearsals.
 export async function writeChange(
   context: WriterContext,
   request: CellarChange,
-): Promise<ReturnType<typeof receipt>> {
-  const retry = {
-    requestFingerprint: await additionFingerprint(request.requestId),
-    inputFingerprint: await additionFingerprint(request),
-  };
-  const previous = await recover(context, retry, request);
-  if (previous.saved) return previous.saved;
-  const { captureId } = request;
+): Promise<WriteReceipt> {
+  const { captureId, expectedRevision } = request;
   const adding = request.actions.some((a) => a.kind === "create" && a.type === "bottle");
-  try {
-    if (previous.head !== request.expectedRevision) throw new ChangeError("stale");
-    const claim = captureId === undefined ? null : await claimFor(context, captureId, adding);
-    const prepared = await prepare(context, request);
-    return await commit(context, request, retry, prepared, claim);
-  } catch (error) {
-    // A racing winner can appear between the first lookup and even the snapshot read.
-    const winner = await recover(context, retry, request);
-    if (winner.saved) return winner.saved;
+  return settle(
+    context,
+    request,
+    request,
+    (row) => legacyReceipt(request, row.id, row.effects),
+    async (retry) => {
+      const claim = captureId === undefined ? null : await claimFor(context, captureId, adding);
+      return commit(
+        context,
+        expectedRevision,
+        retry,
+        await prepare(context, request),
+        claim,
+        (id, effects) => receipt(request, id, effects),
+      );
+    },
+    async (cause, head) => {
+      if (
+        captureId !== undefined &&
+        (adding || head !== expectedRevision) &&
+        !(cause instanceof ChangeError && cause.message === "captureClaimed")
+      )
+        await claimFor(context, captureId, true, adding ? undefined : expectedRevision);
+    },
+  );
+}
 
-    if (
-      captureId !== undefined &&
-      (adding || winner.head !== request.expectedRevision) &&
-      !(error instanceof ChangeError && error.message === "captureClaimed")
-    )
-      // An Identify can follow an earlier claim. Only report a competing
-      // winner if it committed after this client's inspected revision.
-      await claimFor(context, captureId, true, adding ? undefined : request.expectedRevision);
+async function settle<R>(
+  context: WriterContext,
+  input: unknown,
+  { requestId, expectedRevision }: Pick<CellarChange, "requestId" | "expectedRevision">,
+  replay: (row: { id: string; effects: string | null; receipt: string | null }) => R,
+  apply: (retry: Retry) => Promise<R>,
+  conflict?: (error: unknown, head: string | null) => Promise<void>,
+): Promise<R> {
+  const retry = {
+    requestFingerprint: await additionFingerprint(requestId),
+    inputFingerprint: await additionFingerprint(input),
+  };
+  async function recover() {
+    const row = await lookup(context, retry.requestFingerprint);
+    if (row.id === null) return { head: row.head };
+    if (row.input !== retry.inputFingerprint) throw new ChangeError("retryConflict");
+    return { head: row.head, saved: replay({ ...row, id: row.id }) };
+  }
+  const previous = await recover();
+  if (previous.saved !== undefined) return previous.saved;
+  try {
+    if (previous.head !== expectedRevision) throw new ChangeError("stale");
+    return await apply(retry);
+  } catch (error) {
+    // A racing winner can appear between the first lookup and the snapshot read.
+    const winner = await recover();
+    if (winner.saved !== undefined) return winner.saved;
+    await conflict?.(error, winner.head);
     if (
       operationConstraintFailed(
         error,

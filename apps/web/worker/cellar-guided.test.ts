@@ -433,7 +433,7 @@ await test("Identify losing to Add learns the committed IDs without blocking lat
   assert.deepEqual(later.results, [{ updated: [0] }]);
   await assert.rejects(writeChange(ctx, { ...next, requestId: crypto.randomUUID() }), /stale/u);
 });
-await test("Stock and evidence link later identifications without changing the original claim", async (t) => {
+await test("Stock and review link all later identifications once", async (t) => {
   const { ctx, read } = fixture(t);
   const { captureId, evidenceIds } = await stagePhotos(
     ctx,
@@ -485,11 +485,11 @@ await test("Stock and evidence link later identifications without changing the o
   assert.ok("bottles" in result);
   assert.deepEqual(
     result.bottles.map((b) => b.id),
-    ["two"],
+    ["two", "three"],
   );
 });
 
-await test("the first scan can identify existing stock alone or with additions and closes Add even after expiry", async (t) => {
+await test("legacy claims and their original replies survive expiry", async (t) => {
   const { ctx, raw } = fixture(t);
   let revision: string | null = "change";
   for (const [index, id] of ["two", "four"].entries()) {
@@ -996,18 +996,19 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
   const change = {
     requestId: crypto.randomUUID(),
     expectedRevision: stock.revision,
-    captureId,
-    actions: bottleIds.map((id, i) => ({
-      ...identify([id]),
-      fields: { expectedBeverageId: null, beverageId: beverageIds[i] },
+    entries: bottleIds.map((id, i) => ({
+      beverage: { id: beverageIds[i] },
+      action: { identify: { bottleIds: [id] } },
     })),
   };
-  const ack = await client.callTool({ name: "cellar.write", arguments: change });
+  const ack = await client.callTool({ name: "cellar.register_bottles", arguments: change });
   assert.ok(ack.isError !== true, JSON.stringify(ack.content));
   const { revision } = z.object({ revision: z.uuid() }).parse(ack.structuredContent);
   assert.deepEqual(ack.structuredContent, {
     revision,
-    results: bottleIds.map(() => ({ updated: [0] })),
+    command: "register_bottles",
+    requestId: change.requestId,
+    results: bottleIds.map((id) => ({ selection: "exact", bottleIds: [id] })),
   });
   assert.partialDeepStrictEqual(await read({ review: { captureId } }), {
     result: {

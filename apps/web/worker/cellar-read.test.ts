@@ -166,7 +166,8 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     { ...lookup, id: "" },
     { schema: [] },
     { schema: ["notes"] },
-    { schema: ["actions", "actions"] },
+    { schema: ["actions"] },
+    { schema: ["locations", "locations"] },
     { dataset: "actions", id: "one" },
     { datasets: ["actions"], code: "() => null" },
     { ...lookup, schema: ["locations"] },
@@ -183,33 +184,6 @@ await test("rejects unsupported datasets and extra authority or program inputs",
     assert.equal(result["isError"], true);
     assert.equal(result["structuredContent"], undefined);
   }
-});
-
-await test("action types share the schema read and revision without loading any rows", async (t) => {
-  const reader = t.mock.fn(fixtureReader(snapshot));
-  const response = await read({ schema: ["actions", "locations"] }, undefined, reader);
-  const content = response["structuredContent"];
-  assert.ok(typeof content === "object" && content !== null && "result" in content);
-  const { result } = content;
-  assert.ok(
-    typeof result === "object" && result !== null && "actions" in result && "locations" in result,
-  );
-  assert.ok(typeof result.actions === "string");
-  assert.match(
-    result.actions,
-    /kind: "create"; type: "bottle";.*quantity\?: number; fields: \{.*locationId\?: string \| \{ created: number \} \| null/u,
-  );
-  assert.match(
-    result.actions,
-    /kind: "update"; type: "bottle"; ids: string\[\];.*expectedBeverageId\?: string \| null/u,
-  );
-  assert.match(result.actions, /unitPrice\?: \{ value: string; currency: string \} \| null/u);
-  assert.doesNotMatch(result.actions, /unknown|instruction/u);
-  assert.deepEqual(response, reply(result));
-  assert.deepEqual(
-    reader.mock.calls.map((c) => c.arguments[0]),
-    [[]],
-  );
 });
 
 await test("schema gives only the requested array definitions, units and null meanings", async () => {

@@ -22,6 +22,7 @@ export class ChangeError extends Error {
       | "captureClaimed"
       | "invalid"
       | "unavailable"
+      | "ambiguous"
       | "duplicate"
       | "stale"
       | "retryConflict"
@@ -40,7 +41,7 @@ export class ChangeError extends Error {
     | undefined;
   public member?: number;
   public limit?: string;
-  public readonly index: number | undefined;
+  public index: number | undefined;
 }
 
 type Local = string | { created: number };

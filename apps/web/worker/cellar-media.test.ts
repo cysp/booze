@@ -383,8 +383,10 @@ function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingW
 }
 
 const sixBottleReceipt = z.strictObject({
+  command: z.literal("register_bottles"),
+  requestId: z.uuid(),
   revision: z.uuid(),
-  results: z.tuple([z.strictObject({ created: z.array(z.uuid()).length(6) })]),
+  results: z.tuple([z.strictObject({ bottleIds: z.array(z.uuid()).length(6) })]),
 });
 
 await test("retired draft requests cannot mutate stock or notes through HTTP or MCP", async (t) => {
@@ -429,7 +431,7 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
   ]) {
     const request = { ...original, intake: { ...original.intake, ...fields } };
     assert.equal((await send(request)).status, 400);
-    assert.equal((await call("cellar.write", request)).isError, true);
+    assert.equal((await call("cellar.register_bottles", request)).isError, true);
     assert.equal(count(), before);
   }
   assert.doesNotMatch(
@@ -437,19 +439,29 @@ await test("retired draft requests cannot mutate stock or notes through HTTP or 
     /saveForLater|baseReviewId|baseProgress/u,
   );
   assert.equal((await send(original)).status, 400);
-  assert.equal((await call("cellar.write", original)).isError, true);
+  assert.equal((await call("cellar.register_bottles", original)).isError, true);
   const direct = {
-    requestId: original.requestId,
-    expectedRevision: "change",
-    captureId,
-    actions: [{ kind: "create", type: "bottle", quantity: 6, fields: { beverageId: "wine" } }],
+    command: "register_bottles",
+    arguments: {
+      requestId: original.requestId,
+      expectedRevision: "change",
+      entries: [{ beverage: { id: "wine" }, action: { add: { quantity: 6 } } }],
+    },
   };
   const response = await send(direct);
   assert.equal(response.status, 200);
   const ack = sixBottleReceipt.parse(await response.json());
   assert.deepEqual(await (await send(direct)).json(), ack);
   assert.equal(
-    (await send({ ...direct, actions: [{ kind: "create", type: "bottle", fields: {} }] })).status,
+    (
+      await send({
+        ...direct,
+        arguments: {
+          ...direct.arguments,
+          entries: [{ beverage: null, action: { add: { quantity: 1 } } }],
+        },
+      })
+    ).status,
     409,
   );
   assert.equal(count(), Number(before) + 1);
@@ -459,8 +471,8 @@ await test("browser to MCP intake works without a reader and the old transfer en
   const { env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);
   const { tools } = await list();
-  const write = tools.find((tool) => tool.name === "cellar.write");
-  assert.ok(write?.inputSchema.properties?.["actions"]);
+  const write = tools.find((tool) => tool.name === "cellar.register_bottles");
+  assert.ok(write?.inputSchema.properties?.["entries"]);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /intake|media|retain/u);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|recogniseLabels/u);
   assert.equal(write.annotations?.openWorldHint, false);
@@ -502,20 +514,17 @@ await test("browser to MCP intake works without a reader and the old transfer en
   const request = {
     requestId: crypto.randomUUID(),
     expectedRevision: revision,
-    captureId,
-    actions: [
+    entries: [
       {
-        kind: "create",
-        type: "bottle",
-        selectionVersion: version,
-        quantity: 6,
-        fields: { beverageId: "wine" },
+        beverage: { id: "wine" },
+        action: { add: { quantity: 6 } },
+        evidence: { captureId, selectionVersion: version },
       },
     ],
   };
-  const saved = await call("cellar.write", request);
+  const saved = await call("cellar.register_bottles", request);
   const ack = sixBottleReceipt.parse(saved.structuredContent);
-  assert.deepEqual(await call("cellar.write", request), saved);
+  assert.deepEqual(await call("cellar.register_bottles", request), saved);
   const {
     result: { bottles },
   } = z
@@ -527,14 +536,14 @@ await test("browser to MCP intake works without a reader and the old transfer en
     .parse(await review());
   assert.equal(new Set(bottles.map((b) => b.id)).size, 6);
   assert.deepEqual(
-    ack.results[0].created,
+    ack.results[0].bottleIds,
     bottles.map((b) => b.id),
   );
   assert.equal(
     raw.prepare("select count(*) n from cellar_operations where capture_id=?").get(captureId)?.[
       "n"
     ],
-    1,
+    0,
   );
   assert.equal(
     raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
@@ -573,7 +582,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   const originals = new Map(storage.objects);
   const { call, list, guest, launched } = recognitionClient(setup);
   const { tools } = await list();
-  const write = tools.find((entry) => entry.name === "cellar.write");
+  const write = tools.find((entry) => entry.name === "cellar.register_bottles");
   assert.equal(write?.annotations?.openWorldHint, false);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
@@ -620,10 +629,10 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     datasets: [],
     code: "() => []",
   };
-  assert.equal((await call("cellar.write", mixed)).isError, true);
+  assert.equal((await call("cellar.register_bottles", mixed)).isError, true);
   assert.equal((await offline.call("cellar.recognise", media)).isError, true);
   assert.equal(
-    (await call("cellar.write", { media: { ...media, recogniseLabels: true } })).isError,
+    (await call("cellar.register_bottles", { media: { ...media, recogniseLabels: true } })).isError,
     true,
   );
   for (const invalid of [
@@ -743,12 +752,17 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
   const { call, list } = mediaClient(env, { createBatch: launch });
   const { tools } = await list();
   assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
+    "cellar.annotate",
+    "cellar.change_bottles",
+    "cellar.edit_beverages",
+    "cellar.edit_locations",
     "cellar.import_photos",
     "cellar.keep_photos",
     "cellar.read",
     "cellar.recognise",
+    "cellar.register_bottles",
+    "cellar.repair_beverages",
     "cellar.view_photo",
-    "cellar.write",
   ]);
   const tool = tools.find((entry) => entry.name === "cellar.view_photo");
   const keep = tools.find((entry) => entry.name === "cellar.keep_photos");
@@ -988,32 +1002,25 @@ await test("temporary native views can be kept then extended with one angle with
   const add = (selectionVersion: string) => ({
     requestId: crypto.randomUUID(),
     expectedRevision: "change",
-    captureId,
-    actions: [
+    entries: [
       {
-        kind: "create",
-        type: "bottle",
-        quantity: 6,
-        selectionVersion,
-        fields: {
-          beverageId: "wine",
-          locationId: "garage",
-          netContent: { value: 750, unitCode: "MLT" },
-        },
+        beverage: { id: "wine" },
+        action: { add: { quantity: 6, locationId: "garage", volumeMl: 750 } },
+        evidence: { captureId, selectionVersion },
       },
     ],
   });
-  const stale = await call("cellar.write", add(saved.selection.version));
+  const stale = await call("cellar.register_bottles", add(saved.selection.version));
   assert.match(JSON.stringify(stale.content), /stale/u);
   const change = add(added.selection.version);
-  const receipt = await call("cellar.write", change);
+  const receipt = await call("cellar.register_bottles", change);
   const ack = sixBottleReceipt.parse(receipt.structuredContent);
-  assert.deepEqual(await call("cellar.write", change), receipt);
+  assert.deepEqual(await call("cellar.register_bottles", change), receipt);
   const review = await call("cellar.read", { review: { captureId } });
   assert.partialDeepStrictEqual(review.structuredContent, {
     revision: ack.revision,
     result: {
-      bottles: ack.results[0].created.map((id) => ({ id })),
+      bottles: ack.results[0].bottleIds.map((id) => ({ id })),
       version: added.selection.version,
       temporary: false,
       evidenceIds: added.selection.ids,
