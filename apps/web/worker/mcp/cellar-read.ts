@@ -224,7 +224,7 @@ const registrationEvidence =
 const saveInstructions =
   ` One atomic save, up to ${maximumActions} actions counting quantities and IDs. Set expectedRevision to the inspected revision (initially null). ` +
   "Save exact arguments with a fresh UUID requestId per decision. Lost reply? Replay unchanged. Only ID left? Use cellar.read {receipt:requestId}. No ID? Check stock and history with the owner. " +
-  "On stale, refresh and recheck targets. A changed decision after rejection needs a fresh ID. On retryConflict, check the original arguments and receipt. Keep the same ID while uncertain. " +
+  "On stale, refresh and recheck targets. On retryConflict the ID belongs to different input. Check the original request, receipt and affected facts. Keep the same ID while uncertain. A changed decision after rejection needs a fresh ID. " +
   "Report the receipt at its revision. Results list changed IDs only, in entry order. Carry forward revision and intended IDs. Reread for new facts or requested verification.";
 
 const instructions =
@@ -420,9 +420,9 @@ export function registerCellarTools(
         "When matching a beverage, compare all releases including sold-out ones. Choose a repeat only when distinguishing facts agree and no credible alternative remains. Otherwise ask for a deciding detail such as vintage. " +
         'For drinking windows use assessments. Join subject.id to stock by subject.type ("beverage" → beverageId, "bottle" → id). To count bottles due by a year, check current && drinkingWindow?.toYear != null before comparing. Count each bottle once even if several assessments match. ' +
         "Select annotations, purchases and reservations only when needed. Join purchases {id,purchase} and reservations {id,reservedFor} by bottle ID. Filter and aggregate private facts inside the query. For a reservation reason, count matches on reservedFor. If no bottle in scope is reserved, the answer is zero. Return compact JSON without undefined. Include IDs for likely follow-ups. Report a complete answer, including zero or empty, without a second query. State any gaps. Qualify counts and totals when missing or incomparable facts could affect the answer. " +
-        'For unfamiliar fields request types {"schema":["currentStock"]}. On resultBytes request one type at a time or aggregate query output without reducing the requested scope. Revision alone {meta:true}. Exact ID including void {"dataset":"bottles","id":"..."}, optional code gets a singleton array under the dataset name. Timeline {bottleHistory:id} includes shared changes, optional code gets {entries}.' +
+        'For unfamiliar fields request types {"schema":["currentStock"]}. On resultBytes request one type at a time or aggregate query output without reducing the requested scope. Revision alone {meta:true}. Exact ID including void {"dataset":"bottles","id":"..."}, optional code gets a singleton array under the dataset name. Timeline {bottleHistory:id} includes shared changes, optional code gets {entries}. History omits purchase details and reservation reasons. Check current purchases or reservations by bottle ID.' +
         (writer
-          ? " Recover a submitted cellar command with {receipt:requestId}. Check result.command and result.requestId against the submission, then check ordered results. A receipt with empty ID lists is settled. result:null means unknown, possibly in flight. Stop dependent work and keep the same request ID. result.revision is the saved revision. The outer revision is current."
+          ? " Recover a submitted cellar command with {receipt:requestId}. Check result.command, result.requestId and ordered results. After retryConflict the original receipt cannot confirm the conflicting submission. A receipt with empty ID lists is settled. result:null means unknown, possibly in flight. Stop dependent work and keep the same request ID. result.revision is the saved revision. The outer revision is current."
           : "") +
         (writer && media
           ? " Recover an upload with review:{uploadId:requestId}. Resume photos with review:{captureId,waitFor?}. " +
