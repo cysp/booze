@@ -7,6 +7,7 @@ import { DiscoverResultSchema, ListToolsResultSchema } from "@modelcontextprotoc
 import { z } from "zod";
 import { modernPost } from "../test/mcp.ts";
 import { writeChange } from "./cellar-writer.ts";
+import { history as operationHistory } from "../shared/cellar-history.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
 import { selectedDatasets } from "../shared/cellar.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
@@ -614,6 +615,38 @@ await test("the seven-bottle move can distinguish a stale selection even when ra
   ]);
 });
 
+await test("a mixed edit can change both bottles while moving just one", async (t) => {
+  const { call } = fixture(t);
+  const response = await call(
+    {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      changes: [
+        {
+          target: { bottleIds: ["one", "two"] },
+          action: { set: { locationId: "garage", reservedFor: "PRIVATE lunch" } },
+        },
+      ],
+    },
+    "cellar.change_bottles",
+  );
+  const receipt = z
+    .object({ revision: z.uuid(), results: z.unknown() })
+    .parse(response.structuredContent);
+  assert.deepEqual(receipt.results, [{ selection: "exact", bottleIds: ["one", "two"] }]);
+  const history = await call({ dataset: "operations", id: receipt.revision });
+  const { result } = z
+    .object({ result: operationHistory.element })
+    .parse(history.structuredContent);
+  assert.deepEqual(
+    result.changes
+      .filter((c) => c.type === "bottle" && c.before?.locationId !== c.after.locationId)
+      .map((c) => c.id),
+    ["two"],
+  );
+  assert.doesNotMatch(JSON.stringify(history), /PRIVATE/u);
+});
+
 await test("direct write, browser update and authorised replay share one revision and hide reasons", async (t) => {
   const { browser, call, post, mcp, db } = fixture(t);
   const write = {
@@ -742,6 +775,18 @@ await test("specific command rejections keep the original JSON and give MCP a se
       hint: /32 actions.*inline beverage/iu,
     },
     {
+      command: "repair_beverages",
+      action: {
+        merge: {
+          intoId: "wine",
+          fromIds: Array.from({ length: 32 }, (_, i) => "source" + i),
+          name: "PRIVATE survivor",
+        },
+      },
+      error: { error: "limit", index: 0, limit: "actions" },
+      hint: /survivor edit/u,
+    },
+    {
       command: "change_bottles",
       changes: [
         {
@@ -812,13 +857,14 @@ await test("only the authorised owner discovers commands and read-only queries",
       assert.match(tool.description, /result:null.*unknown/u);
       assert.match(tool.description, /empty ID lists.*settled/u);
     } else {
-      assert.match(tool.description, /replay.*unchanged.*receipt:requestId/iu);
+      assert.match(tool.description, /replay.*unchanged.*only.*ID.*receipt:requestId/iu);
       assert.match(tool.description, /stale.*refresh.*retryConflict/iu);
     }
   }
   const change = tools.find((tool) => tool.name === "cellar.change_bottles");
   assert.ok(change?.description !== undefined);
   assert.match(change.description, /both.*original IDs/u);
+  assert.match(change.description, /those moved.*location-only.*mixed edits.*locationId/iu);
   assert.match(change.description, /bottleHistory.*corrects.*void operation to undo a void/u);
   assert.doesNotMatch(write.description ?? "", /keep_photos/u);
   assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {

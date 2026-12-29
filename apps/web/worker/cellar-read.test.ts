@@ -77,6 +77,7 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
     /Report a complete answer, including zero or empty, without a second query/u,
   );
   assert.match(description, /If no bottle in scope is reserved, the answer is zero/u);
+  assert.match(description, /resultBytes.*aggregate.*scope/iu);
   assert.doesNotMatch(description, /recover a request|receipt:requestId/iu);
   assert.ok(
     description.includes("purchases {id,purchase} and reservations {id,reservedFor} by bottle ID"),
