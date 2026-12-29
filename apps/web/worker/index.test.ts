@@ -319,6 +319,7 @@ await test("MCP returns an accepted reading before dispatch and recovers its ID 
   assert.partialDeepStrictEqual(await response.json(), {
     result: {
       structuredContent: {
+        accepted: true,
         captureId,
         readingId: started[0],
         result: { captureId, reading: { id: started[0], status: "pending" } },
