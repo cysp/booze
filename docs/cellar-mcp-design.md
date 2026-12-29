@@ -144,6 +144,8 @@ Locations are flat. “Garage” and “Garage rack A” denote independent plac
 
 For “move all unreserved bottles from Garage”, select every matching in-stock ID, including numbered bottles. An explicit whole-shelf instruction can include opened and reserved stock too.
 
+For a specific bottle, omit `selection`. Its default `"identified"` means the owner picked the particular bottle, even if its beverage is unknown. [Identification](../GLOSSARY.md#language) assigns a beverage. The separate `selectionVersion` pins the [ordered views for a scan](guided-intake.md#resume-without-unnecessary-conflicts).
+
 For “move two of those six”, keep the six receipt IDs in order. For a choice from stock use `currentStock` order. Within that group take the first interchangeable matches satisfying the requested facts and `eligibleForAllocation`. Set `selection: "allocated"`. Booze rechecks eligibility. A reservation, number, position, instance identifier or active bottle annotation excludes automatic allocation. Refresh missing or stale facts without widening the group. If too few qualify, ask before proceeding. Never substitute another bottle on retry.
 
 ### Correct the specific mistake
