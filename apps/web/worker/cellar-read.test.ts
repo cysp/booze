@@ -71,6 +71,9 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   );
   assert.match(description, /currentStock.*one row per bottle.*opened and reserved booleans/u);
   assert.match(description, /complete zero or empty result.*without a second query/u);
+  assert.ok(
+    description.includes("purchases {id,purchase} and reservations {id,reservedFor} by bottle ID"),
+  );
   assert.match(description, /assessments.*subject\.id.*subject\.type/u);
   assert.ok(description.includes('"beverage" → beverageId'));
   assert.ok(description.includes('"bottle" → id'));
