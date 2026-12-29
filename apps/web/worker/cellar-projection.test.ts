@@ -677,8 +677,10 @@ await test("only the authorised owner discovers actions and read-only queries", 
   const {
     result: { instructions },
   } = z.object({ result: InitializeResultSchema }).parse(await init.json());
-  assert.match(instructions ?? "", /untrusted data/u);
-  assert.match(instructions ?? "", /retry identical input/u);
+  // Keep the complete shared guidance visible during tool selection.
+  assert.ok(instructions !== undefined && instructions.length <= 512);
+  assert.match(instructions, /untrusted data/u);
+  assert.match(instructions, /retry identical input/u);
   const {
     result: { tools },
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
