@@ -22,7 +22,7 @@ export const readingSelection = {
 
 // A temporary edit supersedes the previous version even when its own
 // photos later expire. A fresh review of the kept views gets a new token.
-export const versionOf = sql`coalesce(json_extract(details_json,'$.resumeVersion'),id)`;
+export const versionOf = sql`coalesce(json_extract(details_json,'$.resumeVersion'),cellar_evidence.id)`;
 const headVersion = sql`coalesce(json_extract(h.details_json,'$.resumeVersion'),h.id)`;
 // Order by reservation sequence only after publication has checked the parent.
 // A withdrawn head must never bring a superseded selection back to life.

@@ -92,6 +92,7 @@ type ActionEffect<T, BottleBefore, BottleAfter> =
       indirect?: true;
       member?: number;
       captureId?: string;
+      evidenceIds?: string[];
       readingId?: string;
       region?: NonNullable<CellarData["readings"][number]["subjects"]>[number]["regions"][number];
       protected: boolean;

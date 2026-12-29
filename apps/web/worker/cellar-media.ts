@@ -250,10 +250,12 @@ async function reservePhotos(
         .get();
       if (!capture) {
         // A recorded addition survives withdrawal of its last photo. Only a
-        // replacement can start a new selection for that existing claim.
+        // replacement can start a new selection for that existing link.
         if (guide.append || guide.replaceId !== undefined) throw new ChangeError("unavailable");
         const [claim] = await db.all(
-          sql`select 1 from cellar_operations where ${inPersonalCellar(scope, sql`site_id`)} and capture_id=${parent}`,
+          sql`select 1 from cellar_operations where ${inPersonalCellar(scope, sql`site_id`)}
+ and (capture_id=${parent} or exists(select 1 from json_each(effects_json) e
+ where e.value->>'type'='bottle' and e.value->>'captureId'=${parent})) limit 1`,
         );
         if (!claim) throw new ChangeError("unavailable");
       }

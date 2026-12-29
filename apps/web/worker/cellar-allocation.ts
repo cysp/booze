@@ -15,11 +15,15 @@ export async function allocate(
   changes: Change[],
 ): Promise<Map<number, string[]>> {
   const requests = [];
+  const exact: string[] = [];
   let count = 0;
   for (const [index, { target, action }] of changes.entries()) {
     count += "match" in target ? target.quantity : target.bottleIds.length;
     if (count > maximumActions) throw limitError("actions", index);
-    if (!("match" in target)) continue;
+    if (!("match" in target)) {
+      exact.push(...target.bottleIds);
+      continue;
+    }
     if (
       "set" in action &&
       Object.keys(action.set).some((key) => !["locationId", "reservedFor"].includes(key))
@@ -48,7 +52,7 @@ export async function allocate(
  select idx,id,qty,row_number() over(partition by idx order by id) n,
  count(*) over pool > qty and min(facts) over pool <> max(facts) over pool ambiguous,
  max(counted) over pool > 1 overlap
- from (select *,count(*) over(partition by id) counted from candidates)
+ from (select *,count(*) over(partition by id) + (id in (select value from json_each(${JSON.stringify(exact)}))) counted from candidates)
  window pool as (partition by idx))
  select idx,id,ambiguous,overlap from ranked where n<=qty order by idx,n`);
   for (const { idx, id, ambiguous, overlap } of rows) {

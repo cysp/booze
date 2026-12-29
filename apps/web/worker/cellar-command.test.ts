@@ -3,7 +3,8 @@ import test from "node:test";
 import { cellarCommand, type CellarCommand } from "../shared/cellar-command.ts";
 import { executeCommand, readReceipt, replayChange, writeChange } from "./cellar-writer.ts";
 import { fixture, files, skipReading } from "./cellar-media-support.ts";
-import { stagePhotos } from "./cellar-media.ts";
+import { browserPhotoLinks } from "./cellar-reader.ts";
+import { decidePhoto, stagePhotos } from "./cellar-media.ts";
 
 function command(name: CellarCommand["command"], expectedRevision: string | null, args: object) {
   return cellarCommand.parse({
@@ -184,7 +185,7 @@ await test("evidence is optional, independent per entry, reusable and guarded in
   raw
     .prepare("update cellar_evidence set withdrawn_at=CURRENT_TIMESTAMP where capture_id=?")
     .run(b.captureId);
-  await assert.rejects(executeCommand(ctx, save(two.revision)), /stale/u);
+  await assert.rejects(executeCommand(ctx, save(two.revision)), { message: "stale", index: 2 });
   assert.equal((await read([])).revision, two.revision);
   assert.deepEqual(await executeCommand(ctx, first), one);
 });
@@ -196,4 +197,83 @@ await test("a legacy request can only recover its exact settled result", async (
   assert.deepEqual(await replayChange(ctx, old), ack);
   await assert.rejects(replayChange(ctx, { ...old, expectedRevision: null }), /retryConflict/u);
   assert.equal((await readReceipt(ctx, old.requestId)).result, null);
+});
+
+await test("overlap with an exact target rejects either end of the candidate order", async (t) => {
+  const { ctx, raw } = fixture(t);
+  raw.exec(
+    "update cellar_bottles set beverage_id='wine',reserved_for=null,position=null,volume_ml=750,location_id='garage' where site_id='personal'",
+  );
+  for (const id of ["two", "one"]) {
+    const exact = { target: { bottleIds: [id] }, action: { remove: { outcome: "consumed" } } };
+    await assert.rejects(
+      executeCommand(ctx, command("change_bottles", "change", { changes: [move(1), exact] })),
+      /ambiguous/u,
+    );
+  }
+});
+await test("retakes only link the selected originals, even when reusing a capture", async (t) => {
+  const { ctx, read } = fixture(t);
+  const first = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    null,
+    "retain",
+    skipReading,
+  );
+  const { captureId } = first;
+  const add = async (selectionVersion: string, revision: string | null) =>
+    executeCommand(
+      ctx,
+      command("register_bottles", revision, {
+        entries: [{ ...entry, evidence: { captureId, selectionVersion } }],
+      }),
+    );
+  const a = await add(first.selection.version, "change");
+  const next = await stagePhotos(ctx, crypto.randomUUID(), files.slice(1, 2), captureId, "retain", {
+    ...skipReading,
+    version: first.selection.version,
+  });
+  const b = await add(next.selection.version, a.revision);
+  const photos = (await read(["evidence"])).data.evidence;
+  for (const [upload, receipt] of [
+    [first, a],
+    [next, b],
+  ] as const) {
+    const ids = receipt.results[0]?.bottleIds;
+    assert.ok(ids?.[0] !== undefined);
+    const [id] = upload.evidenceIds;
+    assert.deepEqual(photos?.find((photo) => photo.id === id)?.bottleIds, ids);
+    assert.deepEqual((await browserPhotoLinks(ctx.db, ctx.scope, ids[0], false)).data.evidence, [
+      { id, bottleIds: ids },
+    ]);
+  }
+});
+await test("after withdrawal an existing command link permits only a full replacement", async (t) => {
+  const { ctx } = fixture(t);
+  const { captureId, selection, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  await executeCommand(
+    ctx,
+    command("register_bottles", "change", {
+      entries: [{ ...entry, evidence: { captureId, selectionVersion: selection.version } }],
+    }),
+  );
+  for (const photoId of evidenceIds)
+    await decidePhoto(ctx, { photoId, action: "removeWithReadings", readingIds: [] });
+  const replace = async (append: boolean) =>
+    stagePhotos(ctx, crypto.randomUUID(), files, captureId, "retain", {
+      ...skipReading,
+      version: selection.version,
+      append,
+    });
+  await assert.rejects(replace(true), /stale|unavailable/u);
+  assert.equal((await replace(false)).captureId, captureId);
 });

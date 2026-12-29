@@ -1,4 +1,4 @@
-import { currentViews, latestReading, keptReading } from "./cellar-selection.ts";
+import { versionOf, currentViews, latestReading, keptReading } from "./cellar-selection.ts";
 import { sql, and, type SQL } from "drizzle-orm";
 import type { BoozeDatabase } from "@chikachow/booze-db";
 import { z } from "zod";
@@ -180,6 +180,43 @@ function references(actions: CellarAction[]) {
   return { targets, destinations, beverages, annotations };
 }
 
+type Citation = { index: number; captureId: string; selectionVersion: string };
+
+// Resolve a checked version to retained originals while the commit guard still
+// checks currency atomically. Empty IDs deliberately prevent a temporary view
+// from acquiring unrelated photos added to this capture in the future.
+async function linkOriginals(
+  db: BoozeDatabase,
+  scope: PersonalCellar,
+  effects: Effect[],
+  selections: Citation[],
+) {
+  if (selections.length === 0) return;
+  const rows = await db.all<{ idx: number; ids: string }>(sql`
+    select v.value->>'index' idx, (
+      select json_group_array(p.id order by p.sequence,p.ordinal) from cellar_evidence p
+      where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+        and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null
+        and case
+          when json_type(cellar_evidence.details_json,'$.selection')='object'
+            then p.id in (select value from json_each(cellar_evidence.details_json,'$.selection.ids'))
+          when cellar_evidence.source='reading'
+            then p.id in (select value from json_each(cellar_evidence.details_json,'$.evidenceIds'))
+          else p.request_fingerprint=cellar_evidence.request_fingerprint end
+      ) ids
+    from json_each(${JSON.stringify(selections)}) v join cellar_evidence
+      on capture_id=v.value->>'captureId' and ${versionOf}=v.value->>'selectionVersion'
+    where ${inPersonalCellar(scope, sql`site_id`)}
+      and ${currentViews(scope.siteId, sql`v.value->>'captureId'`, sql`v.value->>'selectionVersion'`)}`);
+  const views = new Map(rows.map((row) => [row.idx, z.array(z.uuid()).parse(JSON.parse(row.ids))]));
+  for (const e of effects) {
+    if (e.type !== "bottle" || e.captureId === undefined) continue;
+    const ids = views.get(e.index);
+    if (!ids) throw new ChangeError("stale", e.index);
+    e.evidenceIds = ids;
+  }
+}
+
 // A temporary reading can validate the owner's choice, but only kept
 // evidence can be cited in the operation that outlives the photos.
 export async function mediaGuard(
@@ -188,8 +225,9 @@ export async function mediaGuard(
   effects: Effect[],
   captureId?: string,
   version?: string,
-  selections: { captureId: string; selectionVersion: string }[] = [],
+  selections: Citation[] = [],
 ): Promise<SQL | undefined> {
+  await linkOriginals(db, scope, effects, selections);
   const sources = [];
   const notes = [];
   for (const e of effects) {
@@ -255,7 +293,7 @@ function availableCapture(site: string, captureId: string, version?: string) {
 
 function selectionGuard(
   site: string,
-  selections: { captureId: string; selectionVersion: string }[],
+  selections: Citation[],
   captureId?: string,
   version?: string,
 ) {
