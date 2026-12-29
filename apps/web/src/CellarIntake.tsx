@@ -687,7 +687,8 @@ function useCaptureContext(cellar: Cellar, recorded: boolean) {
     </p>
   );
   const staleCapture =
-    (cellar.stale || review.reading?.current === false) && !cellar.refreshRequired
+    (cellar.stale || review.disconnected || review.reading?.current === false) &&
+    !cellar.refreshRequired
       ? draft.captureId
       : undefined;
   const canStartNext = draft.captureId !== undefined && !draft.upload && !cellar.refreshRequired;
