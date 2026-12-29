@@ -566,14 +566,19 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.match(await read.text(), /Garage/u);
   const workspace = await browser("?workspace=1");
   assert.equal(workspace.status, 200);
+  assert.equal(workspace.headers.get("cache-control"), "private, no-store");
   const data = await workspace.text();
   assert.match(data, /"readOnly":true/u);
   assert.match(data, /Garage/u);
   assert.doesNotMatch(data, /PRIVATE foreign/u);
   const [original] = files;
   assert.ok(original);
+  const media = await browser("/media");
+  assert.equal(media.status, 200);
+  assert.equal(media.headers.get("cache-control"), "private, no-store");
   for (const size of ["preview", "original"]) {
     const photo = await browser("/media?evidenceId=" + evidenceIds[0] + "&size=" + size);
+    assert.equal(photo.headers.get("cache-control"), "private, no-store");
     assert.deepEqual(await photo.arrayBuffer(), await original.arrayBuffer());
     const reply = await call("cellar.view_photo", { evidenceId: evidenceIds[0], size });
     assert.match(await reply.text(), /"type":"image"/u);
@@ -622,7 +627,9 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.match(await (await list()).text(), /"name":"cellar.register_bottles"/u);
   assert.doesNotMatch(await (await browser("?workspace=1")).text(), /"readOnly"/u);
   assert.equal((await save()).status, 200);
-  assert.equal((await upload()).status, 200);
+  const receipt = await upload();
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.headers.get("cache-control"), "private, no-store");
   t.mock.method(ctx.bucket, "head", async () => {
     throw new Error("R2 offline");
   });

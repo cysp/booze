@@ -291,6 +291,9 @@ export async function dropUploadReply(
     Response.prototype.json = async function (this: Response) {
       if (!this.url.endsWith("/api/cellar/media")) return read.call(this);
       Response.prototype.json = read;
+      // Drain the no-store response so Playwright can inspect the upload receipt.
+      // The application still sees only the simulated failure.
+      await this.arrayBuffer();
       throw new TypeError("Lost upload response");
     };
   });

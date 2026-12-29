@@ -110,7 +110,6 @@ export async function mediaRequest(
     headers: {
       "content-type": contentType,
       "x-content-type-options": "nosniff",
-      "cache-control": "private, no-store",
     },
   });
 }
