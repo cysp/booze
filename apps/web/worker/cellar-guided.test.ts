@@ -433,8 +433,8 @@ await test("Identify losing to Add learns the committed IDs without blocking lat
   assert.deepEqual(later.results, [{ updated: [0] }]);
   await assert.rejects(writeChange(ctx, { ...next, requestId: crypto.randomUUID() }), /stale/u);
 });
-await test("Stock links a retained scan to later identifications without changing the original claim", async (t) => {
-  const { ctx } = fixture(t);
+await test("Stock and evidence link later identifications without changing the original claim", async (t) => {
+  const { ctx, read } = fixture(t);
   const { captureId, evidenceIds } = await stagePhotos(
     ctx,
     crypto.randomUUID(),
@@ -453,11 +453,33 @@ await test("Stock links a retained scan to later identifications without changin
     });
     expectedRevision = receipt.revision;
   }
+  // Reusing the same scan after a correction must neither duplicate nor
+  // reorder the original bottle.
+  const correction = await writeChange(ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision,
+    actions: [{ ...identify(["two"]), fields: { beverageId: null, expectedBeverageId: "wine" } }],
+  });
+  await writeChange(ctx, {
+    requestId: crypto.randomUUID(),
+    expectedRevision: correction.revision,
+    captureId,
+    actions: [identify(["two"])],
+  });
+  const links = evidenceIds.map((id) => ({ id, bottleIds: ["two", "three"] }));
+  for (const lookup of [undefined, evidenceIds[0]]) {
+    const { data } = await read(["evidence"], lookup);
+    assert.deepEqual(
+      data.evidence?.map(({ id, bottleIds }) => ({ id, bottleIds })),
+      lookup === undefined ? links : links.slice(0, 1),
+    );
+  }
   for (const grouped of [false, true]) {
-    const links = await browserPhotoLinks(ctx.db, ctx.scope, "three", grouped);
-    assert.deepEqual(links.data, {
-      evidence: evidenceIds.map((id) => ({ id, bottleIds: ["three", "two"] })),
-    });
+    const photos = await browserPhotoLinks(ctx.db, ctx.scope, "three", grouped);
+    assert.deepEqual(
+      photos.data.evidence,
+      evidenceIds.map((id) => ({ id, bottleIds: ["three", "two"] })),
+    );
   }
   const { result } = await captureReview(ctx, { captureId });
   assert.ok("bottles" in result);

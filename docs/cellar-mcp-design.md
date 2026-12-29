@@ -69,6 +69,8 @@ Select only the [arrays](../apps/web/shared/cellar.ts) needed. Use `currentStock
 
 Use `assessments` for drinking windows and `evidence` and `readings` for retained sources. Select `annotations`, `purchases` and `reservations` only when necessary. Filter private content inside the query. Stock queries omit voids. General queries omit purchases of void stock and annotation links to void bottles. Shared annotations retain their visible subjects. Omit a record whose last subject disappears. Cellar-wide notes remain visible. Exact lookup and export retain full relationships.
 
+To find a bottle's retained photos, match its ID in `evidence[].bottleIds`. These links preserve receipt order and append each later identification once. For recovery, `review: {captureId}` returns the operation and bottles from the first save that closed Add.
+
 For example, ask “By location, how many unreserved bottles have at least one current assessment of their beverage suggesting I drink them by 2026?” Use the discovered tool as `read`. Count each bottle once even when several sources agree.
 
 ```js

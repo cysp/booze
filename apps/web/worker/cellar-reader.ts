@@ -133,11 +133,27 @@ const publicChange = sql`json_remove(case when e.value->>'type'='bottle'
     else e.value end,'$.before.reservedFor','$.after.reservedFor','$.before.purchase','$.after.purchase',
     '$.before.body','$.after.body','$.reason','$.restore.reason','$.void.reason','$.editRemoval.reason')`;
 
-const claimedBottleIds =
-  sql`(select json_group_array(json_extract(e.value,'$.id')) from cellar_operations o,json_each(o.effects_json) e
-             where o.site_id=cellar_evidence.site_id and o.capture_id=cellar_evidence.capture_id and json_extract(e.value,'$.captureId')=o.capture_id and json_extract(e.value,'$.type')='bottle')`
-    .mapWith(parseJson)
-    .as("bottleIds");
+// Only the first operation claims a capture. Later identifications still link
+// bottles to its photos. Filter Stock groups after collecting all the links.
+function captureLinks(siteId: string, matches?: SQL) {
+  // Evidence keeps receipt order. Stock uses a stable ID order for display.
+  const order = matches ? sql`bottle` : sql`firstRevision, member`;
+  // A bottle can be identified again. SQLite takes member from the row
+  // with the minimum revision, where each target appears at most once.
+  // Match the text affinity of capture_id so SQLite can index the join.
+  return sql`(
+    select capture, json_group_array(bottle order by ${order}) ids
+    from (
+      select cast(e.value->>'captureId' as text) capture, e.value->>'id' bottle,
+             min(o.revision) firstRevision, e.key member
+      from cellar_operations o,json_each(o.effects_json) e
+      where o.site_id=${siteId} and e.value->>'type'='bottle'
+        and e.value->>'captureId' is not null
+      group by capture, bottle
+    )
+    group by capture ${matches ? sql`having max(${matches})` : sql.empty()}
+  ) linked`;
+}
 
 // Never fetch a private column for an ordinary inventory or history query.
 function projection(
@@ -216,9 +232,10 @@ function projection(
           ordinal: evidence.ordinal,
           contentType: sql`json_extract(details_json,'$.contentType')`.as("contentType"),
           sizeBytes: sql`json_extract(details_json,'$.size')`.as("sizeBytes"),
-          bottleIds: claimedBottleIds,
+          bottleIds: sql`coalesce(linked.ids,'[]')`.mapWith(parseJson).as("bottleIds"),
         })
         .from(evidence)
+        .leftJoin(captureLinks(scope.siteId), sql`linked.capture=${evidence.captureId}`)
         .where(visible(evidence, sql`source='photo' and ready_at is not null`))
         .orderBy(
           sql`max(julianday(recorded_at)) over (partition by capture_id) desc`,
@@ -490,28 +507,16 @@ export async function browserPhotoLinks(
   group: boolean,
 ): Promise<{ scope: string; revision: string | null; data: { evidence: object[] } }> {
   const matches = group
-    ? sql`e.value->>'id' in (
+    ? sql`bottle in (
           select b.id from cellar_bottles b join cellar_bottles target
           on b.site_id=target.site_id and b.beverage_id=target.beverage_id
             and b.status=target.status and b.volume_ml is target.volume_ml
           where target.site_id=${scope.siteId} and target.id=${bottleId})`
-    : sql`e.value->>'id'=${bottleId}`;
-  // The first operation owns the claim. Later identifications can still
-  // cite the same scan. Collect all of its links once for shared photos.
+    : sql`bottle=${bottleId}`;
   const links = db
     .select({ id: evidence.id, bottleIds: sql`linked.ids`.mapWith(parseJson) })
     .from(evidence)
-    .innerJoin(
-      sql`(
-      select e.value->>'captureId' capture,
-             json_group_array(distinct e.value->>'id' order by e.value->>'id') ids
-      from cellar_operations o,json_each(o.effects_json) e
-      where o.site_id=${scope.siteId} and e.value->>'type'='bottle'
-        and e.value->>'captureId' is not null
-      group by e.value->>'captureId' having max(${matches})
-    ) linked`,
-      sql`linked.capture=${evidence.captureId}`,
-    )
+    .innerJoin(captureLinks(scope.siteId, matches), sql`linked.capture=${evidence.captureId}`)
     .where(
       and(
         inPersonalCellar(scope, evidence.siteId),
