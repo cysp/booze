@@ -12,7 +12,7 @@ import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotoc
 import { z } from "zod";
 import { modernPost } from "../test/mcp.ts";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
-import { publishReading, type ReadingWorkflow } from "./cellar-reading.ts";
+import { failReading, publishReading, type ReadingWorkflow } from "./cellar-reading.ts";
 import { cleanup, bottleClaim, files, fixture, pngs, skipReading } from "./cellar-media-support.ts";
 await test("a pre-cutover skip-reading upload can finish once and still serve its original", async (t) => {
   let offline = true;
@@ -619,7 +619,7 @@ await test("MCP flags linked notes without including their contents in recogniti
   });
   const { revision, results } = commandReceipt.parse(note.structuredContent);
   const id = results[0]?.annotationIds?.[0];
-  assert.ok(id);
+  assert.ok(id !== undefined);
   const review = async () => call("cellar.read", { review: { captureId } });
   for (const response of [await call("cellar.recognise", request), await review()]) {
     assert.doesNotMatch(JSON.stringify(response), /Private dinner|corrections|suggestion/u);
@@ -640,6 +640,112 @@ await test("MCP flags linked notes without including their contents in recogniti
     result: { hasLinkedNotes: false, reading: { suggestion: { vintage: 2020 } } },
   });
   assert.equal(launched.length, 1);
+});
+
+await test("oversized reviews acknowledge a ready reading and hand off without another launch", async (t) => {
+  const setup = fixture(t);
+  const request = await recognitionRequest(setup);
+  const { captureId } = request;
+  const { call, launched } = recognitionClient(setup, {
+    ...reserveLabel,
+    warnings: ["Private " + "é".repeat(4200)],
+  });
+  const recognise = async () => call("cellar.recognise", request);
+  const receipt = await recognise();
+  const [readingId] = launched;
+  assert.ok(readingId !== undefined);
+  const reviewUrl = "http://localhost/?captureId=" + captureId;
+  for (const response of [receipt, await recognise()]) {
+    assert.notEqual(response.isError, true);
+    assert.deepEqual(response.structuredContent, {
+      accepted: true,
+      captureId,
+      readingId,
+      reviewError: "resultBytes",
+      reviewUrl,
+      result: { captureId, hasLinkedNotes: false, reading: { id: readingId, status: "ready" } },
+    });
+    const text = JSON.stringify(response.structuredContent);
+    assert.ok(Buffer.byteLength(text) <= 8192);
+    assert.deepEqual(response.content, [{ type: "text", text }]);
+  }
+  const review = await call("cellar.read", { review: { captureId, waitFor: readingId } });
+  assert.equal(review.isError, true);
+  const problem = JSON.stringify(review.content);
+  assert.ok(problem.includes(reviewUrl));
+  assert.match(problem, /resultBytes/u);
+  assert.doesNotMatch(problem, /Private|accepted/u);
+  assert.equal((await setup.read([])).revision, "change");
+  await cleanup(setup.ctx, "2099-01-01");
+  assert.equal((await recognise()).isError, true);
+  assert.deepEqual(launched, [readingId]);
+});
+
+for (const reviewError of ["unavailable", "stale"]) {
+  await test(`recognition remains accepted when its review becomes ${reviewError}`, async (t) => {
+    const setup = fixture(t);
+    const request = await recognitionRequest(setup);
+    const { captureId } = request;
+    const { call, launched } = recognitionClient(setup);
+    const { DB } = setup.env;
+    const batch = DB.batch.bind(DB);
+    // Interrupt the review after dispatch, or commit a concurrent edit
+    // between the initial snapshot and the review's revision check.
+    const race = t.mock.method(DB, "batch", async (statements: D1PreparedStatement[]) => {
+      const rows = await batch(statements);
+      if (launched.length > 0) {
+        race.mock.restore();
+        if (reviewError === "unavailable") throw new Error("Private database error");
+        await writeChange(setup.ctx, {
+          expectedRevision: "change",
+          requestId: crypto.randomUUID(),
+          actions: [{ kind: "create", type: "location", fields: { name: "Garage" } }],
+        });
+      }
+      return rows;
+    });
+    const receipt = await call("cellar.recognise", request);
+    const [readingId] = launched;
+    assert.ok(readingId !== undefined);
+    assert.notEqual(receipt.isError, true);
+    assert.deepEqual(receipt.structuredContent, {
+      accepted: true,
+      captureId,
+      readingId,
+      reviewError,
+      result: { captureId, reading: { id: readingId, status: "unknown" } },
+    });
+    assert.doesNotMatch(JSON.stringify(receipt.content), /Private|revision|asOf/u);
+    const replay = await call("cellar.recognise", request);
+    assert.partialDeepStrictEqual(replay.structuredContent, {
+      accepted: true,
+      captureId,
+      readingId,
+      result: { reading: { id: readingId, status: "ready" } },
+    });
+    assert.deepEqual(launched, [readingId]);
+  });
+}
+
+await test("an accepted reading can fail without a review error or an automatic retry", async (t) => {
+  const setup = fixture(t);
+  const request = await recognitionRequest(setup);
+  const { call } = mediaClient(setup.env, {
+    async createBatch({ instances }) {
+      for (const { id } of instances) await failReading(setup.ctx, id);
+      return { created: instances, errors: [] };
+    },
+  });
+  const first = await call("cellar.recognise", request);
+  const { readingId } = z.object({ readingId: z.uuid() }).parse(first.structuredContent);
+  for (const response of [first, await call("cellar.recognise", request)]) {
+    assert.partialDeepStrictEqual(response.structuredContent, {
+      accepted: true,
+      readingId,
+      result: { reading: { id: readingId, status: "failed" } },
+    });
+    assert.doesNotMatch(JSON.stringify(response.content), /reviewError/u);
+  }
 });
 
 await test("a kept remainder does not confirm retention of the reviewed selection", async (t) => {
@@ -769,11 +875,10 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
   assert.equal(recognition?.annotations?.openWorldHint, true);
   assert.deepEqual(outputFields.parse(recognition.outputSchema).required.toSorted(), [
-    "asOf",
+    "accepted",
     "captureId",
     "readingId",
     "result",
-    "revision",
   ]);
   assert.match(recognition.description ?? "", /Gemini.*Cloudflare.*OpenRouter/u);
   assert.deepEqual(recognition.inputSchema.required?.toSorted(), [
@@ -829,6 +934,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   const receipt = await call("cellar.recognise", media);
   const { readingId } = z.object({ readingId: z.uuid() }).parse(receipt.structuredContent);
   assert.partialDeepStrictEqual(receipt.structuredContent, {
+    accepted: true,
     captureId,
     readingId,
     result: { reading: { id: readingId, status: "ready" } },
@@ -898,7 +1004,12 @@ await test("an exact recognition retry never pairs the original ID with a retake
   const retry = async () => {
     const replay = await call("cellar.recognise", original);
     const receipt = z
-      .object({ captureId: z.uuid(), readingId: z.uuid(), result: z.unknown() })
+      .object({
+        accepted: z.literal(true),
+        captureId: z.uuid(),
+        readingId: z.uuid(),
+        result: z.unknown(),
+      })
       .parse(replay.structuredContent);
     assert.equal(receipt.captureId, captureId);
     assert.equal(receipt.readingId, readingId);

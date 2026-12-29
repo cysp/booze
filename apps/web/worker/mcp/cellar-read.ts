@@ -1,6 +1,11 @@
-import { retain, retainLookup, type Media } from "../cellar-media-api.ts";
+import { retain, retainLookup } from "../cellar-media-api.ts";
 import { readingRequest, requestReading } from "../cellar-reading.ts";
-import { captureReview, reviewQuery } from "../cellar-review.ts";
+import {
+  recognitionResponse,
+  reviewResponse,
+  reviewQuery,
+  type MediaAccess,
+} from "./cellar-review.ts";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
@@ -124,7 +129,6 @@ function readSchema(withMedia = false, withReceipts = false) {
       })),
     });
 }
-type MediaAccess = Media & { origin: string };
 const recognise = readingRequest.omit({ recogniseLabels: true });
 const readOnlyInput = readSchema(false);
 const stockInput = readSchema(false, true);
@@ -276,39 +280,11 @@ export function registerCellarTools(
     if (!agent) return failure(new ChangeError("unavailable"));
     return commandResponse(async () => readReceipt(agent, key));
   }
-  async function review(
-    input: z.infer<typeof reviewQuery>,
-    signal: AbortSignal,
-    readingId?: string,
-  ) {
+  async function review(input: z.infer<typeof reviewQuery>, signal: AbortSignal) {
     if (!agent || !media) return failure(new ChangeError("unavailable"));
     const captureId = "captureId" in input ? input.captureId : undefined;
     try {
-      const snapshot = await captureReview(media, input, signal);
-      // A review follows the capture. A recognition receipt belongs to one
-      // attempt, even if another client replaced its views while we waited.
-      const { result } = snapshot;
-      const structuredContent =
-        readingId === undefined
-          ? snapshot
-          : {
-              ...snapshot,
-              captureId,
-              readingId,
-              result:
-                "reading" in result && result.reading?.id === readingId
-                  ? result
-                  : { captureId, reading: { id: readingId, status: "superseded" } },
-            };
-      const text = JSON.stringify(structuredContent);
-      if (new TextEncoder().encode(text).byteLength > maximumResultBytes)
-        throw new ProgramLimit("resultBytes");
-      // Match the wire representation exactly. Optional JS fields with
-      // undefined values fail the SDK's JSON output check before transport.
-      return {
-        structuredContent: z.looseObject({}).parse(JSON.parse(text)),
-        content: [{ type: "text" as const, text }],
-      };
+      return await reviewResponse(media, input, signal);
     } catch (error) {
       if (
         captureId !== undefined &&
@@ -336,10 +312,17 @@ export function registerCellarTools(
           "From a fresh complete import with selection.readingId null use captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null. Otherwise use cellar.read review:{captureId} first. " +
           reviewFallback +
           "For a new reading use a fresh UUID requestId and the exact ordered selection. Replay unchanged on a lost reply. " +
-          "Resume pending via cellar.read review:{captureId,waitFor:readingId}. Reuse ready readings. If superseded, review the current capture. For a deliberate retry after failure use the failed reading ID as predecessor. " +
+          "accepted confirms a reading ID in Booze, even if review fails. It does not confirm provider delivery. Check result.reading.status. For pending or unknown, resume with cellar.read review:{captureId,waitFor:readingId}. For reviewError=resultBytes open reviewUrl. " +
+          "Reuse ready readings. If superseded, review the current capture. Only retry a failed reading deliberately, using its ID as predecessor. " +
           "A new reading is temporary even on kept photos. Recognition changes no stock.",
         inputSchema: recognise,
-        outputSchema: readResult.extend({ captureId: z.uuid(), readingId: z.uuid() }),
+        outputSchema: readResult.partial({ revision: true, asOf: true }).extend({
+          accepted: z.literal(true),
+          captureId: z.uuid(),
+          readingId: z.uuid(),
+          reviewError: z.enum(["stale", "unavailable", "resultBytes"]).optional(),
+          reviewUrl: z.url().optional(),
+        }),
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -349,11 +332,11 @@ export function registerCellarTools(
       },
       async (input, extra) => {
         try {
-          const { captureId, readingId } = await requestReading(media, workflow, {
+          const attempt = await requestReading(media, workflow, {
             ...input,
             recogniseLabels: true,
           });
-          return await review({ captureId, waitFor: readingId }, extra.mcpReq.signal, readingId);
+          return await recognitionResponse(media, attempt, extra.mcpReq.signal);
         } catch (error) {
           return failure(error);
         }
