@@ -43,7 +43,7 @@ Connect to [`/mcp` with Clerk OAuth](deployment.md#codex-sign-in). Use `tools/li
 
 ### Booze Cellar guidance
 
-The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instructions during initialisation and describes each tool alongside its input. Both clients use this guidance through the same connection. After a change, [refresh tool discovery](deployment.md#codex-sign-in) and check each client in a fresh conversation.
+The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instructions during initialisation and describes each tool alongside its input. ChatGPT and Codex receive the same guidance from Booze. After a change, [refresh tool discovery](deployment.md#codex-sign-in) and check each client in a fresh conversation.
 
 ### One write and its recovery
 
