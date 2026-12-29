@@ -62,7 +62,7 @@ Use one read form per call. A successful response is `{revision, asOf, result}`.
 | `{"meta":true}`                                                                  | Revision and observation time with a null result.                                                                 |
 | `{"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}` | A count of physical bottles currently in stock. A complete zero is a result.                                      |
 | `{"dataset":"bottles","id":"b7"}`                                                | One exact record across all statuses, including void. Preserve opaque IDs verbatim. A missing record is an error. |
-| `{"bottleHistory":"b7"}`                                                         | The bottle’s timeline including relevant shared changes, as in **Show history**.                                  |
+| `{"bottleHistory":"b7"}`                                                         | Timeline including shared changes. A missing bottle fails before code runs. An empty history is valid.            |
 | `{"review":{"uploadId":"…"}}` or `{"review":{"captureId":"…"}}`                  | Upload status or current decision. Optional `waitFor` on a capture names the pending reading.                     |
 
 Select only the [arrays](../apps/web/shared/cellar.ts) needed. Use `currentStock` for `inStock` and `pastStock` for `consumed` and `removed`. Select both together for a combined answer at one revision. Join by `bottle.beverageId` to `beverages`. Use `locations` for names and empty places. Exact ID and timeline requests also accept [read-only code](cellar-code-mode.md#why-name-the-datasets).

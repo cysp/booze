@@ -6,19 +6,20 @@ import { InitializeResultSchema, ListToolsResultSchema } from "@modelcontextprot
 import { z } from "zod";
 import { selectedDatasets } from "../shared/cellar.ts";
 import { requirePersonalCellar } from "./api/auth.ts";
-import { cellarReader } from "./cellar-reader.ts";
+import { cellarReader, type RunProgram } from "./cellar-reader.ts";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 
 function fixture(t: TestContext) {
   const db = seededCellar(t);
   const env = { DB: asD1(db), CELLAR_SITE_ID: "personal", CELLAR_OWNER_SUBJECT: "dev:Alice" };
-  const app = cellarRoutes(async (code, data) => {
+  const run = t.mock.fn<RunProgram>(async (code, data) => {
     if (code === "({currentStock, pastStock}) => [currentStock.length, pastStock.length]")
       return [data.currentStock?.length, data.pastStock?.length];
     if (code !== "data => data") throw new Error("Unreviewed source");
     return data;
   });
+  const app = cellarRoutes(run);
   const browser = async (user = "Alice", bottleId?: string) =>
     app.request(
       "http://localhost/api/cellar?siteId=other" +
@@ -81,7 +82,7 @@ function fixture(t: TestContext) {
       },
       env,
     );
-  return { db, env, browser, workspace, mcp, call, post, rpc };
+  return { db, env, browser, workspace, mcp, call, post, rpc, run };
 }
 
 await test("browser and MCP see the same authorised stock, revision and privacy boundary", async (t) => {
@@ -968,6 +969,23 @@ await test("sparse bottle history follows both sides of the assignment, even aft
     isError: true,
     content: [{ type: "text", text: '{"error":"limit","limit":"datasetBytes"}' }],
   });
+});
+
+await test("an empty timeline requires an existing bottle in the owner's cellar", async (t) => {
+  const { call, browser, run } = fixture(t);
+  for (const code of [undefined, "data => data"]) {
+    const known = await call({ bottleHistory: "four", code });
+    const { result } = z.object({ result: z.unknown() }).parse(known.structuredContent);
+    assert.deepEqual(result, code === undefined ? [] : { entries: [] });
+    for (const id of ["missing", "foreign"]) {
+      const lookup = await call({ dataset: "bottles", id, code });
+      assert.equal(lookup.isError, true);
+      assert.deepEqual(await call({ bottleHistory: id, code }), lookup);
+    }
+  }
+  assert.equal(run.mock.callCount(), 1);
+  assert.equal((await browser("Alice", "foreign")).status, 404);
+  assert.equal((await browser("alice", "missing")).status, 403);
 });
 
 await test("private annotations supply estimates and personal ratings without changing ordinary assessments", async (t) => {

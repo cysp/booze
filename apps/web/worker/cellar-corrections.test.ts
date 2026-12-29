@@ -205,6 +205,7 @@ await test("a void preserves a numbered, annotated departure for two distinct re
     fields: { withdraw: { reason: "PRIVATE outdated" } },
   });
   const entries = await timeline(id);
+  assert.ok(entries);
   const operations = (await read(["operations"])).data.operations;
   assert.doesNotMatch(JSON.stringify([operations, entries]), /PRIVATE|reason|reservedFor/u);
   assert.deepEqual(
