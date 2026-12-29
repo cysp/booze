@@ -145,18 +145,22 @@ function captureLinks(siteId: string, matches?: SQL) {
   const order = matches ? sql`bottle` : sql`firstRevision, member`;
   // A bottle can be identified again. SQLite takes member from the row
   // with the minimum revision, where each target appears at most once.
-  // Match the text affinity of capture_id so SQLite can index the join.
+  // Only historical links without a recorded selection span the whole capture.
   return sql`(
-    select capture, json_group_array(bottle order by ${order}) ids
+    select photo, json_group_array(bottle order by ${order}) ids
     from (
-      select cast(e.value->>'captureId' as text) capture, e.value->>'id' bottle,
+      select p.id photo, e.value->>'id' bottle,
              min(o.revision) firstRevision, e.key member
       from cellar_operations o,json_each(o.effects_json) e
+      join cellar_evidence p on p.site_id=o.site_id and p.source='photo'
+        and p.capture_id=cast(e.value->>'captureId' as text)
+        and (json_type(e.value,'$.evidenceIds') is null
+          or p.id in (select value from json_each(e.value,'$.evidenceIds')))
       where o.site_id=${siteId} and e.value->>'type'='bottle'
         and e.value->>'captureId' is not null
-      group by capture, bottle
+      group by photo, bottle
     )
-    group by capture ${matches ? sql`having max(${matches})` : sql.empty()}
+    group by photo ${matches ? sql`having max(${matches})` : sql.empty()}
   ) linked`;
 }
 
@@ -240,7 +244,7 @@ function projection(
           bottleIds: sql`coalesce(linked.ids,'[]')`.mapWith(parseJson).as("bottleIds"),
         })
         .from(evidence)
-        .leftJoin(captureLinks(scope.siteId), sql`linked.capture=${evidence.captureId}`)
+        .leftJoin(captureLinks(scope.siteId), sql`linked.photo=${evidence.id}`)
         .where(visible(evidence, sql`source='photo' and ready_at is not null`))
         .orderBy(
           sql`max(julianday(recorded_at)) over (partition by capture_id) desc`,
@@ -515,7 +519,7 @@ export async function browserPhotoLinks(
   const links = db
     .select({ id: evidence.id, bottleIds: sql`linked.ids`.mapWith(parseJson) })
     .from(evidence)
-    .innerJoin(captureLinks(scope.siteId, matches), sql`linked.capture=${evidence.captureId}`)
+    .innerJoin(captureLinks(scope.siteId, matches), sql`linked.photo=${evidence.id}`)
     .where(
       and(
         inPersonalCellar(scope, evidence.siteId),

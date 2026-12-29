@@ -224,7 +224,8 @@ async function prepare(
     captureId,
     version,
     evidence &&
-      [...evidence.values()].map(({ captureId: source, selectionVersion }) => ({
+      [...evidence].map(([index, { captureId: source, selectionVersion }]) => ({
+        index,
         captureId: source,
         selectionVersion,
       })),
@@ -453,7 +454,7 @@ export async function executeCommand(
           plan.evidence,
         );
         return await commit(context, expectedRevision, retry, prepared, null, (id, effects) =>
-          plan.receipt(effects.length > 0 ? id : expectedRevision, effects),
+          commandReceipt.parse(plan.receipt(effects.length > 0 ? id : expectedRevision, effects)),
         );
       } catch (error) {
         if (error instanceof ChangeError && error.index !== undefined)
