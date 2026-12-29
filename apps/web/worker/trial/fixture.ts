@@ -130,10 +130,12 @@ export const snapshot = {
 export const drinkingWindow = ({
   currentStock,
   assessments,
+  locations,
 }: {
   currentStock: CellarData["bottles"];
   assessments: CellarData["assessments"];
-}): { locationId: string | null; count: number }[] => {
+  locations: CellarData["locations"];
+}): { locationId: string | null; name: string; count: number }[] => {
   const due = new Set<string | null>(
     assessments
       .filter((a) => {
@@ -153,5 +155,10 @@ export const drinkingWindow = ({
     if (b.status !== "inStock" || b.reserved || !due.has(b.beverageId)) continue;
     counts.set(b.locationId, (counts.get(b.locationId) ?? 0) + 1);
   }
-  return Array.from(counts, ([locationId, count]) => ({ locationId, count }));
+  const names = new Map(locations.map((l) => [l.id, l.name]));
+  return Array.from(counts, ([locationId, count]) => ({
+    locationId,
+    name: locationId === null ? "Unplaced" : (names.get(locationId) ?? locationId),
+    count,
+  }));
 };
