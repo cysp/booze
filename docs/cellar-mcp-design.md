@@ -52,7 +52,9 @@ The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instruct
 
 ### One write and its recovery
 
-Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
+Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. The receipt confirms the outcome at its revision. Read again for new facts or when the owner asks to verify the stored records. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
+
+Result IDs identify changed records. For “put both bottles in Garage, then add a note to both”, a bottle already there can be absent from the move result. Carry the move revision forward and use both original bottle IDs for the note. Repeating a quantity match can select different bottles. If the full selection is unclear, resolve it or ask before saving the note.
 
 A definitive rejection can identify the zero-based entry `index`, its `member` or a limiting resource. Refresh stale facts, resolve ambiguous targets and recheck the owner’s intent before submitting a changed decision.
 
@@ -72,14 +74,14 @@ Use one read form per call. A successful response is `{revision, asOf, result}`.
 
 Select only the [arrays](../apps/web/shared/cellar.ts) needed. Use `currentStock` for `inStock` and `pastStock` for `consumed` and `removed`. Select both together for a combined answer at one revision. Join by `bottle.beverageId` to `beverages`. Use `locations` for names and empty places. Exact ID and timeline requests also accept [read-only code](cellar-code-mode.md#why-name-the-datasets).
 
-Use `assessments` for drinking windows and `evidence` and `readings` for retained sources. Select `annotations`, `purchases` and `reservations` only when necessary. Filter private content inside the query. Stock queries omit voids. General queries omit purchases of void stock and annotation links to void bottles. Shared annotations retain their visible subjects. Omit a record whose last subject disappears. Cellar-wide notes remain visible. Exact lookup and export retain full relationships.
+Use `assessments` for drinking windows and `evidence` and `readings` for retained sources. Select `annotations`, `purchases` and `reservations` only when necessary. Filter private content inside the query. For example, join `purchases` to stock by bottle ID (`p.id === b.id`) and check `p.purchase.unitPrice` inside the query. Stock queries omit voids. General queries omit purchases of void stock and annotation links to void bottles. Shared annotations retain their visible subjects. Omit a record whose last subject disappears. Cellar-wide notes remain visible. Exact lookup and export retain full relationships.
 
 To find a bottle's retained photos, match its ID in `evidence[].bottleIds`. Each view lists distinct linked bottles in first citation order. A capture review lists the bottles linked across all selections and may include a historic claim’s operation ID. Use the request ID to recover a specific save.
 
 For example, ask “By location, how many unreserved bottles have at least one current assessment of their beverage suggesting I drink them by 2026?” Use the discovered tool as `read`. Count each bottle once even when several sources agree.
 
 ```js
-const query = ({ currentStock, assessments }) => {
+const query = ({ currentStock, assessments, locations }) => {
   const due = new Set(
     assessments
       .filter((a) => {
@@ -93,12 +95,20 @@ const query = ({ currentStock, assessments }) => {
     if (b.reserved || !due.has(b.beverageId)) continue;
     counts.set(b.locationId, (counts.get(b.locationId) ?? 0) + 1);
   }
-  return Array.from(counts, ([locationId, count]) => ({ locationId, count }));
+  const names = new Map(locations.map((l) => [l.id, l.name]));
+  return Array.from(counts, ([locationId, count]) => ({
+    locationId,
+    name: locationId === null ? "Unplaced" : (names.get(locationId) ?? locationId),
+    count,
+  }));
 };
-const reply = await read({ datasets: ["currentStock", "assessments"], code: query.toString() });
+const reply = await read({
+  datasets: ["currentStock", "assessments", "locations"],
+  code: query.toString(),
+});
 ```
 
-Use the location ID to resolve a name. Keep null as Unplaced. A [limit error](cellar-code-mode.md#what-generated-code-can-do) cannot establish absence.
+The names and counts come from the same revision. Group by ID so two places with the same name stay distinct. A [limit error](cellar-code-mode.md#what-generated-code-can-do) cannot establish absence.
 
 ## How changes work
 
@@ -122,7 +132,7 @@ Use `change_bottles` with exact targets. `remove` accepts `consumed`, `gift`, `s
 
 ### Repair a duplicate beverage
 
-Resolve conflicting descriptions with the owner. In `repair_beverages`, send `action: {merge: {intoId: "A", fromIds: ["B", "C"]}}` with any edits to the survivor inside `merge`. Repeated subjects collapse in order. History preserves the source descriptions and survivor ID. A separate `action: {delete: {ids: ["D"]}}` fails even for references from void bottles or withdrawn annotations.
+Resolve conflicting descriptions with the owner. In `repair_beverages`, send `action: {merge: {intoId: "A", fromIds: ["B", "C"]}}` with any edits to the survivor inside `merge`. Use `intoId` for the survivor. If its own details stay unchanged, the result can list only the deleted beverage IDs in `beverageIds`. Repeated subjects collapse in order. History preserves the source descriptions and survivor ID. A separate `action: {delete: {ids: ["D"]}}` fails even for references from void bottles or withdrawn annotations.
 
 ## What needs to persist?
 

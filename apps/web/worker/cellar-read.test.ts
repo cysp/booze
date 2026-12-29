@@ -212,14 +212,18 @@ await test("lookup hides the reservation reason and foreign records without runn
   );
 });
 
-await test("the drinking-window example counts bottles once and separates unknown placement", async () => {
-  const query = { datasets: ["currentStock", "assessments"], code: drinkingWindow.toString() };
+await test("the drinking-window example counts bottles once and names locations at the same revision", async () => {
+  const query = {
+    datasets: ["currentStock", "assessments", "locations"],
+    code: drinkingWindow.toString(),
+  };
   let received: SelectedDatasets | undefined;
   const run: RunProgram = async (code, data) => {
     assert.equal(code, drinkingWindow.toString());
     received = data;
-    assert.ok(data.currentStock && data.assessments);
-    return drinkingWindow({ currentStock: data.currentStock, assessments: data.assessments });
+    const { currentStock, assessments, locations } = data;
+    assert.ok(currentStock && assessments && locations);
+    return drinkingWindow({ currentStock, assessments, locations });
   };
   const result = await read(query, run);
   const later = { type: "beverage", id: "later" } as const;
@@ -239,6 +243,10 @@ await test("the drinking-window example counts bottles once and separates unknow
     drinkingWindow: { fromYear: null, toYear: 2026 },
   };
   assert.deepEqual(received, {
+    locations: [
+      { id: "garage", name: "Garage" },
+      { id: " garage/棚 ", name: "Garage rack A" },
+    ],
     currentStock: [
       { ...available, id: "placed" },
       { ...available, id: "unplaced", locationId: null },
@@ -259,8 +267,8 @@ await test("the drinking-window example counts bottles once and separates unknow
   assert.deepEqual(
     result,
     reply([
-      { locationId: " garage/棚 ", count: 1 },
-      { locationId: null, count: 1 },
+      { locationId: " garage/棚 ", name: "Garage rack A", count: 1 },
+      { locationId: null, name: "Unplaced", count: 1 },
     ]),
   );
 
@@ -268,6 +276,8 @@ await test("the drinking-window example counts bottles once and separates unknow
     ...snapshot,
     revision: "r42",
     asOf: "2026-12-23T00:00:00Z",
+    // A named place can share the display label for bottles with no location.
+    locations: [{ ownerId: "alice", id: " garage/棚 ", name: "Unplaced" }],
     assessments: [
       ...snapshot.assessments,
       { ...snapshot.assessments[0], id: "now", subject: later },
@@ -277,8 +287,8 @@ await test("the drinking-window example counts bottles once and separates unknow
     await read(query, run, fixtureReader(changed)),
     reply(
       [
-        { locationId: " garage/棚 ", count: 2 },
-        { locationId: null, count: 1 },
+        { locationId: " garage/棚 ", name: "Unplaced", count: 2 },
+        { locationId: null, name: "Unplaced", count: 1 },
       ],
       "r42",
       "2026-12-23T00:00:00Z",

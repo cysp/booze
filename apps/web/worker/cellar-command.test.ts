@@ -133,6 +133,29 @@ await test("inline registration rolls back as one entry and maps errors to the p
   assert.equal(saved.results[0]?.bottleIds?.length, 1);
   assert.deepEqual(saved.results[1], { selection: "exact", bottleIds: ["two"] });
 });
+await test("a move receipt omits unchanged targets even when the next note concerns both bottles", async (t) => {
+  const { ctx, read } = fixture(t);
+  const bottleIds = ["one", "two"];
+  const moved = await executeCommand(
+    ctx,
+    command("change_bottles", "change", {
+      changes: [{ target: { bottleIds }, action: { set: { locationId: "garage" } } }],
+    }),
+  );
+  assert.deepEqual(moved.results, [{ selection: "exact", bottleIds: ["two"] }]);
+  const subjects = bottleIds.map((id) => ({ type: "bottle", id }));
+  const note = await executeCommand(
+    ctx,
+    command("annotate", moved.revision, {
+      entries: [{ note: { text: "Both checked", subjects } }],
+    }),
+  );
+  const { data } = await read(["annotations"]);
+  assert.deepEqual(
+    data.annotations?.find((a) => a.id === note.results[0]?.annotationIds?.[0])?.subjects,
+    subjects,
+  );
+});
 await test("request lookup preserves empty entries, historical revision, owner scope and command identity", async (t) => {
   const { ctx } = fixture(t);
   const request = command("edit_locations", "change", {
@@ -388,6 +411,24 @@ await test("a paired Drink correction is atomic and cannot supersede a later dep
   await assert.rejects(save(later.revision, undo), { message: "invalid", index: 0 });
   const history = (await read(["operations"])).data.operations;
   assert.partialDeepStrictEqual(history?.at(-1)?.changes, [{ selection: "exact", id: "two" }]);
+});
+
+await test("a merge without a survivor edit lists only the deleted beverage in beverageIds", async (t) => {
+  const { ctx, raw, read } = fixture(t);
+  raw.exec(
+    "INSERT INTO cellar_beverages(site_id,id,name) VALUES ('personal','duplicate','Test red')",
+  );
+  const merged = await executeCommand(
+    ctx,
+    command("repair_beverages", "change", {
+      action: { merge: { intoId: "wine", fromIds: ["duplicate"] } },
+    }),
+  );
+  assert.deepEqual(merged.results, [{ beverageIds: ["duplicate"] }]);
+  assert.deepEqual(
+    (await read(["beverages"])).data.beverages?.map((b) => b.id),
+    ["wine"],
+  );
 });
 
 await test("a merge reports indirect assignments and note subjects, and blocks referenced deletion", async (t) => {

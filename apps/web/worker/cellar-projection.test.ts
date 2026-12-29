@@ -728,7 +728,9 @@ await test("a release is shared across sizes while package details and private p
   const { db, call, browser } = fixture(t);
   db.exec(`UPDATE cellar_beverages SET name='DASSAI 23',details_json='{"designation":"Junmai Daiginjo","vintage":"NV"}' WHERE site_id='personal';
  UPDATE cellar_bottles SET beverage_id='wine',volume_ml=CASE id WHEN 'one' THEN 720 ELSE 180 END,
- details_json='{"lot":"L23"}',purchase_json='{"unitPrice":{"value":"31.00","currency":"AUD"},"seller":"PRIVATE shop"}'
+ details_json='{"lot":"L23"}',purchase_json=CASE id
+   WHEN 'one' THEN '{"unitPrice":{"value":"31.00","currency":"AUD"},"seller":"PRIVATE shop"}'
+   ELSE '{"seller":"PRIVATE market"}' END
  WHERE site_id='personal' AND id IN ('one','two');`);
   const normal = await call({ datasets: ["beverages", "currentStock"], code: "data => data" });
   assert.doesNotMatch(JSON.stringify(normal), /PRIVATE|31\.00/u);
@@ -750,8 +752,16 @@ await test("a release is shared across sizes while package details and private p
       [180, "L23"],
     ],
   );
+  const priced = {
+    id: "one",
+    purchase: { seller: "PRIVATE shop", unitPrice: { value: "31.00", currency: "AUD" } },
+  };
+  const purchases = await call({ datasets: ["purchases"], code: "data => data" });
+  assert.deepEqual(z.object({ result: z.unknown() }).parse(purchases.structuredContent).result, {
+    purchases: [priced, { id: "two", purchase: { seller: "PRIVATE market" } }],
+  });
   const price = await call({ dataset: "purchases", id: "one" });
-  assert.match(JSON.stringify(price.structuredContent), /PRIVATE shop/u);
+  assert.partialDeepStrictEqual(price.structuredContent, { result: priced });
   assert.equal((await call({ schema: ["beverages", "purchases"] })).isError, undefined);
 });
 
