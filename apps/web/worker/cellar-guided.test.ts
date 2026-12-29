@@ -141,7 +141,7 @@ await test("a catalogue limit cannot turn a repeat into a claim that the release
   assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }), {
     result: {
       reading: {
-        suggestion: { name: "Producer Reserve", vintage: "2020" },
+        suggestion: { name: "Producer Reserve", vintage: 2020 },
         choices: [{ repeat: "a" }],
       },
     },
@@ -201,7 +201,7 @@ for (const [label, views, comparison, region] of [
     assert.equal(result.reading.choices?.[0]?.compare?.id, comparison);
     assert.equal(result.reading.choices?.[0]?.region?.image_index, region);
     assert.equal(result.reading.choices?.[0]?.repeat, undefined);
-    assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: "2020" });
+    assert.deepEqual(result.reading.suggestion, { name: "Producer Reserve Red", vintage: 2020 });
   });
 }
 await test("MCP withholds a generic comparison when the same search finds another release", async (t) => {

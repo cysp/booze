@@ -9,7 +9,7 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
   };
   const view = { image_index: 1, text: "Farm Red 2020\n750 mL", notes: [] };
   const label = { subjects: [subject], warnings: [], raw_text_by_image: [view], fields: facts };
-  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: "2020", volumeMl: 750 });
+  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: 2020, volumeMl: 750 });
   const front = "2020 Farm Red";
   expect(
     labelSuggestion({
@@ -17,7 +17,7 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
       subjects: [{ ...subject, name: front }],
       raw_text_by_image: [{ ...view, text: front }],
     }),
-  ).toEqual({ name: "Farm Red", vintage: "2020" });
+  ).toEqual({ name: "Farm Red", vintage: 2020 });
   expect(
     labelSuggestion({ ...label, fields: { ...facts, vintage: { value: null, notes: [] } } }),
   ).toEqual({ name: subject.name, volumeMl: 750 });
@@ -26,7 +26,7 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
     fields: { ...facts, bottleVolumeMl: { value: "1500", notes: [] } },
     raw_text_by_image: [{ ...view, text: subject.name + "\n1500 ml" }],
   };
-  expect(labelSuggestion(magnum)).toEqual({ name: "Farm Red", vintage: "2020", volumeMl: 1500 });
+  expect(labelSuggestion(magnum)).toEqual({ name: "Farm Red", vintage: 2020, volumeMl: 1500 });
   expect(
     labelSuggestion({
       ...label,
@@ -63,10 +63,10 @@ test("a draft suggestion needs explicit, corroborated single-beverage facts", ()
   ).toBeUndefined();
   expect(
     labelSuggestion({ ...label, raw_text_by_image: [{ ...view, text: subject.name }] }),
-  ).toEqual({ name: "Farm Red", vintage: "2020" });
+  ).toEqual({ name: "Farm Red", vintage: 2020 });
   const back = { image_index: 2, text: "Winery address", notes: [] };
   const extra = { ...label, raw_text_by_image: [view, back] };
-  expect(labelSuggestion(extra)?.vintage).toBe("2020");
+  expect(labelSuggestion(extra)?.vintage).toBe(2020);
   expect(
     labelSuggestion({ ...extra, raw_text_by_image: [view, { ...back, text: "2021" }] })?.vintage,
   ).toBeUndefined();
@@ -97,7 +97,7 @@ const suggest = (name: string, text: string, value = "2020") =>
     fields: { vintage: { value, notes: [] } },
   });
 test("a draft can separate a printed vintage from reordered wording without guessing an embedded year", () => {
-  const expected = { name: "Farm Reserve Red", vintage: "2020" };
+  const expected = { name: "Farm Reserve Red", vintage: 2020 };
   expect(suggest("Farm Reserve Red 2020", "Farm Reserve Red 2020 Australia")).toEqual(expected);
   expect(suggest("Farm Reserve Red", "Farm Reserve Red 2020 Australia")).toEqual(expected);
   expect(suggest("Farm Reserve Red 2020", "Reserve\nFarm\nRed 2020")).toEqual(expected);
@@ -122,7 +122,7 @@ test("a draft can separate a printed vintage from reordered wording without gues
     expect(suggest(name, text)).toBeUndefined();
 });
 test("only a separately supported year can come from stacked digits or a decorated year line", () => {
-  const expected = { name: "Farm Red", vintage: "2020" };
+  const expected = { name: "Farm Red", vintage: 2020 };
   expect(suggest("Farm Red 2020", "20\n20\nRED\nFARM")).toEqual(expected);
   expect(suggest("Farm Red 2020", "Farm\nRed\n— 2020 —")).toEqual(expected);
   expect(suggest("Farm Red 2020", "Farm Red\n20 20")).toBeUndefined();
@@ -130,7 +130,7 @@ test("only a separately supported year can come from stacked digits or a decorat
   expect(suggest("Farm Red 2020", "Farm Red\n20\n20 mL")).toBeUndefined();
   expect(suggest("Farm Red", "Farm Red\n20\n20", "")).toBeUndefined();
   expect(suggest("Farm Red 2020", "Farm Red\n2020\n18\n99")).toBeUndefined();
-  expect(suggest("Farm Red 1899", "Farm Red\n18\n99", "1899")?.vintage).toBe("1899");
+  expect(suggest("Farm Red 1899", "Farm Red\n18\n99", "1899")?.vintage).toBe(1899);
 });
 test("address, establishment and measurement numbers neither supply nor contradict a vintage", () => {
   for (const text of [
@@ -148,7 +148,7 @@ test("address, establishment and measurement numbers neither supply nor contradi
     expect(suggest("Farm Red 2020", "Farm Red\n" + text), text).toBeUndefined();
     expect(suggest("Farm Red 2021", "Farm Red\n2021\n" + text, "2021"), text).toEqual({
       name: "Farm Red",
-      vintage: "2021",
+      vintage: 2021,
     });
   }
 });
@@ -200,7 +200,7 @@ test("descriptions and missing optional facts do not hide a supported release", 
     },
   };
   expect(guidance(subject, label, [wine]).repeat).toBe(wine);
-  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: "2020" });
+  expect(labelSuggestion(label)).toEqual({ name: "Farm Red", vintage: 2020 });
 
   const obscured = { ...subject, uncertainties: ["Glare could hide an edition"] };
   expect(guidance(obscured, label, [wine]).repeat).toBeUndefined();
@@ -362,7 +362,7 @@ test("two views of one bottle can support a draft but cannot assemble a catalogu
     [back, front],
   ]) {
     const reading = { ...label, raw_text_by_image };
-    expect(labelSuggestion(reading)).toEqual({ name: "Farm by Valley Red", vintage: "2020" });
+    expect(labelSuggestion(reading)).toEqual({ name: "Farm by Valley Red", vintage: 2020 });
     const choice = guidance(subject, reading, [wine]);
     expect(choice.compare).toBeUndefined();
     expect(choice.repeat).toBeUndefined();

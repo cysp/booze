@@ -297,7 +297,7 @@ export function useLabelReview(
   function description(subject: { name: string }) {
     return corrected
       ? undefined
-      : { name: suggestion?.name ?? subject.name, vintage: suggestion?.vintage };
+      : { name: suggestion?.name ?? subject.name, vintage: suggestion?.vintage?.toString() };
   }
   return {
     ...status,
