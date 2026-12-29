@@ -66,6 +66,7 @@ export function cellarRoutes(
     }
     return server;
   });
+  const access = mode === "verify" ? { readOnly: true } : {};
   routes
     .on(["GET", "POST"], ["/api/cellar", "/api/cellar/media"], async (context) => {
       const request = context.req.raw;
@@ -112,7 +113,7 @@ export function cellarRoutes(
             bottle,
             context.req.query("group") === "1",
           );
-          return context.json(mode === "verify" ? { ...links, readOnly: true } : links);
+          return context.json({ ...links, ...access });
         }
         const availability = context.req.query("availability") ?? "current";
         const exactId = context.req.query("exactId");
@@ -127,10 +128,14 @@ export function cellarRoutes(
           exactId === undefined ? availability : { exactId },
           context.req.query("photos") === "1",
         );
-        return context.json(mode === "verify" ? { ...workspace, readOnly: true } : workspace);
+        return context.json({ ...workspace, ...access });
       }
       const bottleId = context.req.query("bottleId");
-      if (bottleId !== undefined) return context.json(await readBottleHistory(db, scope, bottleId));
+      if (bottleId !== undefined) {
+        const history = await readBottleHistory(db, scope, bottleId);
+        if (!history) throw new HTTPException(404);
+        return context.json(history);
+      }
       return context.json(await cellarReader(db, scope)(["bottles", "locations", "beverages"]));
     })
     .all("/api/*", () =>

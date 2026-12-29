@@ -475,7 +475,7 @@ export async function readBottleHistory(
   db: BoozeDatabase,
   scope: PersonalCellar,
   id: string,
-): Promise<{ revision: string | null; asOf: string; entries: object[] }> {
+): Promise<{ revision: string | null; asOf: string; entries: object[] } | null> {
   const current = db
     .select({ beverageId: bottles.beverageId, locationId: bottles.locationId })
     .from(bottles)
@@ -487,6 +487,7 @@ export async function readBottleHistory(
   ]);
   const head = header[0];
   if (!head) throw new HTTPException(403);
+  if (!stock[0]) return null;
   const entries = bottleHistory(history.parse(changes), id, stock[0]);
   if (entries.length > maximumProgramRows) throw new ProgramLimit("datasetRows");
   if (new TextEncoder().encode(JSON.stringify({ entries })).length > maximumSnapshotBytes)

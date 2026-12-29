@@ -893,8 +893,9 @@ await test("a merge changes only assignment and ordered links, preserving even w
     { mergeInto: "wine", before: { name: "Duplicate" } },
   );
   assert.match(JSON.stringify(bottleHistory(data.operations ?? [], first)), /Duplicate/u);
-  const { entries } = await readBottleHistory(context.db, context.scope, "one");
-  const relinked = entries.filter((e) => "id" in e && e.id === receipt.revision);
+  const timeline = await readBottleHistory(context.db, context.scope, "one");
+  assert.ok(timeline);
+  const relinked = timeline.entries.filter((e) => "id" in e && e.id === receipt.revision);
   for (const [kind, current] of [
     ["note", false],
     ["assessment", true],
