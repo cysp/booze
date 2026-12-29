@@ -47,6 +47,7 @@ const targets = [
   "cellar_beverages",
   "cellar_bottles",
   "cellar_evidence",
+  "cellar_reading_joins",
   "cellar_annotations",
   "cellar_annotation_targets",
   "cellar_operations",
