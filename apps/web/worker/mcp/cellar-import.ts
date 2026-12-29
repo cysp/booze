@@ -100,9 +100,9 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
       title: "Import selected photos into Booze",
       description:
         "Import owner-selected native files in order (1–4, 8 MiB each). Use the browser picker if native files are unavailable. Skip clear-label uploads unless asked to keep. Never construct or repeat links. " +
-        'Default find is temporary (24h from last new photo). Use a fresh UUIDv7 requestId (15 min). For explicit Keep use purpose:"retain" and a fresh UUID. Import alone never recognises labels or changes stock. ' +
-        "Omit target for a new capture. For follow-ups use the reviewed version. Append only new angles or replace the selection. Retake one angle with replaceId and one new file. With version null only replace the entire selection. Changes supersede the current reading. " +
-        "For authorised recognition use the full selection.ids in order. For a known Add with Keep, import together then pass captureId and selection.version directly to cellar.register_bottles as evidence.captureId and evidence.selectionVersion. " +
+        'Default find is temporary (24h from last new photo). Use a fresh UUIDv7 requestId (15 min). Use purpose:"retain" and a fresh UUID only if authorised to keep the whole selection, including earlier temporary photos. Import alone never recognises labels or changes stock. ' +
+        "Omit target for a new capture, including when keeping only the new photos. For follow-ups use the reviewed version. Append only new angles or replace the selection. Retake one angle with replaceId and one new file. With version null only replace the entire selection. Changes supersede the current reading. " +
+        "For authorised recognition use selection.ids in order. Top-level evidenceIds cover only this upload. For a known Add with Keep, import together then pass captureId and selection.version directly to cellar.register_bottles as evidence.captureId and evidence.selectionVersion. " +
         "On a lost reply check cellar.read review:{uploadId:requestId}. Reuse a published receipt. On resume review the current capture. A pending or unknown upload can still finish. Retry only the same valid request, ordered files and target. Never restore a withdrawn batch.",
       _meta: { "openai/fileParams": ["photos"] },
       annotations: {

@@ -5,7 +5,7 @@ import { createdIds } from "./d1-support.ts";
 import { writeChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { stagePhotos, loadPhoto } from "./cellar-media.ts";
+import { stagePhotos, loadPhoto, decidePhoto } from "./cellar-media.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
@@ -580,6 +580,39 @@ function recognitionClient(
   return { ...client, launched };
 }
 
+await test("a kept remainder does not confirm retention of the reviewed selection", async (t) => {
+  const setup = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    setup.ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const [first, second] = selection.ids;
+  assert.ok(second !== undefined);
+  await decidePhoto(setup.ctx, { photoId: second, action: "removeWithReadings", readingIds: [] });
+  const { call } = recognitionClient(setup);
+  const review = await call("cellar.read", { review: { captureId } });
+  assert.partialDeepStrictEqual(review.structuredContent, {
+    result: {
+      version: selection.version,
+      temporary: false,
+      requiresSelection: true,
+      evidenceIds: [first],
+    },
+  });
+  const keep = await call("cellar.keep_photos", {
+    captureId,
+    version: selection.version,
+    evidenceIds: [first],
+    readingId: null,
+  });
+  assert.equal(keep.isError, true);
+  assert.deepEqual(keep.content, [{ type: "text", text: JSON.stringify({ error: "stale" }) }]);
+});
+
 await test("a reading of a kept photo must itself be kept before a lasting registration citation", async (t) => {
   const setup = fixture(t);
   const { captureId, selection } = await stagePhotos(
@@ -657,8 +690,12 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     upload?.description ?? "",
     /review:\{uploadId:requestId\}.*pending.*unknown.*withdrawn/iu,
   );
+  assert.match(upload?.description ?? "", /retain.*whole selection.*selection\.ids.*evidenceIds/u);
   const retention = tools.find((entry) => entry.name === "cellar.keep_photos");
-  assert.match(retention?.description ?? "", /result\.temporary.*stale/iu);
+  assert.match(
+    retention?.description ?? "",
+    /requiresSelection=false.*reading ID.*result\.temporary=false.*stale/iu,
+  );
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
   assert.equal(recognition?.annotations?.openWorldHint, true);
