@@ -194,27 +194,89 @@ async function linkOriginals(
   if (selections.length === 0) return;
   const rows = await db.all<{ idx: number; ids: string }>(sql`
     select v.value->>'index' idx, (
-      select json_group_array(p.id order by p.sequence,p.ordinal) from cellar_evidence p
-      where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
-        and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null
-        and case
-          when json_type(cellar_evidence.details_json,'$.selection')='object'
-            then p.id in (select value from json_each(cellar_evidence.details_json,'$.selection.ids'))
-          when cellar_evidence.source='reading'
-            then p.id in (select value from json_each(cellar_evidence.details_json,'$.evidenceIds'))
-          else p.request_fingerprint=cellar_evidence.request_fingerprint end
+      select json_group_array(p.id order by view.key)
+      from json_each(coalesce(
+        json_extract(cellar_evidence.details_json,'$.selection.ids'),
+        json_extract(cellar_evidence.details_json,'$.evidenceIds'),
+        (select json_group_array(u.id order by u.ordinal) from cellar_evidence u
+         where u.site_id=cellar_evidence.site_id and u.request_fingerprint=cellar_evidence.request_fingerprint)
+      )) view left join cellar_evidence p
+        on p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
+        and p.id=view.value and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null
       ) ids
     from json_each(${JSON.stringify(selections)}) v join cellar_evidence
       on capture_id=v.value->>'captureId' and ${versionOf}=v.value->>'selectionVersion'
     where ${inPersonalCellar(scope, sql`site_id`)}
       and ${currentViews(scope.siteId, sql`v.value->>'captureId'`, sql`v.value->>'selectionVersion'`)}`);
-  const views = new Map(rows.map((row) => [row.idx, z.array(z.uuid()).parse(JSON.parse(row.ids))]));
+  const views = new Map(
+    rows.map((row) => [row.idx, z.array(z.uuid().nullable()).parse(JSON.parse(row.ids))]),
+  );
   for (const e of effects) {
     if (e.type !== "bottle" || e.captureId === undefined) continue;
     const ids = views.get(e.index);
     if (!ids) throw new ChangeError("stale", e.index);
-    e.evidenceIds = ids;
+    // Keep temporary slots until after the one-based image index is resolved.
+    const image = e.region?.image_index;
+    const cited = image === undefined ? ids : ids.slice(image - 1, image);
+    e.evidenceIds = cited.filter((id) => id !== null);
   }
+}
+
+const matchesReading = sql`source='reading' and cellar_evidence.id=json_extract(link.value,'$.reading')
+       and capture_id=json_extract(link.value,'$.captureId')
+       and ready_at is not null and ${latestReading}
+       and (json_type(link.value,'$.region') is null or exists(
+         select 1 from json_each(cellar_evidence.details_json,'$.result.subjects') s,json_each(s.value,'$.regions') r
+         where json(r.value)=json_extract(link.value,'$.region')))
+`;
+
+function mediaLinks(effects: Effect[]) {
+  const sources = [];
+  const notes = [];
+  for (const e of effects) {
+    if (e.type === "bottle" && e.readingId !== undefined) {
+      if (e.captureId === undefined) throw new ChangeError("invalid", e.index);
+      sources.push({
+        index: e.index,
+        reading: e.readingId,
+        region: e.region,
+        captureId: e.captureId,
+      });
+    }
+    if (
+      e.type === "annotation" &&
+      !("indirect" in e) &&
+      e.before === null &&
+      "evidence" in e.after.body &&
+      e.after.body.evidence
+    ) {
+      const link = e.after.body.evidence;
+      if (link.region && link.readingId === undefined) throw new ChangeError("invalid", e.index);
+      notes.push({ index: e.index, captureId: link.captureId });
+      if (link.readingId !== undefined)
+        sources.push({
+          index: e.index,
+          reading: link.readingId,
+          captureId: link.captureId,
+          region: link.region,
+          note: true,
+        });
+    }
+  }
+  return { sources, notes };
+}
+
+async function retainedNoteGuard(
+  db: BoozeDatabase,
+  scope: PersonalCellar,
+  notes: ReturnType<typeof mediaLinks>["notes"],
+) {
+  const missing = sql`select n.value->>'index' idx from json_each(${JSON.stringify(notes)}) n where not exists(
+    select 1 from cellar_evidence p where p.site_id=${scope.siteId} and p.capture_id=n.value->>'captureId'
+    and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null)`;
+  const [invalid] = await db.all<{ idx: number }>(missing);
+  if (invalid) throw new ChangeError("stale", invalid.idx);
+  return sql`not exists(${missing})`;
 }
 
 // A temporary reading can validate the owner's choice, but only kept
@@ -228,42 +290,21 @@ export async function mediaGuard(
   selections: Citation[] = [],
 ): Promise<SQL | undefined> {
   await linkOriginals(db, scope, effects, selections);
-  const sources = [];
-  const notes = [];
-  for (const e of effects) {
-    if (e.type === "bottle" && e.readingId !== undefined) {
-      if (e.captureId === undefined) throw new ChangeError("invalid", e.index);
-      sources.push({ reading: e.readingId, region: e.region, captureId: e.captureId });
-    }
-    if (
-      e.type === "annotation" &&
-      !("indirect" in e) &&
-      e.before === null &&
-      "evidence" in e.after.body &&
-      e.after.body.evidence
-    ) {
-      const link = e.after.body.evidence;
-      if (link.region && link.readingId === undefined) throw new ChangeError("invalid", e.index);
-      notes.push(link.captureId);
-      if (link.readingId !== undefined)
-        sources.push({
-          reading: link.readingId,
-          captureId: link.captureId,
-          region: link.region,
-          note: true,
-        });
-    }
-  }
-  const retainedNotes =
-    notes.length === 0
-      ? undefined
-      : sql`not exists(select 1 from json_each(${JSON.stringify(notes)}) n where not exists(
-    select 1 from cellar_evidence p where p.site_id=${scope.siteId} and p.capture_id=n.value and p.source='photo' and p.ready_at is not null and p.withdrawn_at is null))`;
+  const { sources, notes } = mediaLinks(effects);
+  const retainedNotes = notes.length === 0 ? undefined : await retainedNoteGuard(db, scope, notes);
   const upload = selectionGuard(scope.siteId, selections, captureId, version);
   if (sources.length === 0) return and(upload, retainedNotes);
-  const rows = await db.all<{ id: string }>(sql`select id from cellar_evidence where
-    ${inPersonalCellar(scope, sql`site_id`)} and id in (select value from json_each(${JSON.stringify(sources.map((s) => s.reading))})) and ${keptReading}`);
-  const kept = new Set(rows.map((r) => r.id));
+  const rows = await db.all<{ idx: number; id: string; retained: number }>(sql`
+    select link.value->>'index' idx,cellar_evidence.id,(${keptReading}) retained
+    from json_each(${JSON.stringify(sources)}) link join cellar_evidence
+      on ${inPersonalCellar(scope, sql`site_id`)} and ${matchesReading}`);
+  for (const source of sources) {
+    if (
+      !rows.some((row) => row.idx === source.index && (!("note" in source) || row.retained === 1))
+    )
+      throw new ChangeError("stale", source.index);
+  }
+  const kept = new Set(rows.filter((r) => r.retained === 1).map((r) => r.id));
   for (const e of effects) {
     if (e.type === "bottle" && e.readingId !== undefined && !kept.has(e.readingId)) {
       delete e.readingId;
@@ -273,15 +314,8 @@ export async function mediaGuard(
   const links = sources.map((s) => ({ ...s, retain: "note" in s || kept.has(s.reading) }));
   const readings = sql`not exists(
    select 1 from json_each(${JSON.stringify(links)}) link where not exists(
-     select 1 from cellar_evidence where site_id=${scope.siteId}
-       and source='reading' and id=json_extract(link.value,'$.reading')
-       and capture_id=json_extract(link.value,'$.captureId')
-       and ready_at is not null and ${latestReading}
-       and (not json_extract(link.value,'$.retain') or (${keptReading}))
-       and (json_type(link.value,'$.region') is null or exists(
-         select 1 from json_each(cellar_evidence.details_json,'$.result.subjects') s,json_each(s.value,'$.regions') r
-         where json(r.value)=json_extract(link.value,'$.region')))
-    ))`;
+     select 1 from cellar_evidence where site_id=${scope.siteId} and ${matchesReading}
+       and (not json_extract(link.value,'$.retain') or (${keptReading}))))`;
   return and(upload, retainedNotes, readings);
 }
 

@@ -25,6 +25,7 @@ export class ChangeError extends Error {
       | "ambiguous"
       | "duplicate"
       | "stale"
+      | "unsettled"
       | "retryConflict"
       | "reviewChanged"
       | "limit",
@@ -96,7 +97,7 @@ type ActionEffect<T, BottleBefore, BottleAfter> =
       readingId?: string;
       region?: NonNullable<CellarData["readings"][number]["subjects"]>[number]["regions"][number];
       protected: boolean;
-      selection?: "allocated" | "identified";
+      selection?: "allocated" | "identified" | "exact";
       removal?: z.infer<typeof removal>;
       restore?: z.infer<typeof correction>;
       editRemoval?: z.infer<typeof correction>;

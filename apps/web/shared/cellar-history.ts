@@ -40,7 +40,8 @@ const historicalChange = z.discriminatedUnion("type", [
     id,
     before: bottle.nullable(),
     after: bottle,
-    selection: z.enum(["allocated", "identified"]).optional(),
+    // Pre-command operations called exact selections "identified".
+    selection: z.enum(["allocated", "exact", "identified"]).optional(),
     removal: z.object({ outcome: z.string(), occurredOn: z.iso.date().optional() }).optional(),
     restore: corrected.optional(),
     void: corrected.partial().optional(),

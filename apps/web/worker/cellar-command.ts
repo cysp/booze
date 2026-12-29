@@ -29,10 +29,13 @@ function stockEdit(action: Change["action"]): StockEdit {
   return action.reassign;
 }
 
+type RegistrationEvidence = NonNullable<
+  CommandInput<"register_bottles">["entries"][number]["evidence"]
+>;
 type Plan = {
   actions: CellarAction[];
   positions: number[];
-  evidence: Map<number, { captureId: string; selectionVersion: string }>;
+  evidence: Map<number, RegistrationEvidence>;
   receipt: (revision: string | null, effects: Effect<string>[]) => CommandReceipt;
 };
 
@@ -42,7 +45,7 @@ type Plan = {
 export async function planCommand(context: WriterContext, request: CellarCommand): Promise<Plan> {
   const actions: CellarAction[] = [];
   const positions: number[] = [];
-  const evidence = new Map<number, { captureId: string; selectionVersion: string }>();
+  const evidence = new Map<number, RegistrationEvidence>();
   const results: CommandReceipt["results"] = [];
   function append(index: number, action: CellarAction) {
     positions.push(index);
@@ -57,14 +60,14 @@ export async function planCommand(context: WriterContext, request: CellarCommand
       if (beverage && "create" in beverage)
         append(i, { kind: "create", type: "beverage", fields: beverage.create });
       if (source) evidence.set(actions.length, source);
-      const citation = source ? { readingId: source.readingId, region: source.region } : {};
+      if (source?.region && source.readingId === undefined) throw new ChangeError("invalid", i);
       if ("add" in action) {
         const { quantity, volumeMl, ...fields } = action.add;
         append(i, {
           kind: "create",
           type: "bottle",
           quantity,
-          fields: { ...fields, beverageId, ...volume(volumeMl), ...citation },
+          fields: { ...fields, beverageId, ...volume(volumeMl) },
         });
       } else {
         results[i] = { selection: "exact" };
@@ -72,7 +75,7 @@ export async function planCommand(context: WriterContext, request: CellarCommand
           kind: "update",
           type: "bottle",
           ids: action.identify.bottleIds,
-          fields: { expectedBeverageId: null, beverageId, ...citation },
+          fields: { expectedBeverageId: null, beverageId },
         });
       }
     }
