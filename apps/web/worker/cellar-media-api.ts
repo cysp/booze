@@ -7,7 +7,7 @@ import {
   requestReading,
   type ReadingWorkflow,
 } from "./cellar-reading.ts";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { readCaptureFormData, readRequestJson } from "./api/request-body.ts";
 

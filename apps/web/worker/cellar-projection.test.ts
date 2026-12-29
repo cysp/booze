@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { createD1Client } from "@chikachow/booze-db";
-import { InitializeResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { InitializeResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
 import { writeChange } from "./cellar-writer.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";

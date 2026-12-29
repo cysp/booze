@@ -1,5 +1,5 @@
 import { HTTPException } from "hono/http-exception";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   freshLookup,
@@ -110,7 +110,7 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
       inputSchema: input,
       outputSchema: uploadReceipt,
     },
-    async (request, { signal }) => {
+    async (request, { mcpReq: { signal } }) => {
       const urls = photoUrls(request);
       if (!Array.isArray(urls)) return urls;
       const { requestId, purpose, target } = request;

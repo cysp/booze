@@ -3,11 +3,6 @@ import { HTTPException } from "hono/http-exception";
 const maximumJsonBytes = 512 * 1024;
 
 // Enforce the limit while reading, including requests without Content-Length.
-// The same bound covers HTTP catalogue writes and MCP JSON-RPC messages.
-export async function readRequestBytes(request: Request): Promise<Uint8Array<ArrayBuffer>> {
-  return readBodyBytes(request, maximumJsonBytes);
-}
-
 export async function readBodyBytes(
   request: Request | Response,
   limit: number,
@@ -58,7 +53,8 @@ async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promi
 }
 
 export async function readRequestJson(request: Request): Promise<unknown> {
-  const bytes = await readRequestBytes(request);
+  // The same bound covers HTTP catalogue writes and MCP JSON-RPC messages.
+  const bytes = await readBodyBytes(request, maximumJsonBytes);
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch (cause) {

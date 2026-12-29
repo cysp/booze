@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { stagePhotos, loadPhoto } from "./cellar-media.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
-import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
 import { labelExtractionFixture } from "../test/label-extraction.ts";
 import { publishReading, type ReadingWorkflow } from "./cellar-reading.ts";
@@ -353,6 +353,13 @@ await test("the HTTP Find path requires an explicit intent and cannot silently c
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
 
+const resultEnvelope = z.object({ result: z.unknown() });
+const outputFields = z.object({
+  required: z.array(z.string()),
+  properties: z.record(z.string(), z.unknown()),
+  additionalProperties: z.literal(false),
+});
+
 function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingWorkflow) {
   const guest = mock.fn(async () => assert.fail("media does not run guest code"));
   const app = cellarRoutes(guest);
@@ -370,15 +377,24 @@ function mediaClient(env: ReturnType<typeof fixture>["env"], workflow?: ReadingW
       },
       workflow ? { ...env, CELLAR_READING_WORKFLOW: workflow } : env,
     );
-    return z.object({ result: z.unknown() }).parse(await reply.json()).result;
+    return reply.json();
+  }
+  async function rpcResult(method: string, params: object) {
+    return resultEnvelope.parse(await rpc(method, params)).result;
   }
   const call = async (name: string, args: object) =>
-    CallToolResultSchema.parse(await rpc("tools/call", { name, arguments: args }));
+    CallToolResultSchema.parse(await rpcResult("tools/call", { name, arguments: args }));
   return {
     app,
     call,
     guest,
-    list: async () => ListToolsResultSchema.parse(await rpc("tools/list", {})),
+    missingTool: async (name: string, args: object) => {
+      assert.partialDeepStrictEqual(await rpc("tools/call", { name, arguments: args }), {
+        id: 1,
+        error: { code: -32602, message: `Tool ${name} not found` },
+      });
+    },
+    list: async () => ListToolsResultSchema.parse(await rpcResult("tools/list", {})),
   };
 }
 
@@ -472,7 +488,7 @@ await test("browser to MCP intake works without a reader and the old transfer en
   const { app, call, list } = mediaClient(env);
   const { tools } = await list();
   const write = tools.find((tool) => tool.name === "cellar.register_bottles");
-  assert.ok(write?.inputSchema.properties?.["entries"]);
+  assert.ok(write?.inputSchema.properties?.["entries"] !== undefined);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /intake|media|retain/u);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|recogniseLabels/u);
   assert.equal(write.annotations?.openWorldHint, false);
@@ -587,7 +603,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
   assert.equal(recognition?.annotations?.openWorldHint, true);
-  assert.deepEqual(recognition.outputSchema?.required?.toSorted(), [
+  assert.deepEqual(outputFields.parse(recognition.outputSchema).required.toSorted(), [
     "asOf",
     "captureId",
     "readingId",
@@ -630,7 +646,7 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     code: "() => []",
   };
   assert.equal((await call("cellar.register_bottles", mixed)).isError, true);
-  assert.equal((await offline.call("cellar.recognise", media)).isError, true);
+  await offline.missingTool("cellar.recognise", media);
   assert.equal(
     (await call("cellar.register_bottles", { media: { ...media, recogniseLabels: true } })).isError,
     true,
@@ -749,7 +765,7 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
   );
   const lookup = await stagePhotos(ctx, lookupId(), files, null, "find", skipReading);
   const launch = t.mock.fn(async () => assert.fail("Unexpected reader"));
-  const { call, list } = mediaClient(env, { createBatch: launch });
+  const { call, list, missingTool } = mediaClient(env, { createBatch: launch });
   const { tools } = await list();
   assert.deepEqual(tools.map((entry) => entry.name).toSorted(), [
     "cellar.annotate",
@@ -767,31 +783,28 @@ await test("MCP photo viewing exposes only retained bytes and never starts recog
   const tool = tools.find((entry) => entry.name === "cellar.view_photo");
   const keep = tools.find((entry) => entry.name === "cellar.keep_photos");
   assert.ok(keep);
-  assert.deepEqual(keep.outputSchema?.required?.toSorted(), [
+  assert.deepEqual(outputFields.parse(keep.outputSchema).required.toSorted(), [
     "captureId",
     "evidenceIds",
     "readingId",
     "version",
   ]);
   assert.equal(tool?.annotations?.readOnlyHint, true);
-  const output = tool?.outputSchema;
-  assert.ok(output);
-  assert.equal(output["additionalProperties"], false);
+  const output = outputFields.parse(tool.outputSchema);
   const keys = ["contentType", "evidenceId", "size", "sizeBytes"];
-  assert.deepEqual(output.required?.toSorted(), keys);
-  assert.deepEqual(Object.keys(output.properties ?? {}).toSorted(), keys);
+  assert.deepEqual(output.required.toSorted(), keys);
+  assert.deepEqual(Object.keys(output.properties).toSorted(), keys);
   assert.partialDeepStrictEqual(output.properties, {
     evidenceId: { format: "uuid" },
     size: { enum: ["original", "preview"] },
     contentType: { type: "string" },
     sizeBytes: { type: "integer" },
   });
-  const stale = await call("cellar.attach", {
+  await missingTool("cellar.attach", {
     evidenceIds,
     requestId: crypto.randomUUID(),
     recogniseLabels: true,
   });
-  assert.equal(stale.isError, true);
   assert.deepEqual((await read(["readings"])).data.readings, []);
   for (const size of ["original", "preview"]) {
     const args = { evidenceId: evidenceIds[0], size };
@@ -915,7 +928,10 @@ await test("native MCP import pins ordered bytes, isolates the photo action and 
     readingId: null,
   });
   const recovery = await call("cellar.read", { review: { uploadId: requestId } });
-  assert.deepEqual(recovery.structuredContent?.["result"], { status: "published", ...saved });
+  assert.deepEqual(resultEnvelope.parse(recovery.structuredContent).result, {
+    status: "published",
+    ...saved,
+  });
   assert.equal(fetches.mock.callCount(), 2);
   const renewed = nativePhotos.map((p) => ({
     ...p,
@@ -995,7 +1011,7 @@ await test("temporary native views can be kept then extended with one angle with
     const rejected = await call("cellar.import_photos", { ...request, ...change, requestId });
     assert.match(JSON.stringify(rejected.content), reason);
     const lookup = await call("cellar.read", { review: { uploadId: requestId } });
-    assert.deepEqual(lookup.structuredContent?.["result"], { status: "unknown" });
+    assert.deepEqual(resultEnvelope.parse(lookup.structuredContent).result, { status: "unknown" });
   }
   assert.equal(storage.counts.created, 2);
   assert.deepEqual((await call("cellar.import_photos", request)).structuredContent, added);
@@ -1224,7 +1240,9 @@ await test("a native temporary follow-up and one-angle retake keep only the chos
   assert.equal(storage.counts.completed, 4);
   await cleanup(ctx, "2999-01-01");
   const recovered = await call("cellar.read", { review: { uploadId } });
-  assert.deepEqual(recovered.structuredContent?.["result"], { status: "withdrawn" });
+  assert.deepEqual(resultEnvelope.parse(recovered.structuredContent).result, {
+    status: "withdrawn",
+  });
   assert.equal(fetched.mock.callCount(), 4);
   assert.equal(storage.objects.size, 3);
   assert.deepEqual(more.selection?.ids, [
