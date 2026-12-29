@@ -216,12 +216,13 @@ test("opening the latest photo selection locks all draft edits until the review 
   ).toEqual(["garage", "garage"]);
 });
 
-test.each(["reload", "stale", "unknown"])(
+test.each(["reload", "stale", "unknown", "superseded"])(
   "recognition follows the latest confirmed selection and preserves manual edits (%s)",
   async (scenario) => {
     const captureId = crypto.randomUUID();
     const first = crypto.randomUUID();
     const latest = crypto.randomUUID();
+    const readingId = crypto.randomUUID();
     const draft = { ...fresh(), captureId, version: first, evidenceIds: [first], temporary: true };
     sessionStorage.setItem(key, JSON.stringify({ revision: "registration", draft }));
     const requests: unknown[] = [];
@@ -245,8 +246,12 @@ test.each(["reload", "stale", "unknown"])(
       if (url === "/api/cellar?workspace=1") return Response.json(stock(null));
       if (url === "/api/cellar/media?captureId=" + captureId)
         return requests.length > 0 ? review(latest) : delayed.promise;
+      if (url === "/api/cellar/media?readingId=" + readingId)
+        return Response.json({ error: "unavailable" }, { status: 400 });
       if (typeof init?.body === "string") {
         requests.push(JSON.parse(init.body));
+        if (scenario === "superseded" && requests.length === 2)
+          return Response.json({ captureId, readingId });
         if (scenario === "stale" && requests.length === 1)
           return Response.json({ error: "stale" }, { status: 409 });
       }
@@ -261,10 +266,18 @@ test.each(["reload", "stale", "unknown"])(
       await delayed.promise;
     });
     fireEvent.click(await screen.findByText("Read these photos"));
-    if (scenario === "unknown") {
+    if (scenario === "unknown" || scenario === "superseded") {
       await screen.findByText(/Could not confirm/u);
       fireEvent.click(screen.getByText("Retry recognition"));
       expect(requests).toEqual([requests[0], requests[0]]);
+      if (scenario === "superseded") {
+        await screen.findByText("Reconnect to reading");
+        fireEvent.click(await screen.findByText("Review latest choices"));
+        await screen.findByText("Read these photos");
+        expect(screen.getByAltText("Label view 1").getAttribute("src")).toContain(latest);
+        expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "6");
+        expect(requests).toHaveLength(2);
+      }
       return;
     }
     if (scenario === "stale") fireEvent.click(await screen.findByText("Read these photos"));
