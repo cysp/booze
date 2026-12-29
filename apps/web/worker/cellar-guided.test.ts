@@ -1027,10 +1027,11 @@ await test("MCP resumes and saves 32 different identities with exact UUIDs", asy
   });
   assert.equal(createdIds(extra).length, 1);
   const long = await client.callTool({ name: "cellar.read", arguments: { review: { captureId } } });
-  assert.equal(long.isError, true);
-  const text = JSON.stringify(long.content);
-  assert.ok(text.includes("http://localhost/?captureId=" + captureId), text.slice(0, 140));
-  assert.doesNotMatch(text, /PRIVATE|bottleIds/u);
+  assert.notEqual(long.isError, true);
+  assert.partialDeepStrictEqual(long.structuredContent, {
+    result: { hasLinkedNotes: true, bottles: bottleIds.map((id) => ({ id })) },
+  });
+  assert.doesNotMatch(JSON.stringify(long), /PRIVATE|corrections/u);
 });
 
 await test("manual identity binds only the reviewed selection at commit", async (t) => {
@@ -1219,7 +1220,11 @@ await test("a correction keeps the label and note but withdraws the suggested ID
   assert.equal(result.reading.choices?.[0]?.compare, undefined);
   assert.equal(result.reading.choices?.[0]?.name, name);
   assert.equal(result.reading.suggestion, undefined);
-  assert.partialDeepStrictEqual(result, { corrections: [{ text }] });
+  assert.partialDeepStrictEqual(result, { hasLinkedNotes: true });
+  assert.equal("corrections" in result, false);
+  assert.partialDeepStrictEqual(await captureReview(ctx, { captureId }, undefined, true), {
+    result: { corrections: [{ text }] },
+  });
   assert.equal("instructions" in result, false);
 });
 

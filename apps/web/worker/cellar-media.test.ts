@@ -1,6 +1,7 @@
 // oxlint-disable import/max-dependencies -- Exercise temporary and retained HTTP, MCP and storage paths.
 import { lookupId, uploadReceipt } from "../shared/cellar-capture.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
+import { commandReceipt } from "../shared/cellar-command.ts";
 import { createdIds } from "./d1-support.ts";
 import { writeChange } from "./cellar-writer.ts";
 import assert from "node:assert/strict";
@@ -580,6 +581,67 @@ function recognitionClient(
   return { ...client, launched };
 }
 
+const region = { image_index: 1, x: 0, y: 0, width: 90, height: 90 };
+const reserveLabel = {
+  ...labelExtractionFixture(),
+  raw_text_by_image: [{ image_index: 1, text: "Producer Reserve 2020", notes: [] }],
+  subjects: [{ name: "Producer Reserve 2020", regions: [region], uncertainties: [] }],
+};
+
+async function recognitionRequest({ ctx }: ReturnType<typeof fixture>) {
+  const { captureId, selection } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  return {
+    requestId: crypto.randomUUID(),
+    captureId,
+    version: selection.version,
+    evidenceIds: selection.ids,
+    predecessor: null,
+  };
+}
+
+await test("MCP flags linked notes without including their contents in recognition or review", async (t) => {
+  const setup = fixture(t);
+  const request = await recognitionRequest(setup);
+  const { captureId } = request;
+  const { call, launched } = recognitionClient(setup, reserveLabel);
+  const text = "Private dinner plans";
+  const note = await call("cellar.annotate", {
+    requestId: crypto.randomUUID(),
+    expectedRevision: "change",
+    entries: [{ note: { text, evidence: { captureId } } }],
+  });
+  const { revision, results } = commandReceipt.parse(note.structuredContent);
+  const id = results[0]?.annotationIds?.[0];
+  assert.ok(id);
+  const review = async () => call("cellar.read", { review: { captureId } });
+  for (const response of [await call("cellar.recognise", request), await review()]) {
+    assert.doesNotMatch(JSON.stringify(response), /Private dinner|corrections|suggestion/u);
+    assert.partialDeepStrictEqual(response.structuredContent, {
+      result: { hasLinkedNotes: true, reading: { status: "ready" } },
+    });
+  }
+  const explicit = await call("cellar.read", { dataset: "annotations", id });
+  assert.partialDeepStrictEqual(explicit.structuredContent, { result: { id, body: { text } } });
+  const withdrawal = await call("cellar.annotate", {
+    requestId: crypto.randomUUID(),
+    expectedRevision: revision,
+    entries: [{ withdraw: { type: "note", id } }],
+  });
+  assert.notEqual(withdrawal.isError, true);
+  const restored = await review();
+  assert.partialDeepStrictEqual(restored.structuredContent, {
+    result: { hasLinkedNotes: false, reading: { suggestion: { vintage: 2020 } } },
+  });
+  assert.equal(launched.length, 1);
+});
+
 await test("a kept remainder does not confirm retention of the reviewed selection", async (t) => {
   const setup = fixture(t);
   const { captureId, selection } = await stagePhotos(
@@ -623,12 +685,7 @@ await test("a reading of a kept photo must itself be kept before a lasting regis
     "retain",
     skipReading,
   );
-  const region = { image_index: 1, x: 0, y: 0, width: 90, height: 90 };
-  const { call } = recognitionClient(setup, {
-    ...labelExtractionFixture(),
-    raw_text_by_image: [{ image_index: 1, text: "Producer Reserve 2020", notes: [] }],
-    subjects: [{ name: "Producer Reserve 2020", regions: [region], uncertainties: [] }],
-  });
+  const { call } = recognitionClient(setup, reserveLabel);
   const views = { captureId, version: selection.version, evidenceIds: selection.ids };
   const recognised = await call("cellar.recognise", {
     ...views,

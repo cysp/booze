@@ -143,12 +143,19 @@ async function waitForReading(
   }
   return current;
 }
-async function reviewNotes(ctx: MediaContext, id: string) {
-  return ctx.db.all<{ id: string; text: string }>(sql`
-    select id,json_extract(body_json,'$.text') text from cellar_annotations where
+async function reviewNotes(ctx: MediaContext, id: string, browser: boolean) {
+  const linked = sql`from cellar_annotations where
     ${inPersonalCellar(ctx.scope, sql`site_id`)} and withdrawn_at is null and kind='note'
     and json_extract(body_json,'$.instruction') is not 1
-    and json_extract(body_json,'$.evidence.captureId')=${id} order by id`);
+    and json_extract(body_json,'$.evidence.captureId')=${id}`;
+  if (browser) {
+    const corrections = await ctx.db.all<{ id: string; text: string }>(sql`
+      select id,json_extract(body_json,'$.text') text ${linked} order by id`);
+    return { corrections };
+  }
+  // Any linked note could correct the label. MCP needs that signal alone.
+  const notes = await ctx.db.all(sql`select 1 ${linked} limit 1`);
+  return { hasLinkedNotes: notes.length > 0 };
 }
 async function reviewState(
   ctx: MediaContext,
@@ -169,15 +176,15 @@ async function reviewState(
   ]);
   if (photos.every((p) => p.withdrawn) && bottles.length === 0)
     throw new ChangeError("unavailable");
-  const [detail, corrections] = await Promise.all([
+  const [detail, notes] = await Promise.all([
     current && (!browser || !choice) ? reviewReading(ctx, current.id) : undefined,
-    reviewNotes(ctx, id),
+    reviewNotes(ctx, id, browser),
   ]);
   const views = availableViews(photos, choice, detail);
   let reading;
   if (!views.requiresSelection && current) {
     if (browser) reading = { id: current.id };
-    else if (detail) reading = await readingSummary(ctx, detail, corrections.length > 0);
+    else if (detail) reading = await readingSummary(ctx, detail, notes.hasLinkedNotes === true);
   }
   await checkCurrent(ctx, id, current, choice, detail);
   return {
@@ -190,7 +197,7 @@ async function reviewState(
       photos.some((p) => p.source === "lookup" && views.evidenceIds.includes(p.id)),
     operationId: bottles[0]?.operation ?? undefined,
     bottles: bottles.map((b) => ({ id: b.id, status: b.status, beverageId: b.beverageId })),
-    corrections,
+    ...notes,
     reading: reading ?? null,
   };
 }
