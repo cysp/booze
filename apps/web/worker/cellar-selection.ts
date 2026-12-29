@@ -49,6 +49,7 @@ export const temporaryReading = sql`(json_extract(cellar_evidence.details_json,'
 // establish a retained reading just because a neighbouring photo survives.
 export const keptReading = sql`source='reading' and json_extract(details_json,'$.temporary') is not 1
  and ${availableInputs("$.evidenceIds", true, true)}`;
+export const intactReadingInputs = availableInputs("$.evidenceIds", false);
 export const knownReadingInputs = availableInputs("$.evidenceIds", false, true);
 export const selectionIntact = availableInputs("$.selection.ids", false);
 // A reused view can carry a receipt for a different, never-kept selection.
@@ -96,6 +97,12 @@ export function currentViews(site: string, capture: string | SQL, version: strin
  else source='photo' and ordinal=0 and ready_at is not null and not exists(
  select 1 from cellar_evidence p where p.site_id=cellar_evidence.site_id and p.capture_id=cellar_evidence.capture_id
  and p.source='photo' and p.ready_at is not null and (p.withdrawn_at is not null or p.request_fingerprint is not cellar_evidence.request_fingerprint)) end)`;
+}
+
+// Uploads and explicit readings share a request ID namespace. A request
+// that joined an existing reading already has a receipt outside the evidence row.
+export function noReadingJoin(siteId: string, fingerprint: string): SQL {
+  return sql`not exists(select 1 from cellar_reading_joins where site_id=${siteId} and request_fingerprint=${fingerprint})`;
 }
 
 export function exactSelection(site: string, capture: string, version: string, ids: string[]): SQL {

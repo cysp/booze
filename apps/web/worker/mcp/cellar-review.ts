@@ -8,6 +8,10 @@ import { captureReview, reviewQuery } from "../cellar-review.ts";
 export { reviewQuery };
 export type MediaAccess = Media & { origin: string };
 
+export function reviewUrl(media: MediaAccess, captureId: string): string {
+  return media.origin + "/?captureId=" + captureId;
+}
+
 export async function reviewResponse(
   media: MediaAccess,
   input: z.infer<typeof reviewQuery>,
@@ -63,7 +67,7 @@ export async function recognitionResponse(
     return boundedReply({
       ...receipt,
       reviewError: "resultBytes",
-      reviewUrl: media.origin + "/?captureId=" + captureId,
+      reviewUrl: reviewUrl(media, captureId),
       result: {
         captureId,
         reading,

@@ -11,6 +11,7 @@ import {
 } from "../shared/cellar-capture.ts";
 import {
   exactSelection,
+  noReadingJoin,
   versionOf,
   pinViews,
   latestReading,
@@ -264,7 +265,7 @@ async function reservePhotos(
     const siteId = scope.siteId;
     try {
       await db.batch([
-        cellarPermissionGuard(db, scope),
+        cellarPermissionGuard(db, scope, noReadingJoin(siteId, fingerprint)),
         db.insert(evidence).values(
           details.map((detailsJson, ordinal) => ({
             siteId,
@@ -278,6 +279,9 @@ async function reservePhotos(
         ),
       ]);
     } catch (error) {
+      const [joined] = await db.all(sql`select 1 from cellar_reading_joins where
+        ${inPersonalCellar(scope, sql`site_id`)} and request_fingerprint=${fingerprint}`);
+      if (joined) throw new ChangeError("retryConflict");
       if ((await find()).length === 0) throw error;
     }
     rows = await find();

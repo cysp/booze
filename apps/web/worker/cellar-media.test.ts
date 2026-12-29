@@ -937,8 +937,10 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     accepted: true,
     captureId,
     readingId,
+    revision,
     result: { reading: { id: readingId, status: "ready" } },
   });
+  z.object({ asOf: z.iso.datetime() }).parse(receipt.structuredContent);
   for (const args of [media, { ...media, requestId: crypto.randomUUID() }])
     assert.partialDeepStrictEqual((await call("cellar.recognise", args)).structuredContent, {
       captureId,
@@ -972,6 +974,36 @@ await test("MCP reads a browser selection once and keeps it only on request", as
     raw.prepare("select count(*) n from cellar_evidence where source='reading'").get()?.["n"],
     1,
   );
+});
+
+await test("a retake during dispatch supersedes a pending reading even on exact replay", async (t) => {
+  const setup = fixture(t);
+  const request = await recognitionRequest(setup);
+  const { captureId } = request;
+  const launched: string[] = [];
+  const { call } = mediaClient(setup.env, {
+    async createBatch({ instances }) {
+      launched.push(...instances.map(({ id }) => id));
+      await stagePhotos(setup.ctx, lookupId(), files.slice(1), captureId, "find", {
+        ...skipReading,
+        version: request.version,
+      });
+      return { created: instances, errors: [] };
+    },
+  });
+  const recognise = async () => call("cellar.recognise", request);
+  const first = await recognise();
+  const [readingId] = launched;
+  assert.ok(readingId !== undefined);
+  for (const response of [first, await recognise()]) {
+    assert.partialDeepStrictEqual(response.structuredContent, {
+      accepted: true,
+      captureId,
+      readingId,
+      result: { captureId, reading: { id: readingId, status: "superseded" } },
+    });
+  }
+  assert.deepEqual(launched, [readingId]);
 });
 
 await test("an exact recognition retry never pairs the original ID with a retake", async (t) => {

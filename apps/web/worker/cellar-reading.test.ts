@@ -840,6 +840,105 @@ await test("only newly published photos extend temporary lifetime, including dur
   assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
 });
 
+await test("a confirmed reservation can acknowledge its reading without a second lookup", async (t) => {
+  const { ctx, env, raw } = fixture(t);
+  const { workflow, started } = launches();
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const request = recognise(captureId, evidenceIds);
+  const prepare = env.DB.prepare.bind(env.DB);
+  const offline = t.mock.method(env.DB, "prepare", (query: string) => {
+    if (raw.prepare("select 1 from cellar_evidence where source='reading'").get())
+      throw new Error("Offline after the commit");
+    return prepare(query);
+  });
+  const accepted = await requestReading(ctx, workflow, request);
+  offline.mock.restore();
+  assert.equal(started.size, 0);
+  await launchPending(ctx, workflow);
+  assert.deepEqual(await requestReading(ctx, workflow, request), accepted);
+  assert.deepEqual([...started], [accepted.readingId]);
+});
+
+await test("a joined request stays with the accepted attempt across failure and replacement", async (t) => {
+  const { ctx, raw } = fixture(t);
+  const { workflow, started } = launches();
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const original = recognise(captureId, evidenceIds);
+  const submit = async (request: typeof original) => requestReading(ctx, workflow, request);
+  const accepted = await submit(original);
+  const joined = recognise(captureId, evidenceIds);
+  const resumed = recognise(captureId, evidenceIds, accepted.readingId);
+  assert.deepEqual(await submit(joined), accepted);
+  assert.deepEqual(await submit(resumed), accepted);
+  await failReading(ctx, accepted.readingId);
+  // This request named the then pending reading. Losing its reply must
+  // never turn the same request into authority for another provider call.
+  assert.deepEqual(await submit(resumed), accepted);
+  assert.deepEqual([...started], [accepted.readingId]);
+  const retry = await submit({ ...resumed, requestId: crypto.randomUUID() });
+  assert.equal(await publishReading(ctx, retry.readingId, async () => extraction()), true);
+  for (const request of [joined, resumed, original])
+    assert.deepEqual(await submit(request), accepted);
+  await assert.rejects(submit({ ...joined, predecessor: accepted.readingId }), /retryConflict/u);
+  await assert.rejects(
+    submit({ ...joined, evidenceIds: evidenceIds.toReversed() }),
+    /retryConflict/u,
+  );
+  assert.deepEqual([...started], [accepted.readingId, retry.readingId]);
+  await retainLookup(ctx, { ...retry, version: original.version, evidenceIds });
+  await cleanup(ctx, "2099-01-01");
+  assert.equal(raw.prepare("select count(*) n from cellar_reading_joins").get()?.["n"], 0);
+  for (const expired of [original, joined, resumed])
+    await assert.rejects(submit(expired), /stale/u);
+  assert.equal((await reviewReading(ctx, retry.readingId)).current, true);
+});
+
+await test("a joined request cannot be claimed for a new upload or replayed after photo removal", async (t) => {
+  const { ctx, storage } = fixture(t);
+  const { workflow, started } = launches();
+  const { captureId, evidenceIds } = await stagePhotos(
+    ctx,
+    crypto.randomUUID(),
+    files,
+    null,
+    "retain",
+    skipReading,
+  );
+  const original = recognise(captureId, evidenceIds);
+  const joined = recognise(captureId, evidenceIds);
+  const accepted = await requestReading(ctx, workflow, original);
+  assert.deepEqual(await requestReading(ctx, workflow, joined), accepted);
+  await assert.rejects(
+    stagePhotos(ctx, joined.requestId, files, null, "retain", skipReading),
+    /retryConflict/u,
+  );
+  assert.equal(storage.counts.completed, files.length);
+  const [photoId] = evidenceIds;
+  assert.ok(photoId !== undefined);
+  await decidePhoto(ctx, {
+    photoId,
+    action: "removeWithReadings",
+    readingIds: [accepted.readingId],
+  });
+  for (const request of [original, joined])
+    await assert.rejects(requestReading(ctx, workflow, request), /unavailable/u);
+  assert.deepEqual([...started], [accepted.readingId]);
+});
+
 await test("recognition reuses pending and ready attempts, only a failed attempt can be retried", async (t) => {
   const { ctx, read, raw } = fixture(t);
   const { workflow, started } = launches();

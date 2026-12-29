@@ -4,6 +4,7 @@ import {
   recognitionResponse,
   reviewResponse,
   reviewQuery,
+  reviewUrl,
   type MediaAccess,
 } from "./cellar-review.ts";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -292,7 +293,7 @@ export function registerCellarTools(
         error.message === "resultBytes"
       ) {
         return failure(error, {
-          reviewUrl: media.origin + "/?captureId=" + captureId,
+          reviewUrl: reviewUrl(media, captureId),
           message: "Open the complete review in Booze. No stock changed.",
         });
       }
@@ -312,7 +313,7 @@ export function registerCellarTools(
           "From a fresh complete import with selection.readingId null use captureId, version=selection.version, evidenceIds=selection.ids in order and predecessor=null. Otherwise use cellar.read review:{captureId} first. " +
           reviewFallback +
           "For a new reading use a fresh UUID requestId and the exact ordered selection. Replay unchanged on a lost reply. " +
-          "accepted confirms a reading ID in Booze, even if review fails. It does not confirm provider delivery. Check result.reading.status. For pending or unknown, resume with cellar.read review:{captureId,waitFor:readingId}. For reviewError=resultBytes open reviewUrl. " +
+          "accepted confirms a reading ID in Booze. Provider delivery is separate. Check result.reading.status. For pending or unknown, resume with cellar.read review:{captureId,waitFor:readingId} and check the reading ID still matches. For reviewError=resultBytes open reviewUrl. " +
           "Reuse ready readings. If superseded, review the current capture. Only retry a failed reading deliberately, using its ID as predecessor. " +
           "A new reading is temporary even on kept photos. Recognition changes no stock.",
         inputSchema: recognise,
