@@ -44,7 +44,7 @@ Connect to [`/mcp` with Clerk OAuth](deployment.md#codex-sign-in). Use `tools/li
 | `cellar.import_photos`    | [Import selected native files](guided-intake.md#direct-transfer-from-codex) in order. Temporary by default. No recognition or stock change. |
 | `cellar.recognise`        | Request an authorised reading via Cloudflare AI Gateway and OpenRouter to Gemini. Reuse pending and ready results.                          |
 | `cellar.view_photo`       | Inspect one retained image by `evidenceId`. Prefer `size: "preview"` before `"original"`.                                                   |
-| `cellar.keep_photos`      | Keep the exact reviewed selection and chosen reading in place without copying files, running recognition or advancing inventory.            |
+| `cellar.keep_photos`      | [Keep the selected photos and current reading together](guided-intake.md#temporary-find), including a pending reading.                      |
 
 ### Booze Cellar guidance
 

@@ -639,6 +639,10 @@ await test("a reading of a kept photo must itself be kept before a lasting regis
   assert.partialDeepStrictEqual(recognised.structuredContent, {
     result: { temporary: true, reading: { status: "ready" } },
   });
+  const photo = await call("cellar.read", { dataset: "evidence", id: selection.ids[0] });
+  assert.partialDeepStrictEqual(photo.structuredContent, {
+    result: { id: selection.ids[0], withdrawn: false },
+  });
   async function register(expectedRevision: string) {
     const saved = await call("cellar.register_bottles", {
       requestId: crypto.randomUUID(),
@@ -692,8 +696,16 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   );
   assert.match(upload?.description ?? "", /retain.*whole selection.*selection\.ids.*evidenceIds/u);
   const retention = tools.find((entry) => entry.name === "cellar.keep_photos");
+  assert.ok(retention?.description !== undefined);
+  assert.match(retention.title ?? "", /photos and current reading/iu);
+  assert.match(retention.description, /current reading.*pending/iu);
+  assert.match(retention.description, /readingId:null.*no current reading/u);
   assert.match(
-    retention?.description ?? "",
+    retention.description,
+    /only photos.*current reading is temporary.*skip Keep.*expir/iu,
+  );
+  assert.match(
+    retention.description,
     /requiresSelection=false.*reading ID.*result\.temporary=false.*stale/iu,
   );
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
@@ -775,10 +787,11 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   const photo = { evidenceId: evidenceIds[0], size: "original" };
   assert.equal((await call("cellar.view_photo", photo)).isError, true);
   const params = { captureId, version, evidenceIds, readingId };
-  assert.equal(
-    (await offline.call("cellar.keep_photos", { ...params, readingId: null })).isError,
-    true,
-  );
+  const stale = await offline.call("cellar.keep_photos", { ...params, readingId: null });
+  assert.equal(stale.isError, true);
+  assert.deepEqual(stale.content, [{ type: "text", text: JSON.stringify({ error: "stale" }) }]);
+  assert.partialDeepStrictEqual(await review(), { result: { ...ready, temporary: true } });
+  assert.equal((await call("cellar.view_photo", photo)).isError, true);
   const keep = async () => offline.call("cellar.keep_photos", params);
   const kept = await keep();
   assert.deepEqual(kept.structuredContent, params);
