@@ -560,7 +560,10 @@ await test("browser to MCP intake works without a reader and the old transfer en
   );
 });
 
-function recognitionClient({ ctx, env }: ReturnType<typeof fixture>) {
+function recognitionClient(
+  { ctx, env }: ReturnType<typeof fixture>,
+  result = labelExtractionFixture(),
+) {
   const launched: string[] = [];
   const client = mediaClient(env, {
     async createBatch({ instances }) {
@@ -569,13 +572,68 @@ function recognitionClient({ ctx, env }: ReturnType<typeof fixture>) {
         await publishReading(ctx, id, async () => ({
           model: "fixture",
           extractorId: "fixture-v1",
-          result: labelExtractionFixture(),
+          result,
         }));
       return { created: instances, errors: [] };
     },
   });
   return { ...client, launched };
 }
+
+await test("a reading of a kept photo must itself be kept before a lasting registration citation", async (t) => {
+  const setup = fixture(t);
+  const { captureId, selection } = await stagePhotos(
+    setup.ctx,
+    crypto.randomUUID(),
+    files.slice(0, 1),
+    null,
+    "retain",
+    skipReading,
+  );
+  const region = { image_index: 1, x: 0, y: 0, width: 90, height: 90 };
+  const { call } = recognitionClient(setup, {
+    ...labelExtractionFixture(),
+    raw_text_by_image: [{ image_index: 1, text: "Producer Reserve 2020", notes: [] }],
+    subjects: [{ name: "Producer Reserve 2020", regions: [region], uncertainties: [] }],
+  });
+  const views = { captureId, version: selection.version, evidenceIds: selection.ids };
+  const recognised = await call("cellar.recognise", {
+    ...views,
+    requestId: crypto.randomUUID(),
+    predecessor: null,
+  });
+  const { readingId } = z.object({ readingId: z.uuid() }).parse(recognised.structuredContent);
+  assert.partialDeepStrictEqual(recognised.structuredContent, {
+    result: { temporary: true, reading: { status: "ready" } },
+  });
+  async function register(expectedRevision: string) {
+    const saved = await call("cellar.register_bottles", {
+      requestId: crypto.randomUUID(),
+      expectedRevision,
+      entries: [
+        {
+          beverage: null,
+          action: { add: { quantity: 1 } },
+          evidence: { captureId, selectionVersion: selection.version, readingId, region },
+        },
+      ],
+    });
+    return z.object({ revision: z.uuid() }).parse(saved.structuredContent).revision;
+  }
+  const before = await register("change");
+  const keep = { ...views, readingId };
+  assert.deepEqual((await call("cellar.keep_photos", keep)).structuredContent, keep);
+  const after = await register(before);
+  const { data } = await setup.read(["operations"]);
+  const [first, second] = data.operations?.slice(-2) ?? [];
+  assert.equal(first?.id, before);
+  assert.equal(second?.id, after);
+  assert.partialDeepStrictEqual(first?.changes, [{ evidenceIds: selection.ids }]);
+  assert.doesNotMatch(JSON.stringify(first?.changes), /readingId|region/u);
+  assert.partialDeepStrictEqual(second?.changes, [
+    { evidenceIds: selection.ids, readingId, region },
+  ]);
+});
 
 await test("MCP reads a browser selection once and keeps it only on request", async (t) => {
   const setup = fixture(t);
@@ -593,6 +651,14 @@ await test("MCP reads a browser selection once and keeps it only on request", as
   const { tools } = await list();
   const write = tools.find((entry) => entry.name === "cellar.register_bottles");
   assert.equal(write?.annotations?.openWorldHint, false);
+  assert.match(write.description ?? "", /keep_photos before registering.*pause/iu);
+  const upload = tools.find((entry) => entry.name === "cellar.import_photos");
+  assert.match(
+    upload?.description ?? "",
+    /review:\{uploadId:requestId\}.*pending.*unknown.*withdrawn/iu,
+  );
+  const retention = tools.find((entry) => entry.name === "cellar.keep_photos");
+  assert.match(retention?.description ?? "", /result\.temporary.*stale/iu);
   assert.doesNotMatch(JSON.stringify(write.inputSchema), /prepare|challenge|recogniseLabels/u);
   const recognition = tools.find((entry) => entry.name === "cellar.recognise");
   assert.equal(recognition?.annotations?.openWorldHint, true);
@@ -921,6 +987,12 @@ await test("native MCP import pins ordered bytes, isolates the photo action and 
     readingId: null,
   });
   const recovery = await call("cellar.read", { review: { uploadId: requestId } });
+  assert.partialDeepStrictEqual(
+    (await call("cellar.read", { receipt: requestId })).structuredContent,
+    {
+      result: null,
+    },
+  );
   assert.deepEqual(resultEnvelope.parse(recovery.structuredContent).result, {
     status: "published",
     ...saved,

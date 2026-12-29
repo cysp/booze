@@ -557,6 +557,7 @@ await test("verification admits owner reads and photos, blocks cached writes and
     const tools = await response.text();
     assert.match(tools, /"name":"cellar.read"/u);
     assert.match(tools, /"name":"cellar.view_photo"/u);
+    assert.doesNotMatch(tools, /capture review|review:\{captureId/u);
     assert.doesNotMatch(
       tools,
       /"name":"cellar.import_photos"|"name":"cellar.recognise"|"name":"cellar.register_bottles"|"name":"cellar.keep_photos"|"preview":/u,

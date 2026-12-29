@@ -97,6 +97,8 @@ When a known Add includes keeping photos, check the catalogue and location toget
 
 **Keep** sends `cellar.keep_photos` the reviewed `captureId`, `version`, ordered `evidenceIds` and current `readingId` or null. A stale request requires fresh review. Keeping a selection copies no files, starts no inference and changes no stock. A kept front and reading survive a temporary back view and joint reading. Only an explicit Keep saves the new set. Expiry cannot reactivate an obsolete version.
 
+For a lasting registration citation, keep the reviewed views and any cited reading **before** registering. A fresh reading of kept photos starts temporary. A full review with `result.temporary` set to `false` or a matching Keep reply confirms retention. Pause the dependent registration if authority or success is unclear. A temporary reading can validate a choice, but the save links only retained originals and omits an unkept reading and region. A later Keep leaves earlier history unchanged.
+
 To remove retained media, review the affected readings in the browser and confirm once. Removal clears linked machine results, preserves accepted facts and history and retries failed physical deletion.
 
 ### Resume without unnecessary conflicts

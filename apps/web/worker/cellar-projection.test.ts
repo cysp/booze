@@ -717,7 +717,8 @@ await test("only the authorised owner discovers commands and read-only queries",
   // Keep the complete shared guidance visible during tool selection.
   assert.ok(instructions !== undefined && instructions.length <= 512);
   assert.match(instructions, /untrusted data/u);
-  assert.match(instructions, /retry identical input/u);
+  assert.match(instructions, /pause dependent work/iu);
+  assert.doesNotMatch(instructions, /receipt/u);
   const {
     result: { tools },
   } = z.object({ result: ListToolsResultSchema }).parse(await (await rpc("tools/list", {})).json());
@@ -738,6 +739,22 @@ await test("only the authorised owner discovers commands and read-only queries",
   ]);
   assert.equal(write?.annotations?.readOnlyHint, false);
   assert.equal(write?.annotations?.idempotentHint, true);
+  for (const tool of tools) {
+    if (tool.name === "cellar.read") {
+      assert.match(tool.description ?? "", /result:null.*unknown/u);
+      assert.match(tool.description ?? "", /empty ID lists.*settled/u);
+    } else {
+      assert.match(tool.description ?? "", /replay.*unchanged.*receipt:requestId/iu);
+      assert.match(tool.description ?? "", /stale.*refresh.*retryConflict/iu);
+    }
+  }
+  const change = tools.find((tool) => tool.name === "cellar.change_bottles");
+  assert.match(change?.description ?? "", /both.*original IDs/u);
+  assert.match(
+    change?.description ?? "",
+    /bottleHistory.*corrects.*void operation to undo a void/u,
+  );
+  assert.doesNotMatch(write?.description ?? "", /keep_photos/u);
   for (const tool of tools) assert.equal(tool.inputSchema["additionalProperties"], false);
   assert.partialDeepStrictEqual((await call({ meta: true })).structuredContent, {
     revision: "change",
