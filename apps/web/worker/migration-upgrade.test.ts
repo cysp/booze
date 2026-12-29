@@ -267,11 +267,16 @@ function populatedCellar(base: MigrationFiles) {
       INSERT INTO label_extractions (id, bottle_id, wine_vintage_id, capture_id, capture_run_id, extracted_fields_json)
         VALUES ('evidence', 'bottle-known', 'known', 'legacy-imported', 'legacy-import-run', '{"label":"RIKARD 2022 SHIRAZ"}');`,
     retainedRows: retainedCellarRows(),
-    expectedRows: retainedCellarRows(migrated ? "" : `, ${removal} AS removal_json`),
+    expectedRows: retainedCellarRows(
+      migrated ? "" : `, ${removal} AS removal_json`,
+      Object.hasOwn(base, "20261229101053_cellar_command_receipts/migration.sql")
+        ? ""
+        : ", NULL AS receipt_json",
+    ),
   };
 }
 
-function retainedCellarRows(extraBottleColumns = "") {
+function retainedCellarRows(extraBottleColumns = "", extraOperationColumns = "") {
   return `SELECT * FROM users ORDER BY id;
       SELECT * FROM sites ORDER BY id;
       SELECT * FROM site_memberships ORDER BY site_id, user_id;
@@ -281,7 +286,7 @@ function retainedCellarRows(extraBottleColumns = "") {
       SELECT * FROM cellar_annotations ORDER BY site_id, id;
       SELECT * FROM cellar_annotation_targets ORDER BY site_id, annotation_id, ordinal;
       SELECT * FROM cellar_evidence ORDER BY site_id, id;
-      SELECT * FROM cellar_operations ORDER BY site_id, id;
+      SELECT *${extraOperationColumns} FROM cellar_operations ORDER BY site_id, id;
       SELECT * FROM wineries ORDER BY id;
       SELECT * FROM wine_vintages ORDER BY id;
       SELECT * FROM bottles ORDER BY id;

@@ -789,6 +789,7 @@ export const cellarOperations = sqliteTable(
     effectsJson: text("effects_json"),
     recordedAt: text("recorded_at").notNull().default(currentTimestamp),
     captureId: text("capture_id"),
+    receiptJson: text("receipt_json"),
   },
   (t) => [
     primaryKey({ columns: [t.siteId, t.id] }),
