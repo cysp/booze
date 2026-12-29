@@ -11,6 +11,7 @@ import { readBodyBytes } from "../api/request-body.ts";
 import { ChangeError } from "../cellar-effects.ts";
 import { downloadedPhoto, stagePhotos, type MediaContext } from "../cellar-media.ts";
 import { requireOpen } from "../maintenance.ts";
+import { mediaSignal } from "../cellar-media-api.ts";
 
 const input = z.strictObject({
   requestId: z.uuid(),
@@ -110,7 +111,7 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
       inputSchema: input,
       outputSchema: uploadReceipt,
     },
-    async (request, { mcpReq: { signal } }) => {
+    async (request, extra) => {
       const urls = photoUrls(request);
       if (!Array.isArray(urls)) return urls;
       const { requestId, purpose, target } = request;
@@ -118,7 +119,11 @@ export function registerPhotoImport(server: McpServer, ctx: MediaContext, limit?
       try {
         if (limit && !(await limit.limit({ key: "cellar-import" })).success)
           throw new ChangeError("limit");
-        const deadline = AbortSignal.any([signal, batch.signal, AbortSignal.timeout(15000)]);
+        const deadline = AbortSignal.any([
+          mediaSignal(extra),
+          batch.signal,
+          AbortSignal.timeout(15000),
+        ]);
         const files = await Promise.all(urls.map(async (url) => download(url, deadline)));
         await requireOpen(ctx.bucket);
         deadline.throwIfAborted();

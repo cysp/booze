@@ -633,6 +633,52 @@ await test("verification admits owner reads and photos, blocks cached writes and
   assert.equal((await send(new Request(new URL("/healthz", url)))).status, 200);
 });
 
+for (const version of ["2025-11-25", "2026-07-28"]) {
+  await test(`MCP ${version} cancels a photo download on disconnect`, async (t) => {
+    const { ctx, env, storage, raw } = fixture(t);
+    const bindings = workerBindings(env, []);
+    bindings.PROGRAMS = { limit: async () => ({ success: true }) };
+    const controller = new AbortController();
+    const request = version === "2025-11-25" ? mcpRequest : modernRequest;
+    const rpc = request("tools/call", {
+      name: "cellar.import_photos",
+      arguments: {
+        requestId: crypto.randomUUID(),
+        purpose: "retain",
+        photos: [{ file_id: "file", download_url: "https://sdmntprfixture.oaiusercontent.com/0" }],
+      },
+    });
+    rpc.headers.set("Mcp-Protocol-Version", version);
+    let cancelled = false;
+    t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit) => {
+      if (input instanceof URL) {
+        controller.abort();
+        cancelled = init.signal?.aborted === true;
+        // Even if bytes race the disconnect, staging must not begin.
+        return new Response(files[0]);
+      }
+      return Response.json({
+        client_id: "codex",
+        expired: false,
+        revoked: false,
+        subject: ctx.scope.subject,
+        aud: [url],
+      });
+    });
+    const response = await worker.fetch(new Request(rpc, { signal: controller.signal }), bindings);
+    assert.equal(cancelled, true);
+    if (version === "2026-07-28") {
+      // The modern SDK returns immediately. Only the legacy reply waits
+      // for the shared import handler to finish, so check storage there.
+      assert.equal(response.status, 499);
+    } else {
+      assert.equal(storage.counts.created, 0);
+      assert.equal(raw.prepare("select count(*) n from cellar_evidence").get()?.["n"], 0);
+      assert.partialDeepStrictEqual(await response.json(), { result: { isError: true } });
+    }
+  });
+}
+
 await test("native file requests require current OAuth owner, rate allowance and open storage", async (t) => {
   const { ctx, env, storage } = fixture(t);
   const started: string[] = [];
