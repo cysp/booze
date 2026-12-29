@@ -91,10 +91,10 @@ export function cellarRoutes(
       const request = context.req.raw;
       const subject = await verifiedClerkUserId(request, context.env);
       const { db, scope } = await open(context.env, subject);
-      context.header("cache-control", "private, no-store");
+      const cacheControl = "private, no-store";
       if (context.req.path === "/api/cellar/media") {
         if (!context.env.IMAGE_BUCKET) throw new ChangeError("unavailable");
-        return mediaRequest(
+        const response = await mediaRequest(
           {
             db,
             scope,
@@ -106,7 +106,11 @@ export function cellarRoutes(
           request,
           mode === "verify",
         );
+        // Native responses don't inherit headers prepared for context.json().
+        response.headers.set("cache-control", cacheControl);
+        return response;
       }
+      context.header("cache-control", cacheControl);
       if (request.method === "POST") {
         return context.json(await submit(request, { db, scope }));
       }
