@@ -713,6 +713,26 @@ export const cellarEvidence = sqliteTable(
   ],
 );
 
+// The initiating request lives on the evidence row. Further requests can
+// join that same reading, with a different predecessor or request ID.
+export const cellarReadingJoins = sqliteTable(
+  "cellar_reading_joins",
+  {
+    siteId: text("site_id").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    readingId: text("reading_id").notNull(),
+    predecessor: text("predecessor"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.siteId, t.requestFingerprint] }),
+    foreignKey({
+      columns: [t.siteId, t.readingId],
+      foreignColumns: [cellarEvidence.siteId, cellarEvidence.id],
+    }).onDelete("cascade"),
+    index("cellar_reading_joins_by_reading").on(t.siteId, t.readingId),
+  ],
+);
+
 export const cellarAnnotations = sqliteTable(
   "cellar_annotations",
   {

@@ -9,6 +9,7 @@ export {
   cellarEvidence,
   cellarLocations,
   cellarOperations,
+  cellarReadingJoins,
   bottleCaptureImages,
   bottleCaptureRuns,
   bottleCaptures,
