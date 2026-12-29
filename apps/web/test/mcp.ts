@@ -58,6 +58,26 @@ export async function checkDiscovery(url: URL, user: string): Promise<void> {
     ].toSorted(),
   );
   assert.doesNotMatch(JSON.stringify(inputs["cellar.read"]), /"preview"|"actions"/u);
+  // Approximate the structure Codex 0.180 renders after removing constraints.
+  // Leave headroom under its 5,000-byte default. Recheck both real clients
+  // when this trips, since the renderer also has a separate type budget.
+  const constraints = new Set([
+    "$schema",
+    "pattern",
+    "format",
+    "minLength",
+    "maxLength",
+    "maximum",
+    "minimum",
+    "exclusiveMinimum",
+    "maxItems",
+  ]);
+  for (const [name, schema] of Object.entries(inputs)) {
+    const structure = JSON.stringify(schema, (key, value: unknown) =>
+      constraints.has(key) ? undefined : value,
+    );
+    assert.ok(Buffer.byteLength(structure) <= 4500, name + " needs a fresh Codex rendering check");
+  }
   for (const name of writes) {
     const write = inputs[name];
     assert.equal(write?.["additionalProperties"], false);

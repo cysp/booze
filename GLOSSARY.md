@@ -14,6 +14,6 @@ The owner records physical stock and the evidence used to identify it.
 
 **Reading** is a machine observation of a particular ordered set of **views**. A later correction leaves the original observation intact.
 
-**Addition** records new **bottles** in the cellar. A **capture** can support one addition. Its first successful addition or identification closes it to further additions.
+**Addition** records new **bottles** in the cellar. One **capture** can support several additions and identifications. Stock choices depend on the individual bottles and their facts.
 
 **Identification** assigns a **beverage** to an unidentified in-stock **bottle**. It preserves the bottle’s identity and adds no stock. Changing an existing assignment is a correction.

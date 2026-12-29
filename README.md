@@ -12,7 +12,7 @@ For a six-pack, tell Codex “Add six of these to Garage” or select the drink,
 
 If the label is enough in chat, skip the upload. Otherwise [use one front photo](docs/guided-intake.md) and add a specific angle if needed. You can set quantity and location while Booze reads. Photos are temporary by default. Choose Keep to retain them. Both clients can reopen the photos and reading while available. Unfinished edits stay in the tab or chat. Import alone never starts recognition or adds stock.
 
-See the [design](docs/cellar-mcp-design.md), [implementation checklist](docs/cellar-implementation-plan.md) and [release and recovery instructions](docs/deployment.md).
+See the [design](docs/cellar-mcp-design.md), [command examples and receipts](docs/cellar-mcp-command-design.md), [implementation checklist](docs/cellar-implementation-plan.md) and [release and recovery instructions](docs/deployment.md).
 
 ## Development
 
