@@ -54,6 +54,8 @@ The [MCP server](../apps/web/worker/mcp/cellar-read.ts) supplies shared instruct
 
 Save the exact request before sending it. Check the [ordered results](cellar-mcp-command-design.md#receipts-and-recovery) and report each successful step immediately. The receipt confirms the outcome at its revision. Read again for new facts or when the owner asks to verify the stored records. Replay an uncertain save unchanged. If only its request ID survives, look up the receipt. A missing receipt leaves the outcome unknown. A failed refresh leaves a confirmed receipt valid.
 
+On `retryConflict`, the request ID belongs to different input. Its receipt cannot confirm the conflicting submission, even if the command and bottle IDs match. Check the original request and the affected facts before deciding what remains. History omits purchase details and reservation reasons. Look up `purchases` or `reservations` by bottle ID for current values. These may have changed since the save.
+
 Result IDs identify changed records. For “put both bottles in Garage, then add a note to both”, a bottle already there can be absent from the move result. Carry the move revision forward and use both original bottle IDs for the note. Repeating a quantity match can select different bottles. If the full selection is unclear, resolve it or ask before saving the note.
 
 For “add a note to those moved”, start with the corresponding result’s `bottleIds`. An empty list means none moved, even if the revision points to an earlier move. If the entry also changed other facts, check the operation at the receipt’s revision and keep only those IDs whose `locationId` changed.

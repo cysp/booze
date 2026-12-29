@@ -742,6 +742,40 @@ await test("direct write, browser update and authorised replay share one revisio
   assert.equal((await post(change)).status, 403);
 });
 
+await test("a conflicting purchase returns no confirmation even when the receipt matches the bottle", async (t) => {
+  const { call } = fixture(t);
+  const requestId = crypto.randomUUID();
+  const edit = async (seller: string) =>
+    call(
+      {
+        requestId,
+        expectedRevision: "change",
+        changes: [{ target: { bottleIds: ["two"] }, action: { set: { purchase: { seller } } } }],
+      },
+      "cellar.change_bottles",
+    );
+  const original = await edit("PRIVATE shop A");
+  const conflict = await edit("PRIVATE shop B");
+  assert.equal(conflict.isError, true);
+  assert.deepEqual(JSON.parse(conflict.content[0]?.text ?? ""), { error: "retryConflict" });
+
+  const lookup = await call({ receipt: requestId });
+  const { result } = z.object({ result: z.unknown() }).parse(lookup.structuredContent);
+  assert.deepEqual(result, original.structuredContent);
+  assert.partialDeepStrictEqual(result, {
+    command: "change_bottles",
+    requestId,
+    results: [{ selection: "exact", bottleIds: ["two"] }],
+  });
+  const history = await call({ bottleHistory: "two" });
+  assert.equal(history.isError, undefined);
+  assert.doesNotMatch(JSON.stringify([conflict, lookup, history]), /PRIVATE/u);
+  const purchase = await call({ dataset: "purchases", id: "two" });
+  assert.partialDeepStrictEqual(purchase.structuredContent, {
+    result: { id: "two", purchase: { seller: "PRIVATE shop A" } },
+  });
+});
+
 await test("retired forms never disclose program text or create receipts", async (t) => {
   const { db, call } = fixture(t);
   const request = {
@@ -877,9 +911,13 @@ await test("only the authorised owner discovers commands and read-only queries",
     if (tool.name === "cellar.read") {
       assert.match(tool.description, /result:null.*unknown/u);
       assert.match(tool.description, /empty ID lists.*settled/u);
+      assert.match(tool.description, /retryConflict.*cannot confirm/iu);
+      assert.match(tool.description, /history omits purchase details and reservation reasons/iu);
+      assert.match(tool.description, /current purchases or reservations by bottle ID/iu);
     } else {
       assert.match(tool.description, /replay.*unchanged.*only.*ID.*receipt:requestId/iu);
-      assert.match(tool.description, /stale.*refresh.*retryConflict/iu);
+      assert.match(tool.description, /stale.*refresh/iu);
+      assert.match(tool.description, /retryConflict.*different input.*affected facts/iu);
     }
   }
   const change = tools.find((tool) => tool.name === "cellar.change_bottles");
