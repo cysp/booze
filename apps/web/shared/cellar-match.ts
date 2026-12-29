@@ -190,12 +190,12 @@ function datedName(
   } else if (!verbatim && !hasWords(wording(cited.map((v) => v.text).join(" ")), product))
     return null;
   if (!printedVintage(label.raw_text_by_image, sources, year, embedded, verbatim)) return null;
-  return { name: base, vintage: year };
+  return { name: base, vintage: year === "NV" ? ("NV" as const) : Number(year) };
 }
 
 export function labelSuggestion(
   label: Label,
-): { name?: string; vintage?: string; volumeMl?: number } | undefined {
+): { name?: string; vintage?: number | "NV"; volumeMl?: number } | undefined {
   const subject = label.subjects?.[0];
   if (
     !subject ||
