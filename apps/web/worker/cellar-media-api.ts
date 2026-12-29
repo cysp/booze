@@ -7,7 +7,7 @@ import {
   requestReading,
   type ReadingWorkflow,
 } from "./cellar-reading.ts";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { readCaptureFormData, readRequestJson } from "./api/request-body.ts";
 
@@ -34,6 +34,14 @@ export type Media = MediaContext & {
   workflow: ReadingWorkflow | undefined;
 };
 export { retain, retainLookup };
+
+// The legacy JSON transport does not propagate an HTTP disconnect to the
+// SDK signal. Stop downloads and polling without interrupting publication.
+export function mediaSignal({ http, mcpReq }: ServerContext): AbortSignal {
+  const signal = http?.req?.signal;
+  return signal === undefined ? mcpReq.signal : AbortSignal.any([mcpReq.signal, signal]);
+}
+
 const view = z.strictObject({ evidenceId: z.uuid(), size: z.enum(["original", "preview"]) });
 export function registerPhotoView(server: McpServer, ctx: MediaContext): void {
   server.registerTool(
