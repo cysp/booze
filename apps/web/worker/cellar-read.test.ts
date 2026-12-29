@@ -64,10 +64,16 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   const [tool] = tools;
   assert.ok(tool);
   assert.equal(tool.name, "cellar.read");
+  const description = tool.description ?? "";
   assert.match(
-    tool.description ?? "",
+    description,
     /"datasets":\["currentStock"\],"code":"\(\{currentStock\}\) => currentStock.length"/u,
   );
+  assert.match(description, /assessments.*subject\.id.*subject\.type/u);
+  assert.ok(description.includes('"beverage" → beverageId'));
+  assert.ok(description.includes('"bottle" → id'));
+  assert.ok(description.includes("current && drinkingWindow?.toYear != null"));
+  assert.match(description, /assessments.*count each bottle once/iu);
   assert.equal(tool.annotations?.readOnlyHint, true);
   assert.equal(tool.annotations?.openWorldHint, false);
   const properties = tool.inputSchema.properties;
