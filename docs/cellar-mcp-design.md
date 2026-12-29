@@ -56,6 +56,8 @@ Save the exact request before sending it. Check the [ordered results](cellar-mcp
 
 Result IDs identify changed records. For “put both bottles in Garage, then add a note to both”, a bottle already there can be absent from the move result. Carry the move revision forward and use both original bottle IDs for the note. Repeating a quantity match can select different bottles. If the full selection is unclear, resolve it or ask before saving the note.
 
+For “add a note to those moved”, start with the corresponding result’s `bottleIds`. An empty list means none moved, even if the revision points to an earlier move. If the entry also changed other facts, check the operation at the receipt’s revision and keep only those IDs whose `locationId` changed.
+
 A definitive rejection can identify the zero-based entry `index`, its `member` or a limiting resource. Refresh stale facts, resolve ambiguous targets and recheck the owner’s intent before submitting a changed decision.
 
 ## What Codex sees

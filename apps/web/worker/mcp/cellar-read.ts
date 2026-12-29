@@ -194,7 +194,7 @@ const tasks: Record<keyof typeof commands, [string, string]> = {
     "Change bottles",
     "Move, reserve, edit or remove stock. Use bottleIds for specific bottles, individual edits and corrections. For ‘move all’, include every intended ID, even those ineligible for allocation. " +
       "For interchangeable stock use match and quantity only to move, reserve or remove. Restrict ‘those’ with withinBottleIds. Resolve ambiguity without widening the set. " +
-      "For ‘both’ keep both original IDs. For ‘those moved’ use changed IDs from a location-only edit. For mixed edits check which locationId values changed at the saved revision. Never rerun a match to find the same bottles. " +
+      'For ‘both’ keep both original IDs. For ‘those moved’ start with this entry’s changed bottleIds. Empty means none moved. For a mixed edit keep only those IDs whose locationId changed in cellar.read {dataset:"operations",id:receipt.revision}. Never rerun a match to find the same bottles. ' +
       "Drink uses remove with outcome consumed. Releasing a reservation needs authority. " +
       "Find missing operation IDs via cellar.read {bottleHistory:id}. Set corrects to the registration for void, the departure for correctRemoval or undoing a departure, and the void operation to undo a void. Undo uses restore.",
   ],
