@@ -1,17 +1,54 @@
 import assert from "node:assert/strict";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
+
+// Direct HTTP fixtures construct their own envelopes, independent of the SDK client.
+export function modernPost(
+  method: string,
+  params: object,
+  headers: Record<string, string>,
+  id = 1,
+): RequestInit {
+  const version = "2026-07-28";
+  return {
+    method: "POST",
+    headers: {
+      ...headers,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "Mcp-Protocol-Version": version,
+      "Mcp-Method": method,
+      ...("name" in params && typeof params.name === "string" ? { "Mcp-Name": params.name } : {}),
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientInfo": { name: "trial", version: "1" },
+        },
+      },
+    }),
+  };
+}
+
 const reply = z.object({
   content: z.array(z.unknown()),
   structuredContent: z.unknown().optional(),
   isError: z.boolean().optional(),
 });
 
+type Negotiation = "auto" | "2025-06-18" | "2025-11-25";
+
 // Start a fresh client each time so cached negotiation cannot hide a fallback.
 async function session<T>(
   url: URL,
   user: string,
-  mode: "auto" | "legacy",
+  version: Negotiation,
   method: "tools/list" | "tools/call",
   run: (client: Client) => Promise<T>,
 ): Promise<T> {
@@ -19,7 +56,9 @@ async function session<T>(
 
   const client = new Client(
     { name: "cellar-test", version: "1" },
-    { versionNegotiation: { mode } },
+    version === "auto"
+      ? { versionNegotiation: { mode: "auto" } }
+      : { versionNegotiation: { mode: "legacy" }, supportedProtocolVersions: [version] },
   );
   const methods: (string | null)[] = [];
   try {
@@ -34,10 +73,10 @@ async function session<T>(
     );
     assert.equal(
       client.getNegotiatedProtocolVersion(),
-      mode === "auto" ? "2026-07-28" : "2025-11-25",
+      version === "auto" ? "2026-07-28" : version,
     );
     const result = await run(client);
-    if (mode === "auto") assert.deepEqual(methods, ["server/discover", method]);
+    if (version === "auto") assert.deepEqual(methods, ["server/discover", method]);
     return result;
   } finally {
     await client.close();
@@ -49,9 +88,9 @@ export async function mcpCall(
   user: string,
   name: string,
   args: object,
-  mode: "auto" | "legacy" = "auto",
+  version: Negotiation = "auto",
 ): Promise<z.infer<typeof reply>> {
-  return session(url, user, mode, "tools/call", async (client) =>
+  return session(url, user, version, "tools/call", async (client) =>
     reply.parse(await client.callTool({ name, arguments: { ...args } })),
   );
 }
@@ -63,9 +102,11 @@ async function discover(client: Client) {
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export async function checkDiscovery(url: URL, user: string): Promise<void> {
   const { instructions, result } = await session(url, user, "auto", "tools/list", discover);
-  const legacy = await session(url, user, "legacy", "tools/list", discover);
-  assert.equal(instructions, legacy.instructions);
-  assert.deepEqual(result.tools, legacy.result.tools);
+  for (const version of ["2025-06-18", "2025-11-25"] as const) {
+    const legacy = await session(url, user, version, "tools/list", discover);
+    assert.equal(instructions, legacy.instructions);
+    assert.deepEqual(result.tools, legacy.result.tools);
+  }
   const inputs = Object.fromEntries(result.tools.map((t) => [t.name, t.inputSchema]));
   const writes = [
     "cellar.annotate",

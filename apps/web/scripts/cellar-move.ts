@@ -220,7 +220,7 @@ async function oneSave(
     assert.deepEqual(snapshot(), saved);
     assert.deepEqual(replay, initial);
     if (client === "mcp") {
-      const legacy = await mcpCall(url, owner, "cellar.register_bottles", six, "legacy");
+      const legacy = await mcpCall(url, owner, "cellar.register_bottles", six, "2025-06-18");
       assert.deepEqual(legacy.structuredContent, initial);
       assert.deepEqual(snapshot(), saved);
     }

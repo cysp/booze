@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { z } from "zod";
 import { runInNewContext } from "node:vm";
 
-import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { JSONRPCResultResponseSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 
+import { modernPost } from "../test/mcp.ts";
 import { registerCellarTools, type RunProgram } from "./mcp/cellar-read.ts";
 
 import type { SelectedDatasets } from "../shared/cellar.ts";
@@ -25,29 +25,21 @@ async function request(
     executions += 1;
     return run?.(code, data);
   });
-  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  await server.connect(transport);
-  try {
-    const response = await transport.handleRequest(
-      new Request("https://booze.example/mcp", {
-        method: "POST",
-        headers: {
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-      }),
-    );
-    assert.equal(executions, run === undefined ? 0 : 1, "program executions");
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/u);
-    const body: unknown = await response.json();
-    const { result } = JSONRPCResultResponseSchema.parse(body);
-    assert.deepEqual(body, { jsonrpc: "2.0", id, result });
-    return result;
-  } finally {
-    await server.close();
-  }
+  const response = await createMcpHandler(() => server).fetch(
+    new Request("https://booze.example/mcp", modernPost(method, params, {}, id)),
+  );
+  assert.equal(executions, run === undefined ? 0 : 1, "program executions");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/u);
+  const body: unknown = await response.json();
+  const { result } = JSONRPCResultResponseSchema.parse(body);
+  assert.deepEqual(body, { jsonrpc: "2.0", id, result });
+  const { resultType, _meta, ...payload } = result;
+  assert.equal(resultType, "complete");
+  assert.partialDeepStrictEqual(_meta, {
+    "io.modelcontextprotocol/serverInfo": { name: "cellar-read-test" },
+  });
+  return payload;
 }
 
 async function read(
@@ -95,12 +87,9 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
   ]);
   assert.partialDeepStrictEqual(properties["code"], { type: "string" });
   assert.equal(tool.inputSchema["additionalProperties"], false);
-  assert.deepEqual(z.array(z.string()).parse(tool.outputSchema?.["required"]).toSorted(), [
-    "asOf",
-
-    "result",
-    "revision",
-  ]);
+  const required = tool.outputSchema?.["required"];
+  assert.ok(Array.isArray(required) && required.every((key: unknown) => typeof key === "string"));
+  assert.deepEqual(required.toSorted(), ["asOf", "result", "revision"]);
 });
 
 await test("a guessed query key gets the supported program form without executing", async () => {

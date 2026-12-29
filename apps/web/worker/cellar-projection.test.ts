@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { createD1Client } from "@chikachow/booze-db";
-import { InitializeResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
+import { DiscoverResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
+import { modernPost } from "../test/mcp.ts";
 import { writeChange } from "./cellar-writer.ts";
 import { cellarWrite } from "../shared/cellar-change.ts";
 import { selectedDatasets } from "../shared/cellar.ts";
@@ -13,7 +14,7 @@ import { cellarReader, type RunProgram } from "./cellar-reader.ts";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 
-function fixture(t: TestContext, version?: string) {
+function fixture(t: TestContext) {
   const db = seededCellar(t);
   const env = { DB: asD1(db), CELLAR_SITE_ID: "personal", CELLAR_OWNER_SUBJECT: "dev:Alice" };
   const run = t.mock.fn<RunProgram>(async (code, data) => {
@@ -40,43 +41,30 @@ function fixture(t: TestContext, version?: string) {
     return z.object({ data: selectedDatasets }).parse(await response.json()).data;
   };
   const rpc = async (method: string, params: object, user = "Alice") =>
-    app.request(
-      "http://localhost/mcp",
-      {
-        method: "POST",
-        headers: {
-          "x-dev-user": user,
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          ...(version === undefined || method === "initialize"
-            ? {}
-            : { "mcp-protocol-version": version }),
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method,
-          params,
-        }),
-      },
-      env,
-    );
+    app.request("http://localhost/mcp", modernPost(method, params, { "x-dev-user": user }), env);
   const mcp = async (args: object, user = "Alice", name = "cellar.read") =>
     rpc("tools/call", { name, arguments: args }, user);
   const call = async (args: object, name = "cellar.read") => {
     const response = await mcp(args, "Alice", name);
     assert.equal(response.status, 200);
-    return z
+    const { resultType, _meta, ...result } = z
       .strictObject({
         jsonrpc: z.literal("2.0"),
         id: z.literal(1),
         result: z.strictObject({
+          resultType: z.string(),
+          _meta: z.unknown(),
           content: z.array(z.strictObject({ type: z.literal("text"), text: z.string() })),
           structuredContent: z.unknown().optional(),
           isError: z.boolean().optional(),
         }),
       })
       .parse(await response.json()).result;
+    assert.equal(resultType, "complete");
+    assert.partialDeepStrictEqual(_meta, {
+      "io.modelcontextprotocol/serverInfo": { name: "booze" },
+    });
+    return result;
   };
   const post = async (body: object, user = "Alice", type = "application/json") =>
     app.request(
@@ -693,18 +681,12 @@ await test("retired forms never disclose program text or create receipts", async
 });
 
 await test("only the authorised owner discovers commands and read-only queries", async (t) => {
-  const version = "2025-06-18";
-  const { rpc, call } = fixture(t, version);
+  const { rpc, call } = fixture(t);
   assert.equal((await rpc("tools/list", {}, "alice")).status, 403);
-  const init = await rpc("initialize", {
-    protocolVersion: version,
-    capabilities: {},
-    clientInfo: { name: "trial", version: "1" },
-  });
+  const discovery = await rpc("server/discover", {});
   const {
-    result: { protocolVersion, instructions, capabilities },
-  } = z.object({ result: InitializeResultSchema }).parse(await init.json());
-  assert.equal(protocolVersion, version);
+    result: { instructions, capabilities },
+  } = z.object({ result: DiscoverResultSchema }).parse(await discovery.json());
   assert.equal(capabilities.tools?.listChanged, false);
   // Keep the complete shared guidance visible during tool selection.
   assert.ok(instructions !== undefined && instructions.length <= 512);
