@@ -9,7 +9,13 @@ import {
 } from "@clerk/react";
 import { useCallback, useState } from "react";
 import { useClerkSession } from "./useClerkSession.ts";
+import { bottleUrl, linkedBottles } from "../shared/bottle-link.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
+
+function bottleReturnUrl() {
+  const ids = linkedBottles(new URL(location.href));
+  return ids ? bottleUrl(location.origin, ids) : null;
+}
 
 function PersonalCellar() {
   const { sessionId, userId, getToken } = useClerkSession();
@@ -64,7 +70,7 @@ function SignedInCellar({ getToken }: { getToken: () => Promise<string | null> }
           >
             Try again
           </button>
-          <SignOutButton redirectUrl={location.origin}>
+          <SignOutButton redirectUrl={bottleReturnUrl() ?? location.origin}>
             <button className="primary">
               {denied === 403 ? "Switch account" : "Sign out and sign in again"}
             </button>
@@ -81,6 +87,7 @@ function SignedInCellar({ getToken }: { getToken: () => Promise<string | null> }
 }
 
 export function CellarSession({ publishableKey }: { publishableKey: string }): React.ReactElement {
+  const redirectUrl = bottleReturnUrl();
   return (
     <ClerkProvider publishableKey={publishableKey}>
       <ClerkLoading>
@@ -105,7 +112,11 @@ export function CellarSession({ publishableKey }: { publishableKey: string }): R
         <p className="personal" role="status">
           Opening sign-in…
         </p>
-        <RedirectToSignIn />
+        {redirectUrl === null ? (
+          <RedirectToSignIn />
+        ) : (
+          <RedirectToSignIn redirectUrl={redirectUrl} />
+        )}
       </Show>
       <Show when="signed-in">
         <PersonalCellar />

@@ -702,3 +702,94 @@ body:has(.bottle-sheet[open]) {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+.cellar-choices,
+.choice-list,
+.choice-details {
+  display: grid;
+  gap: 12px;
+}
+.cellar-choices p,
+.choice-list {
+  margin: 0;
+  padding: 0;
+}
+.choice-list {
+  list-style: none;
+}
+.personal .save-last,
+.choice-place {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.personal .save-last {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.save-last span {
+  border: 1px solid var(--quiet);
+  border-radius: 5px;
+  width: 20px;
+  height: 20px;
+  line-height: 18px;
+}
+.save-last[aria-pressed="true"] span {
+  background: var(--accent);
+  color: var(--paper);
+}
+.personal .choice-list button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  padding: 16px 14px;
+  border-radius: 14px;
+  text-align: left;
+  font-weight: 450;
+}
+.choice-number,
+.choice-title {
+  font:
+    1.25rem/1.2 Georgia,
+    serif;
+}
+.choice-number {
+  align-self: start;
+  font-style: italic;
+}
+.choice-number,
+.choice-reason,
+.choice-details strong {
+  color: var(--accent);
+}
+.choice-details {
+  gap: 5px;
+}
+.choice-reason {
+  margin-top: 5px;
+  font-weight: 650;
+}
+.choice-place svg {
+  flex: none;
+}
+@media (min-width: 800px) {
+  .choice-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 385px) {
+  .personal nav .add-bottles svg {
+    display: none;
+  }
+  .personal nav .add-bottles {
+    padding-inline: 6px;
+  }
+  .personal nav {
+    gap: 4px;
+  }
+}

@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- Compose the cellar screens and shared navigation.
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
@@ -5,6 +6,8 @@ import { inventory, useCellar, useWorkspaceView, type Cellar } from "./useCellar
 import { initialFilters, locationFilter, type Filters } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
 import { Places, Reviews, Stock } from "./CellarStock.tsx";
+import { CellarChoices } from "./CellarChoices.tsx";
+import { linkedBottles } from "../shared/bottle-link.ts";
 import { Photo } from "./CellarLabels.tsx";
 import { CellarIcon } from "./CellarIcon.tsx";
 // oxlint-disable-next-line import/no-unassigned-import -- Isolated entry stylesheet.
@@ -62,8 +65,55 @@ function Verification({ workspace, request }: Pick<Cellar, "workspace" | "reques
   );
 }
 
-const screens = ["Stock", "Photos", "Locations", "Add bottles"] as const;
-type Screen = (typeof screens)[number];
+const screens = ["Stock", "Tonight", "Photos", "Locations", "Add bottles"] as const;
+type Screen = (typeof screens)[number] | "Linked bottles";
+function Navigation({
+  cellar,
+  screen,
+  open,
+  selection,
+}: {
+  cellar: Cellar;
+  screen: Screen;
+  open: (screen: Screen) => void;
+  selection: string[] | null | undefined;
+}) {
+  const { busy, pending } = cellar;
+  return (
+    <>
+      <nav aria-label="Cellar">
+        {screens.map((s) => (
+          <button
+            key={s}
+            className={s === "Add bottles" ? "add-bottles" : undefined}
+            disabled={busy || !!pending || cellar.uploading || cellar.refreshRequired}
+            aria-current={s === screen ? "page" : undefined}
+            onClick={() => {
+              open(s);
+            }}
+          >
+            {s === "Add bottles" && <CellarIcon name="plus" />}
+            {s}
+          </button>
+        ))}
+      </nav>
+      {selection !== undefined &&
+        screen !== "Linked bottles" &&
+        !pending &&
+        !cellar.refreshRequired && (
+          <button
+            disabled={busy || cellar.uploading}
+            onClick={() => {
+              open("Linked bottles");
+            }}
+          >
+            View linked bottles
+          </button>
+        )}
+    </>
+  );
+}
+
 function SaveStatus({
   cellar,
   receipt,
@@ -165,18 +215,37 @@ function choosing(screen: Screen, draft: Draft) {
   );
 }
 
+function choices(
+  screen: Screen,
+  selection: string[] | null | undefined,
+  cellar: Cellar,
+  start: (draft: Draft) => void,
+) {
+  if (screen !== "Tonight" && screen !== "Linked bottles") return null;
+  return (
+    <CellarChoices
+      key={screen}
+      cellar={cellar}
+      start={start}
+      linked={screen === "Tonight" ? undefined : selection}
+    />
+  );
+}
+
 function Browser({ initial, request }: { initial: Workspace; request: typeof fetch }) {
   const cellar = useCellar(initial, request);
   const { draft, workspace, busy, pending, edit } = cellar;
+  const [selection] = useState(() => linkedBottles(new URL(window.location.href)));
   const [linked, setLinked] = useState(() =>
-    new URLSearchParams(window.location.search).get("captureId"),
+    selection === undefined ? new URLSearchParams(window.location.search).get("captureId") : null,
   );
   const [screen, selectScreen] = useState<Screen>(() => {
     if (pending || draft.upload || cellar.refreshRequired) return "Add bottles";
     const rejected = cellar.outcome?.rejectedEdit;
     if (rejected) return rejected.type === "location" ? "Locations" : "Stock";
-    if (linked !== null) return "Photos";
-    return hasDraft(draft) ? "Add bottles" : "Stock";
+    if (selection === undefined && linked !== null) return "Photos";
+    if (hasDraft(draft)) return "Add bottles";
+    return selection === undefined ? "Stock" : "Linked bottles";
   });
   const confirmation = useRef<HTMLDialogElement>(null);
   const [replacement, setReplacement] = useState<Draft>();
@@ -185,6 +254,10 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     cellar.discardEdit();
     if (next !== "Stock" && filters.ids) setFilters(initialFilters);
     selectScreen(next);
+  }
+  function open(next: Screen) {
+    setScreen(next);
+    if (next !== "Add bottles" && cellar.deferred) void cellar.refresh();
   }
   function view(ids: string[]) {
     setFilters({ ...initialFilters, ids: new Set(ids) });
@@ -303,23 +376,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </strong>
         {!cellar.deferred && <span>{cellar.counts.total} in stock</span>}
       </header>
-      <nav aria-label="Cellar">
-        {screens.map((s) => (
-          <button
-            key={s}
-            className={s === "Add bottles" ? "add-bottles" : undefined}
-            disabled={busy || !!pending || cellar.uploading || cellar.refreshRequired}
-            aria-current={s === screen ? "page" : undefined}
-            onClick={() => {
-              setScreen(s);
-              if (s !== "Add bottles" && cellar.deferred) void cellar.refresh();
-            }}
-          >
-            {s === "Add bottles" && <CellarIcon name="plus" />}
-            {s}
-          </button>
-        ))}
-      </nav>
+      <Navigation cellar={cellar} screen={screen} open={open} selection={selection} />
       <div className="heading">
         <h1 ref={heading} tabIndex={-1}>
           {title(screen, draft)}
@@ -382,6 +439,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
           {screen === "Stock" && (
             <Stock cellar={cellar} start={start} filters={filters} setFilters={setFilters} />
           )}
+          {choices(screen, selection, cellar, start)}
           {screen === "Photos" && <Reviews cellar={cellar} start={start} linked={linked} />}
           {screen === "Locations" && (
             <Places

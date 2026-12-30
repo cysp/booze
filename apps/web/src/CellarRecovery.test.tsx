@@ -7,16 +7,24 @@ import { CellarSession } from "./CellarSession.tsx";
 import { fresh, saved } from "./cellar-intake.ts";
 
 const clerk = vi.hoisted(() => ({
+  signedIn: true,
+  redirect: vi.fn<(props: { redirectUrl?: string }) => null>(() => null),
   session: { id: "current", getToken: vi.fn<() => Promise<string | null>>() },
 }));
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }): ReactNode => children,
   Show: ({ when, children }: { when: string; children: ReactNode }): ReactNode =>
-    when === "signed-in" ? children : null,
-  RedirectToSignIn: () => null,
+    (when === "signed-in") === clerk.signedIn ? children : null,
+  RedirectToSignIn: clerk.redirect,
   ClerkLoading: () => null,
   ClerkFailed: () => null,
-  SignOutButton: ({ children }: { children: ReactNode }): ReactNode => children,
+  SignOutButton: ({
+    children,
+    redirectUrl,
+  }: {
+    children: ReactNode;
+    redirectUrl: string;
+  }): ReactNode => <div data-return={redirectUrl}>{children}</div>,
   UserButton: () => null,
   useClerk: () => clerk,
   useAuth: () => ({ sessionId: clerk.session.id, userId: "owner" }),
@@ -85,6 +93,8 @@ beforeAll(() => {
 
 afterEach(() => {
   clerk.session.id = "current";
+  clerk.signedIn = true;
+  window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   sessionStorage.clear();
 });
@@ -522,4 +532,23 @@ it("recovers a reservation even when the bottle has moved outside the location f
   fireEvent.click(screen.getByRole("button", { name: "Reserve" }));
   expect(screen.getByLabelText("Reserve for")).toHaveProperty("value", "");
   expect(send).toHaveBeenCalledTimes(3);
+});
+
+it("keeps only the same-origin bottle selection through sign-in and account switching", async () => {
+  const link = "/?bottles=%5B%22two%22%2C%22one%22%5D";
+  window.history.replaceState(
+    null,
+    "",
+    link + "&redirect_url=https://elsewhere.invalid&note=PRIVATE",
+  );
+  clerk.signedIn = false;
+  const app = render(<CellarSession publishableKey="fixture" />);
+  expect(clerk.redirect.mock.lastCall?.[0].redirectUrl).toBe(location.origin + link);
+  clerk.signedIn = true;
+  clerk.session.getToken.mockResolvedValue("current");
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 403 }));
+  app.rerender(<CellarSession publishableKey="fixture" />);
+  const button = await screen.findByRole("button", { name: "Switch account" });
+  expect(button.parentElement?.dataset["return"]).toBe(location.origin + link);
+  expect(screen.queryByRole("navigation")).toBeNull();
 });
