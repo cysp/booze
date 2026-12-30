@@ -64,14 +64,19 @@ function ChoiceControls({
   );
 }
 
+type Filters = { saveLast: boolean; all: boolean };
 export function CellarChoices({
   cellar,
   start,
   linked,
+  filters: { saveLast, all },
+  change,
 }: {
   cellar: Cellar;
   start: (draft: Draft) => void;
   linked: string[] | null | undefined;
+  filters: Filters;
+  change: (next: Filters) => void;
 }): React.ReactElement {
   const { data, revision } = cellar.workspace;
   const [selected, select] = useState(() => {
@@ -81,8 +86,6 @@ export function CellarChoices({
     if (edit && (linked === undefined || linked?.includes(edit.id) === true)) return edit.id;
     return linked?.length === 1 ? linked[0] : null;
   });
-  const [saveLast, save] = useState(false);
-  const [all, showAll] = useState(false);
   const year = cellarYear(new Date());
   const choices = useMemo(
     () => (linked === undefined ? tonight(data, year, saveLast, cellar.catalogue) : []),
@@ -127,8 +130,7 @@ export function CellarChoices({
         empty={ids.length === 0}
         saveLast={saveLast}
         toggle={() => {
-          save(!saveLast);
-          showAll(false);
+          change({ saveLast: !saveLast, all: false });
         }}
       />
       <ol className="choice-list">
@@ -168,7 +170,7 @@ export function CellarChoices({
         <button
           aria-expanded={all}
           onClick={() => {
-            showAll(!all);
+            change({ saveLast, all: !all });
           }}
         >
           {all ? "Show top three" : "See other choices (" + (choices.length - 3) + ")"}

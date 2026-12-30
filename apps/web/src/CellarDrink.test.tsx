@@ -4,7 +4,7 @@ import { cellarCommand, type CommandInput } from "../shared/cellar-command.ts";
 import { savedCommand } from "./test/command.ts";
 import { bottleHistory, history } from "../shared/cellar-history.ts";
 import { CellarBrowser } from "./CellarBrowser.tsx";
-import type { Bottle } from "./cellar-intake.ts";
+import { fresh, setAll, type Bottle } from "./cellar-intake.ts";
 
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function () {
@@ -447,9 +447,94 @@ test("a truncated link never opens a partial selection", async () => {
   expect(writes).toEqual([]);
 });
 
-test.each(["Tonight", "Linked bottles"])(
-  "%s reopens the exact rejected edit after an interrupted refresh",
-  async (screenName) => {
+test("a delayed handoff waits for current stock and keeps the draft through a failed read", async () => {
+  const { send, writes, state } = fixture();
+  const draft = setAll(fresh(), "shelf");
+  sessionStorage.setItem(
+    "booze:cellar:3:drink",
+    JSON.stringify({ draft, revision: state.revision }),
+  );
+  openLink(chosen);
+  let reads = 0;
+  const request: typeof fetch = async (url, init) => {
+    reads += 1;
+    if (reads === 2) throw new Error("Offline");
+    if (reads === 1) return send(url, init);
+    return Response.json({
+      scope: "drink",
+      revision: "changed",
+      data: {
+        bottles: [{ ...bottle(chosen), reserved: true }],
+        locations: [{ id: "shelf", name: "Fridge" }],
+        beverages: [{ id: "wine", name: "Arneis", details: null }],
+        assessments: [],
+      },
+    });
+  };
+  render(<CellarBrowser request={request} />);
+  await click("View linked bottles");
+  await screen.findByRole("button", { name: "Refresh cellar" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await click("Refresh cellar");
+  const sheet = await screen.findByRole("dialog");
+  expect(sheet.textContent).toMatch(/Fridge.*Reserved/u);
+  expect(screen.getByRole("button", { name: "Drink" }).matches(":disabled")).toBe(true);
+  await click("Close");
+  await click("Add bottles");
+  screen.getByRole("option", { name: "Fridge", selected: true });
+  expect(writes).toHaveLength(0);
+});
+
+test.each([false, true])(
+  "Tonight keeps Save my last bottles after Drink (interrupted refresh %s)",
+  async (interrupted) => {
+    const { send, state, writes } = fixture();
+    state.failRefresh = interrupted;
+    const request: typeof fetch = async (url, init) => {
+      const res = await send(url, init);
+      if (init?.method === "POST") return res;
+      return Response.json({
+        scope: "drink",
+        revision: state.revision,
+        data: {
+          bottles: [
+            bottle("first"),
+            ...(state.departure ? [] : [{ ...bottle(chosen), opened: true }]),
+            { ...bottle("last"), beverageId: "red" },
+          ],
+          locations: [{ id: "shelf", name: "Garage" }],
+          beverages: [
+            { id: "wine", name: "Arneis", details: null },
+            { id: "red", name: "Barolo", details: null },
+          ],
+          assessments: [],
+        },
+      });
+    };
+    render(<CellarBrowser request={request} />);
+    await click("Tonight");
+    await click("Save my last bottles");
+    expect(screen.queryByText("Barolo")).toBeNull();
+    await click(/Arneis/u);
+    await click("Drink");
+    if (interrupted) {
+      await screen.findByRole("button", { name: "Refresh cellar" });
+      state.failRefresh = false;
+      await click("Refresh cellar");
+    }
+    await screen.findByText(/No choices with another bottle/u);
+    screen.getByRole("button", { name: "Save my last bottles", pressed: true });
+    expect(writes.map((w) => w.changes[0]?.target)).toEqual([{ bottleIds: [chosen] }]);
+  },
+);
+
+test.each([
+  ["Tonight", "Refresh cellar"],
+  ["Tonight", "Tonight"],
+  ["Linked bottles", "Refresh cellar"],
+])(
+  "%s reopens the exact rejected edit after an interrupted refresh via %s",
+  async (screenName, retry) => {
     const { send, state, writes } = fixture();
     let offline = false;
     if (screenName === "Linked bottles") openLink("second", "first");
@@ -467,7 +552,8 @@ test.each(["Tonight", "Linked bottles"])(
     await click("Confirm reservation");
     await screen.findByRole("button", { name: "Refresh cellar" });
     offline = false;
-    await click("Refresh cellar");
+    expect(screen.getByRole("button", { name: "Stock" }).matches(":disabled")).toBe(true);
+    await click(retry);
     expect(await screen.findByLabelText("Reserve for")).toHaveProperty("value", "Sunday dinner");
     await click("Cancel");
     screen.getByText("Bottle ID · " + (screenName === "Tonight" ? "first" : "second"));
