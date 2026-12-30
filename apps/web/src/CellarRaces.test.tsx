@@ -459,6 +459,46 @@ test("a different link never replaces a temporary photo-only draft on arrival", 
   }
 });
 
+test.each([
+  ["View linked bottles", "Add more"],
+  ["Tonight", "Correct identity"],
+])("%s protects temporary photos after Use for addition", async (view, action) => {
+  const captureId = crypto.randomUUID();
+  const photos = { captureId, temporary: true, evidenceIds: [captureId], version: captureId };
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({ revision: "registration", draft: { ...fresh(), find: true, ...photos } }),
+  );
+  const before = window.location.href;
+  window.history.replaceState(null, "", "/?bottles=%5B%22chosen%22%5D");
+  try {
+    render(
+      <CellarBrowser
+        request={async (url) =>
+          url === "/api/cellar?workspace=1"
+            ? Response.json(stock("wine"))
+            : Response.json({
+                scope: "races",
+                revision: "registration",
+                result: { ...photos, corrections: [], requiresSelection: false, reading: null },
+              })
+        }
+      />,
+    );
+    fireEvent.click(await screen.findByText("Use for addition"));
+    fireEvent.click(await screen.findByText(view));
+    if (view === "Tonight") fireEvent.click(await screen.findByText("Arneis"));
+    fireEvent.click(await screen.findByText(action));
+    expect(saved.parse(JSON.parse(sessionStorage.getItem(key) ?? "null")).draft).toMatchObject({
+      ...photos,
+      find: false,
+    });
+    screen.getByRole("dialog", { name: "Replace your draft?" });
+  } finally {
+    window.history.replaceState(null, "", before);
+  }
+});
+
 test("resolve an interrupted retake before checking which photos are current", async () => {
   const captureId = crypto.randomUUID();
   const latest = crypto.randomUUID();
