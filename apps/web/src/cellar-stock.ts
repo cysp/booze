@@ -1,5 +1,9 @@
-import { type Beverage, type Bottle, type Workspace, catalogueDisplay } from "./cellar-intake.ts";
+import type { Beverage, Bottle, Workspace } from "./cellar-intake.ts";
+import { catalogueDisplay, locationNames } from "../shared/cellar-catalogue.ts";
+import { windowIndex } from "../shared/cellar-tonight.ts";
 import { stockSearch } from "../shared/cellar-search.ts";
+
+export { locationNames };
 
 type Data = Workspace["data"];
 export const initialFilters = {
@@ -22,35 +26,6 @@ export type StockGroup = {
   reserved: number;
   opened: number;
 };
-
-function windowIndex(assessments: Data["assessments"]) {
-  const index = {
-    beverage: new Map<string, Set<string>>(),
-    bottle: new Map<string, Set<string>>(),
-  };
-  for (const { current, drinkingWindow, subject } of assessments) {
-    if (!current || !drinkingWindow) continue;
-    const { fromYear, toYear } = drinkingWindow;
-    if (fromYear === null && toYear === null) continue;
-    const label =
-      fromYear === null
-        ? "Drink by " + toYear
-        : toYear === null
-          ? "Drink from " + fromYear
-          : fromYear === toYear
-            ? "Drink in " + fromYear
-            : "Drink " + fromYear + "–" + toYear;
-    const windows = index[subject.type].get(subject.id) ?? new Set<string>();
-    windows.add(label);
-    index[subject.type].set(subject.id, windows);
-  }
-  return (b: Bottle) => [
-    ...new Set([
-      ...(index.beverage.get(b.beverageId ?? "") ?? []),
-      ...(index.bottle.get(b.id) ?? []),
-    ]),
-  ];
-}
 
 function visible(b: Bottle, availability: string, exact: boolean) {
   if (exact && availability === "") return true;
@@ -75,27 +50,6 @@ export function locationLabel(filter: string, locations: Map<string, string>): s
   return filter.startsWith(locationPrefix)
     ? locations.get(filter.slice(locationPrefix.length))
     : undefined;
-}
-
-// A matching location name alone cannot identify a destination.
-export function locationNames(locations: Data["locations"]): Map<string, string> {
-  const labels = new Map<string, string>();
-  const names = Map.groupBy(locations, (l) => l.name);
-  for (const [name, duplicates] of names) {
-    let suffix = 1;
-    for (const location of duplicates) {
-      let label = name;
-      if (duplicates.length > 1 || name === "Unplaced") {
-        // A name like "Rack (1)" may already have been entered by the owner.
-        do {
-          label = name + " (" + suffix + ")";
-          suffix += 1;
-        } while (names.has(label));
-      }
-      labels.set(location.id, label);
-    }
-  }
-  return labels;
 }
 
 function stockFilter(bottles: Bottle[], filters: Filters) {
@@ -145,7 +99,8 @@ export function stock(
   const beverages = new Map(data.beverages.map((v) => [v.id, v]));
   const locations = locationNames(data.locations);
   const groups = new Map<string, StockGroup>();
-  const windows = windowIndex(data.assessments);
+  const index = windowIndex(data.assessments);
+  const windows = (b: Bottle) => index(b).map((w) => w.label);
   const matches = stockFilter(data.bottles, filters);
   let count = 0;
   let inStock = 0;

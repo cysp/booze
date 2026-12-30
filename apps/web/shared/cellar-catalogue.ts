@@ -93,3 +93,93 @@ export function stockTitle(
     sortBy: clean(producer ?? name).toLowerCase(),
   };
 }
+
+export const identityLabels = {
+  choose: "Choose a beverage",
+  unidentified: "Unidentified",
+  describe: "Describe a new beverage",
+  unavailable: "Unavailable beverage",
+};
+
+// Resolve collisions against the entire catalogue, never a filtered subset.
+export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
+  const styles = makerStyles(beverages);
+  const entries = beverages.map((v) => ({ v, title: title(v, styles), ...stockTitle(v, styles) }));
+  type Entry = (typeof entries)[number];
+  // Stock folds a vintage into the name and puts makers on a separate line.
+  function keys(entry: Entry) {
+    return [
+      "choice " + entry.title,
+      "stock " + entry.name + (entry.maker ? " " + entry.maker + " ·" : ""),
+    ].map((text) => clean(text).replaceAll(/\s+/gu, " "));
+  }
+  function collisions() {
+    const used = new Map<string, Entry | null>([
+      ...Object.values(identityLabels).map((text) => ["choice " + text, null] as const),
+      ["stock " + identityLabels.unidentified, null],
+    ]);
+    const matches = new Set<Entry>();
+    for (const entry of entries) {
+      for (const key of keys(entry)) {
+        const prior = used.get(key);
+        if (prior) matches.add(prior);
+        if (prior !== undefined) matches.add(entry);
+        used.set(key, entry);
+      }
+    }
+    return { used, matches };
+  }
+  function append(entry: Entry, text: string) {
+    return {
+      ...entry,
+      title: entry.title + " · " + text,
+      maker: [entry.maker, text].filter(Boolean).join(" · "),
+    };
+  }
+  for (const entry of collisions().matches) {
+    const details = entry.v.details;
+    const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
+      .filter(Boolean)
+      .join(" · ");
+    if (extra) Object.assign(entry, append(entry, extra));
+  }
+  const { used, matches } = collisions();
+  for (const entry of matches) {
+    const id = "Catalogue " + entry.v.id;
+    let candidate = append(entry, id);
+    // A literal title or maker can already contain the generated suffix.
+    let suffix = 1;
+    while (keys(candidate).some((key) => used.has(key))) {
+      candidate = append(entry, id + " (" + suffix + ")");
+      suffix += 1;
+    }
+    Object.assign(entry, candidate);
+    for (const key of keys(entry)) used.set(key, entry);
+  }
+  return new Map(entries.map((entry) => [entry.v.id, entry]));
+}
+export type CatalogueDisplay = ReadonlyMap<
+  string,
+  { v: Beverage; title: string; name: string; maker: string; sortBy: string }
+>;
+
+// A matching location name alone cannot identify a destination.
+export function locationNames(locations: CellarData["locations"]): Map<string, string> {
+  const labels = new Map<string, string>();
+  const names = Map.groupBy(locations, (l) => l.name);
+  for (const [name, duplicates] of names) {
+    let suffix = 1;
+    for (const location of duplicates) {
+      let label = name;
+      if (duplicates.length > 1 || name === "Unplaced") {
+        // A name like "Rack (1)" may already have been entered by the owner.
+        do {
+          label = name + " (" + suffix + ")";
+          suffix += 1;
+        } while (names.has(label));
+      }
+      labels.set(location.id, label);
+    }
+  }
+  return labels;
+}
