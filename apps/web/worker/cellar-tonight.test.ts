@@ -133,6 +133,8 @@ await test("Tonight keeps agreed deadlines, partial evidence and expired estimat
     "conflict",
     "starts",
     "incompatible",
+    "contradiction",
+    "mixed",
   ];
   const stock = {
     beverages: ids.map((id) => ({ id, name: id, details: null })),
@@ -153,6 +155,12 @@ await test("Tonight keeps agreed deadlines, partial evidence and expired estimat
       windowFor("starts", 2023, 2029),
       windowFor("incompatible", null, 2020),
       windowFor("incompatible", 2025, null),
+      windowFor("contradiction", null, 2018),
+      windowFor("contradiction", null, 2019),
+      windowFor("contradiction", 2025, null),
+      windowFor("mixed", null, 2018),
+      windowFor("mixed", null, 2019),
+      windowFor("mixed", 2015, null),
     ],
   };
   const picks = tonight(stock, 2026);
@@ -164,11 +172,36 @@ await test("Tonight keeps agreed deadlines, partial evidence and expired estimat
       ["starts", "Window ends in 2029 · Start years differ"],
       ["unknown", "No recorded window"],
       ["conflict", "Windows disagree · End years 2025–2028"],
+      ["contradiction", "Windows disagree · Start in 2025 after end years 2018–2019"],
       ["incompatible", "Windows disagree · Start in 2025 after last end in 2020"],
+      ["mixed", "Windows disagree · Recorded end years 2018–2019 have passed"],
       ["passed", "Windows disagree · All ended in 2018–2019"],
     ],
   );
   assert.deepEqual(tonight({ ...stock, assessments: stock.assessments.toReversed() }, 2026), picks);
+});
+
+await test("physical markings include distinct lots and instances, excluding trade items", () => {
+  for (const lot of [undefined, "A3"]) {
+    const stock = {
+      beverages: [{ id: "wine", name: "Arneis", details: null }],
+      bottles: [
+        bottle("wine", {
+          details: {
+            lot,
+            identifiers: [
+              { scheme: "batch", scope: "lot", value: "A3" },
+              { scheme: "GTIN", scope: "tradeItem", value: "common" },
+              { scheme: "serial", scope: "instance", value: "X-17" },
+            ],
+          },
+        }),
+      ],
+      assessments: [],
+      locations: [],
+    };
+    assert.equal(tonight(stock, 2026)[0]?.markings, "Lot A3 · X-17");
+  }
 });
 
 await test("links preserve opaque IDs and reject duplicates, truncation, mixed intents and overflows", () => {

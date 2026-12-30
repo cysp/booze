@@ -64,17 +64,23 @@ function assess(windows: Window[], year: number) {
     };
   }
   const end = Math.max(...ends);
+  const years = Math.min(...ends) + "–" + end;
   const start = Math.max(...starts);
-  if (start > end)
+  if (start > end) {
+    const deadline = ends.size === 1 ? "last end in " + end : "end years " + years;
     return {
       rank: 3,
       end: 0,
-      window: "Windows disagree · Start in " + start + " after last end in " + end,
+      window: "Windows disagree · Start in " + start + " after " + deadline,
     };
+  }
   if (ends.size > 1) {
-    const years = Math.min(...ends) + "–" + end;
-    if (end < year && windows.every((w) => w.toYear !== null))
-      return { rank: 4, end: -end, window: "Windows disagree · All ended in " + years };
+    if (end < year) {
+      const past = windows.every((w) => w.toYear !== null)
+        ? "All ended in " + years
+        : "Recorded end years " + years + " have passed";
+      return { rank: 4, end: -end, window: "Windows disagree · " + past };
+    }
     return { rank: 3, end: 0, window: "Windows disagree · End years " + years };
   }
   const difference = starts.size > 1 ? " · Start years differ" : "";
