@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { cellarCommand, type CommandInput } from "../shared/cellar-command.ts";
 import { savedCommand } from "./test/command.ts";
@@ -198,6 +198,26 @@ async function timeline(entries: object[]) {
   await click("Show history");
   return (await screen.findAllByRole("listitem")).map((li) => li.textContent);
 }
+test("a changed history revision asks for review on the same refreshed bottle only", async () => {
+  const { send, state } = fixture();
+  openLink(chosen, "first");
+  render(
+    <CellarBrowser
+      request={async (url) => {
+        if (url !== "/api/cellar?bottleId=second") return send(url);
+        state.revision = "changed";
+        return Response.json({ revision: state.revision, entries: [] });
+      }}
+    />,
+  );
+  await click(/^1.*Arneis/u);
+  await click("Show history");
+  const notice = await screen.findByText(/Review this bottle before viewing history/u);
+  expect(screen.getByRole("dialog").contains(notice)).toBe(true);
+  await click("Close");
+  await click(/^2.*Arneis/u);
+  expect(screen.queryByText(/Review this bottle before viewing history/u)).toBeNull();
+});
 test("history separates recorded dates from corrected departures and reversing a void", async () => {
   const gift = { outcome: "gift", occurredOn: "2025-01-02" };
   const sale = { outcome: "sale" };
@@ -471,6 +491,90 @@ test("ordered handoff accounts for each bottle and refuses a mismatched revision
   await click("Close");
   await click(/Fridge/u);
   screen.getByText("Bottle ID · moved");
+});
+
+test.each(["offline", "newer"])(
+  "linked lookup (%s) protects the rejected edit until the selection agrees",
+  async (failure) => {
+    const { send, state, writes } = fixture();
+    openLink("first", chosen);
+    let retry = false;
+    render(
+      <CellarBrowser
+        request={async (url, init) => {
+          if (typeof url === "string" && url.includes("exactId") && !retry) {
+            if (failure === "offline") throw new Error("Offline");
+            state.revision = "reserved";
+          }
+          if (state.revision === "reserved")
+            return Response.json({
+              scope: "drink",
+              revision: state.revision,
+              data: {
+                bottles: [{ ...bottle("first"), reserved: true }],
+                beverages: [{ id: "wine", name: "Arneis", details: null }],
+                locations: [{ id: "shelf", name: "Garage" }],
+                assessments: [],
+              },
+            });
+          return send(url, init);
+        }}
+      />,
+    );
+    await click(/^1.*Arneis/u);
+    await click("Reserve");
+    fireEvent.change(screen.getByLabelText("Reserve for"), { target: { value: "Dinner" } });
+    state.revision = "other";
+    state.departure = "other";
+    await click("Confirm reservation");
+    await screen.findByText(/Could not confirm these bottles/u);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.getByRole("button", { name: "Stock" }).matches(":disabled")).toBe(true);
+    screen.getByRole("button", { name: "Discard edit" });
+    retry = true;
+    await click("Retry");
+    const sheet = await screen.findByRole("dialog");
+    expect(sheet.textContent).toContain("Linked bottle 1 of 2");
+    if (failure === "offline") {
+      expect(screen.getByLabelText("Reserve for")).toHaveProperty("value", "Dinner");
+      await click("Cancel");
+    } else {
+      expect(screen.queryByLabelText("Reserve for")).toBeNull();
+      expect(screen.getByRole("button", { name: "Drink" }).matches(":disabled")).toBe(true);
+    }
+    await click("Close");
+    expect(screen.getByRole("button", { name: "Stock" }).matches(":disabled")).toBe(false);
+    expect(writes).toHaveLength(1);
+  },
+);
+
+test("Escape cannot discard a rejected reservation while its refresh is in flight", async () => {
+  const { send, state, writes } = fixture();
+  const refresh = Promise.withResolvers<Response>();
+  render(
+    <CellarBrowser
+      request={async (url, init) =>
+        writes.length === 1 && init?.body === undefined ? refresh.promise : send(url, init)
+      }
+    />,
+  );
+  await click("Tonight");
+  await click(/Arneis/u);
+  await click("Reserve");
+  fireEvent.change(screen.getByLabelText("Reserve for"), { target: { value: "Dinner" } });
+  state.revision = "other";
+  await click("Confirm reservation");
+  await screen.findByText(/Nothing saved/u);
+  const cancel = new Event("cancel", { cancelable: true });
+  fireEvent(screen.getByRole("dialog"), cancel);
+  await act(async () => {
+    refresh.resolve(new Response(null, { status: 503 }));
+  });
+  await screen.findByRole("button", { name: "Discard edit" });
+  expect(cancel.defaultPrevented).toBe(true);
+  await click("Discard edit");
+  expect(screen.getByRole("button", { name: "Stock" }).matches(":disabled")).toBe(false);
 });
 
 test("a truncated link never opens a partial selection", async () => {

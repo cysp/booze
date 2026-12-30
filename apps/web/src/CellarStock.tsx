@@ -299,6 +299,7 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
   async function load() {
     pending.current?.abort();
     setNotice("");
+    cellar.setChangedHistory(undefined);
     const check = new AbortController();
     pending.current = check;
     try {
@@ -312,9 +313,8 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
       if (check.signal.aborted) return;
       if (history.revision !== cellar.workspace.revision) {
         setRows(undefined);
+        cellar.setChangedHistory(id);
         await cellar.refresh();
-        if (!check.signal.aborted)
-          setNotice("Cellar changed. Review this bottle before viewing history.");
         return;
       }
       setRows(history.entries);
@@ -332,6 +332,9 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
         Show history
       </button>
       {notice && <p role="status">{notice}</p>}
+      {cellar.changedHistory === id && !cellar.busy && (
+        <p role="status">Cellar changed. Review this bottle before viewing history.</p>
+      )}
       {rows && (
         <ol>
           {rows.map((r, i) => (
@@ -469,7 +472,10 @@ export function BottleSheet({
       className="bottle-sheet"
       aria-labelledby="bottle-name bottle-release"
       aria-describedby="bottle-description"
-      onCancel={close}
+      onCancel={(event) => {
+        if (cellar.busy) event.preventDefault();
+        else close();
+      }}
     >
       <div className="bottle-heading">
         <button className="close-bottle" onClick={close}>
