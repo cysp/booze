@@ -73,25 +73,30 @@ function Verification({ workspace, request }: Pick<Cellar, "workspace" | "reques
 
 const screens = ["Stock", "Tonight", "Photos", "Locations", "Add bottles"] as const;
 type Screen = (typeof screens)[number] | "Linked bottles";
-function interruptedEdit(cellar: Cellar) {
+
+// A mixed link may still need a second read after Stock refreshes. Keep
+// the rejected form until the owner can review it or explicitly discard it.
+function interruptedEdit(cellar: Cellar, screen: Screen) {
   const edit = cellar.outcome?.rejectedEdit;
-  return cellar.refreshFailed && (edit?.type === "location" || rejectedBottle(edit) !== null);
+  if (edit?.type === "location") return cellar.refreshFailed;
+  return (cellar.refreshFailed || screen === "Linked bottles") && rejectedBottle(edit) !== null;
 }
 
 function Navigation({
   cellar,
+  recovering,
   screen,
   open,
   selection,
 }: {
   cellar: Cellar;
+  recovering: boolean;
   screen: Screen;
   open: (screen: Screen) => Promise<void>;
   selection: string[] | null | undefined;
 }) {
   const { busy, pending } = cellar;
   const blocked = busy || !!pending || cellar.uploading || cellar.refreshRequired;
-  const recovering = interruptedEdit(cellar);
   return (
     <>
       <nav aria-label="Cellar">
@@ -129,11 +134,13 @@ function Navigation({
 
 function SaveStatus({
   cellar,
+  recovering,
   receipt,
   view,
   openStock,
 }: {
   cellar: Cellar;
+  recovering: boolean;
   receipt: React.Ref<HTMLDivElement>;
   view: (ids: string[]) => void;
   openStock: () => void;
@@ -213,7 +220,7 @@ function SaveStatus({
           Refresh cellar
         </button>
       )}
-      {interruptedEdit(cellar) && (
+      {recovering && (
         <button disabled={busy} onClick={cellar.discardEdit}>
           Discard edit
         </button>
@@ -258,6 +265,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
   const [replacement, setReplacement] = useState<Draft>();
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [tonight, setTonight] = useState({ saveLast: false, all: false });
+  const recovering = interruptedEdit(cellar, screen);
   function setScreen(next: Screen) {
     cellar.discardEdit();
     if (next !== "Stock" && filters.ids) setFilters(initialFilters);
@@ -348,7 +356,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
     );
   }
   function headingAction() {
-    if (pending || cellar.refreshRequired || interruptedEdit(cellar)) return null;
+    if (pending || cellar.refreshRequired || recovering) return null;
     if (screen === "Stock")
       return (
         <button className="find-stock" disabled={busy} onClick={find}>
@@ -400,7 +408,13 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
         </strong>
         {!cellar.deferred && <span>{cellar.counts.total} in stock</span>}
       </header>
-      <Navigation cellar={cellar} screen={screen} open={open} selection={selection} />
+      <Navigation
+        cellar={cellar}
+        recovering={recovering}
+        screen={screen}
+        open={open}
+        selection={selection}
+      />
       <div className="heading">
         <h1 ref={heading} tabIndex={-1}>
           {title(screen, draft)}
@@ -409,6 +423,7 @@ function Browser({ initial, request }: { initial: Workspace; request: typeof fet
       </div>
       <SaveStatus
         cellar={cellar}
+        recovering={recovering}
         receipt={receipt}
         view={view}
         openStock={() => {

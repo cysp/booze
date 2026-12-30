@@ -68,15 +68,22 @@ export async function exerciseTonight(
     code: '({currentStock})=>({viewBottleIds:["five","one","three"].filter(id=>currentStock.some(b=>b.id===id))})',
   });
   const single = await read({ dataset: "bottles", id: "one" });
+  await page.goto(selection.link);
+  await expect(titles).toHaveText(["Chablis", "Arneis", "Barolo"]);
+  await button("Stock").click();
   await db.batch([
     db.prepare("UPDATE cellar_bottles SET location_id=null,status='consumed' WHERE id='one'"),
     db.prepare("UPDATE cellar_bottles SET reserved_for='private' WHERE id='three'"),
     db.prepare("UPDATE cellar_bottles SET position='Rear' WHERE id='five'"),
   ]);
-  await page.goto(selection.link);
+  await button("View linked bottles").click();
   await expect(titles).toHaveText(["Chablis", "Arneis", "Barolo"]);
   await expect(page.locator(".choice-place")).toHaveText([/Rear/u, /Consumed/u, /Reserved/u]);
   await accessible(page);
+  await page.locator(".choice-list button").nth(1).click();
+  await expect(page.getByRole("dialog")).toContainText("Linked bottle 2 of 3");
+  await expect(page.getByRole("dialog")).toContainText("Bottle ID · one");
+  await button("Close").click();
   await page.goto(single.link);
   await expect(page.getByRole("dialog")).toContainText("Consumed");
   await expect(page.getByRole("dialog")).toContainText("Bottle ID · one");

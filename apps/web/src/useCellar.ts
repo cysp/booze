@@ -277,11 +277,10 @@ export function rejectedBottle(
 }
 function rejectionOutcome(
   problem: z.infer<typeof rejection>,
-  write: Submission,
+  action: CellarAction | undefined,
   beveragesSaved: boolean,
 ): NonNullable<Session["outcome"]> {
   const { error, index, limit, member } = problem;
-  const action = editableAction(write);
   if (
     action?.type === "bottle" &&
     action.kind === "update" &&
@@ -417,6 +416,9 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   );
   const [session, setSession] = useState(() => atRevision(restore(initial, key), initial.revision));
   const [message, setMessage] = useState(session.outcome?.message ?? "");
+  // A changed revision remounts the sheet. Keep this warning scoped to the
+  // requested bottle without displacing any save receipt.
+  const [changedHistory, setChangedHistory] = useState<string>();
   const refreshRequired = session.draft.refreshRequired === true;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -453,23 +455,19 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
   function recordOutcome(
     next: Session,
     outcome: NonNullable<Session["outcome"]>,
-    write?: Submission,
+    action?: CellarAction,
   ) {
     // Only the targeted sheet may display a stock edit's outcome. Keep a
     // description for Undo before the consumed bottle leaves the workspace.
-    if (write) {
-      const action = editableAction(write);
-      if (action?.type === "bottle" && action.kind === "update" && action.ids.length === 1)
-        outcome.bottleId = action.ids[0];
-      const undo = outcome.undo;
-      if (undo) {
-        const b = workspace.data.bottles.find((item) => item.id === undo.id);
-        if (b) {
-          const title = catalogue.get(b.beverageId ?? "")?.title ?? "Unidentified";
-          const place =
-            locationNames(workspace.data.locations).get(b.locationId ?? "") ?? "Unplaced";
-          undo.label = title + " · " + bottleSummary(b, place);
-        }
+    if (action?.type === "bottle" && action.kind === "update" && action.ids.length === 1)
+      outcome.bottleId = action.ids[0];
+    const undo = outcome.undo;
+    if (undo) {
+      const b = workspace.data.bottles.find((item) => item.id === undo.id);
+      if (b) {
+        const title = catalogue.get(b.beverageId ?? "")?.title ?? "Unidentified";
+        const place = locationNames(workspace.data.locations).get(b.locationId ?? "") ?? "Unplaced";
+        undo.label = title + " · " + bottleSummary(b, place);
       }
     }
     // Sign-in can fail on the refresh after a definitive reply. Keep the
@@ -610,6 +608,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     }
     const problem = await rejectedWrite(response);
     const { error } = problem;
+    const action = reset ? undefined : editableAction(write);
     recordOutcome(
       {
         ...session,
@@ -617,12 +616,12 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
         draft: reset && error !== "limit" ? { ...draft, refreshRequired: true } : draft,
       },
       {
-        ...rejectionOutcome(problem, write, reset && draft.beveragesSaved === true),
+        ...rejectionOutcome(problem, action, reset && draft.beveragesSaved === true),
         // Keep only the editable action with the owner-scoped message.
         // A definitive conflict never reuses its previous request key.
-        rejectedEdit: !reset && error === "stale" ? editableAction(write) : undefined,
+        rejectedEdit: error === "stale" ? action : undefined,
       },
-      reset ? undefined : write,
+      action,
     );
     if (error === "limit") return;
     if (reset) await refreshRejected();
@@ -654,7 +653,7 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
           draft: remaining ?? (reset ? fresh(draft.location) : draft),
         },
         outcome,
-        reset ? undefined : write,
+        reset ? undefined : editableAction(write),
       );
       if (reset && !pending && isRepeat(write)) {
         setRefreshState("deferred");
@@ -913,11 +912,14 @@ export function useCellar(initial: Workspace, request: typeof fetch): Cellar {
     draft,
     pending,
     discardEdit: () => {
+      setChangedHistory(undefined);
       const saved = current.current;
       if (saved.outcome?.rejectedEdit)
         persist(saved, { ...saved.outcome, rejectedEdit: undefined });
     },
     busy,
+    changedHistory,
+    setChangedHistory,
     uploading,
     previews,
     outcome: session.outcome,
@@ -955,6 +957,8 @@ export type Cellar = {
   pending: Session["pending"];
   discardEdit: () => void;
   busy: boolean;
+  changedHistory: string | undefined;
+  setChangedHistory: (id: string | undefined) => void;
   uploading: boolean;
   previews: string[];
   outcome: Session["outcome"];
