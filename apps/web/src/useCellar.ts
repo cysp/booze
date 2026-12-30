@@ -1,4 +1,9 @@
-import { locationNames, stockCounts } from "./cellar-stock.ts";
+import {
+  catalogueDisplay,
+  locationNames,
+  type CatalogueDisplay,
+} from "../shared/cellar-catalogue.ts";
+import { stockCounts } from "./cellar-stock.ts";
 import { confirmCommand, describeReceipt } from "./cellar-receipt.ts";
 import { maximumActions, writeReceipt, type CellarAction } from "../shared/cellar-change.ts";
 import { uploadReceipt } from "../shared/cellar-capture.ts";
@@ -14,8 +19,6 @@ import {
   bottleSummary,
   fresh,
   hasDraft,
-  catalogueDisplay,
-  type CatalogueDisplay,
   restore,
   resumed,
   reopen,

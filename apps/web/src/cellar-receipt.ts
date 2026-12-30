@@ -10,7 +10,7 @@ import {
   type CellarCommand,
   type CommandReceipt,
 } from "../shared/cellar-command.ts";
-import { locationNames } from "./cellar-stock.ts";
+import { locationNames } from "../shared/cellar-catalogue.ts";
 import { actionSize, type WriteReceipt } from "../shared/cellar-change.ts";
 
 // A malformed or incomplete receipt is an uncertain outcome. Keep the original

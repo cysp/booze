@@ -1,4 +1,4 @@
-import { clean, makerStyles, stockTitle, title } from "../shared/cellar-catalogue.ts";
+import { identityLabels, type CatalogueDisplay } from "../shared/cellar-catalogue.ts";
 import { canonicalAdditionInput } from "../shared/addition-operation.ts";
 import { z } from "zod";
 import { cellarDatasets, type CellarData } from "../shared/cellar.ts";
@@ -174,75 +174,6 @@ function release(g: Allocation) {
   };
   return { name: g.name.trim(), ...(Object.keys(details).length > 0 ? { details } : {}) };
 }
-export const identityLabels = {
-  choose: "Choose a beverage",
-  unidentified: "Unidentified",
-  describe: "Describe a new beverage",
-  unavailable: "Unavailable beverage",
-};
-
-// Resolve collisions against the entire catalogue, never a filtered subset.
-export function catalogueDisplay(beverages: Beverage[]): CatalogueDisplay {
-  const styles = makerStyles(beverages);
-  const entries = beverages.map((v) => ({ v, title: title(v, styles), ...stockTitle(v, styles) }));
-  type Entry = (typeof entries)[number];
-  // Stock folds a vintage into the name and puts makers on a separate line.
-  function keys(entry: Entry) {
-    return [
-      "choice " + entry.title,
-      "stock " + entry.name + (entry.maker ? " " + entry.maker + " ·" : ""),
-    ].map((text) => clean(text).replaceAll(/\s+/gu, " "));
-  }
-  function collisions() {
-    const used = new Map<string, Entry | null>([
-      ...Object.values(identityLabels).map((text) => ["choice " + text, null] as const),
-      ["stock " + identityLabels.unidentified, null],
-    ]);
-    const matches = new Set<Entry>();
-    for (const entry of entries) {
-      for (const key of keys(entry)) {
-        const prior = used.get(key);
-        if (prior) matches.add(prior);
-        if (prior !== undefined) matches.add(entry);
-        used.set(key, entry);
-      }
-    }
-    return { used, matches };
-  }
-  function append(entry: Entry, text: string) {
-    return {
-      ...entry,
-      title: entry.title + " · " + text,
-      maker: [entry.maker, text].filter(Boolean).join(" · "),
-    };
-  }
-  for (const entry of collisions().matches) {
-    const details = entry.v.details;
-    const extra = [details?.origin, ...(details?.composition ?? []).map((c) => c.variety)]
-      .filter(Boolean)
-      .join(" · ");
-    if (extra) Object.assign(entry, append(entry, extra));
-  }
-  const { used, matches } = collisions();
-  for (const entry of matches) {
-    const id = "Catalogue " + entry.v.id;
-    let candidate = append(entry, id);
-    // A literal title or maker can already contain the generated suffix.
-    let suffix = 1;
-    while (keys(candidate).some((key) => used.has(key))) {
-      candidate = append(entry, id + " (" + suffix + ")");
-      suffix += 1;
-    }
-    Object.assign(entry, candidate);
-    for (const key of keys(entry)) used.set(key, entry);
-  }
-  return new Map(entries.map((entry) => [entry.v.id, entry]));
-}
-export type CatalogueDisplay = ReadonlyMap<
-  string,
-  { v: Beverage; title: string; name: string; maker: string; sortBy: string }
->;
-
 // Ordinals distinguish otherwise identical display labels within the current list only.
 export function distinguish(
   choices: { id: string; text: string }[],

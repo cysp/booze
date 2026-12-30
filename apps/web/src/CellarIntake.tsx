@@ -1,7 +1,7 @@
 import { useResume } from "./useResume.tsx";
 import { maximumActions } from "../shared/cellar-change.ts";
 import { searchFor } from "../shared/cellar-search.ts";
-import { locationNames } from "./cellar-stock.ts";
+import { identityLabels, locationNames } from "../shared/cellar-catalogue.ts";
 import { useMemo } from "react";
 import {
   submitDraft,
@@ -15,7 +15,6 @@ import {
   split,
   setAll,
   type Row,
-  identityLabels,
   isNewBeverage,
   newBeverage,
   part,
