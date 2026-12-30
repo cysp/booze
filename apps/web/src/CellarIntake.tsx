@@ -1,3 +1,4 @@
+import { bottleSummary } from "../shared/cellar-bottle.ts";
 import { useResume } from "./useResume.tsx";
 import { maximumActions } from "../shared/cellar-change.ts";
 import { searchFor } from "../shared/cellar-search.ts";
@@ -20,7 +21,6 @@ import {
   part,
   label,
   distinguish,
-  bottleSummary,
   identifiable,
   type Bottle,
   type Allocation,

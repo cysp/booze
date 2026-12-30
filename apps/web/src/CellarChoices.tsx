@@ -2,17 +2,10 @@ import { useMemo, useState } from "react";
 import { locationNames } from "../shared/cellar-catalogue.ts";
 import { cellarYear, tonight, windowIndex, type Choice } from "../shared/cellar-tonight.ts";
 import { CellarIcon } from "./CellarIcon.tsx";
-import { BottleSheet, departure, rejectedBottle } from "./CellarStock.tsx";
-import { bottleSummary, markings, type Bottle, type Draft } from "./cellar-intake.ts";
-import { useWorkspaceView, type Cellar } from "./useCellar.ts";
-
-function describe(b: Bottle, locations: Map<string, string>) {
-  if (b.status !== "inStock")
-    return [markings(b), b.status === "void" ? "Voided" : departure(b.removal, b.status)]
-      .filter(Boolean)
-      .join(" · ");
-  return bottleSummary(b, locations.get(b.locationId ?? "") ?? "Unplaced");
-}
+import { BottleSheet } from "./CellarStock.tsx";
+import { bottleSummary, sheetDescription } from "../shared/cellar-bottle.ts";
+import type { Draft } from "./cellar-intake.ts";
+import { rejectedBottle, useWorkspaceView, type Cellar } from "./useCellar.ts";
 
 function Reasons({ choice }: { choice: Choice }) {
   return (
@@ -153,7 +146,11 @@ export function CellarChoices({
                     </span>
                     <span className="choice-place">
                       {b.status === "inStock" && <CellarIcon name="pin" />}
-                      {describe(choice?.opened === true ? { ...b, opened: false } : b, locations)}
+                      {bottleSummary(
+                        b,
+                        locations.get(b.locationId ?? "") ?? "Unplaced",
+                        choice === undefined,
+                      )}
                     </span>
                     {choice && <Reasons choice={choice} />}
                   </span>
@@ -183,7 +180,7 @@ export function CellarChoices({
           b={chosen}
           start={start}
           locations={locations}
-          description={describe(chosen, locations)}
+          description={sheetDescription(chosen, locations, linked)}
           windows={windowIndex((view.data ?? data).assessments)(chosen).map((w) => w.label)}
           onDrink={() => {
             select(null);

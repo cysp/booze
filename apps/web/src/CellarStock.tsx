@@ -1,4 +1,10 @@
 import {
+  bottleSummary,
+  positionAndMarkings,
+  departure,
+  sheetDescription,
+} from "../shared/cellar-bottle.ts";
+import {
   initialFilters,
   locationFilter,
   locationLabel,
@@ -12,9 +18,10 @@ import { CellarIcon } from "./CellarIcon.tsx";
 import { useMemo, useId, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { cellarDatasets } from "../shared/cellar.ts";
-import type { CellarAction } from "../shared/cellar-change.ts";
 import {
   api,
+  rejectedBottle,
+  type BottleEdit,
   media,
   reviewsQuery,
   useWorkspaceView,
@@ -25,8 +32,6 @@ import {
   hasDraft,
   correctIdentity,
   distinguish,
-  markings,
-  bottleSummary,
   recordedBottles,
   identifiable,
   type Workspace,
@@ -226,23 +231,6 @@ function reservationChange({ before, after }: HistoryEntry["change"]) {
   if (before?.reserved === true && after?.reserved === false) return "Reservation released";
   return "";
 }
-const departureLabel = {
-  consumed: "Consumed",
-  gift: "Given away",
-  sale: "Sold",
-  loss: "Lost",
-  breakage: "Broken",
-};
-export function departure(value: Bottle["removal"], status?: Bottle["status"]): string {
-  const outcome = value?.outcome;
-  const label =
-    outcome === undefined
-      ? status === "consumed"
-        ? "Consumed"
-        : "Removed"
-      : departureLabel[outcome];
-  return value?.occurredOn === undefined ? label : label + " on " + value.occurredOn;
-}
 function correctedDeparture(
   before: Bottle["removal"],
   event: Bottle["removal"],
@@ -305,10 +293,12 @@ function describe(entry: HistoryEntry) {
 }
 function History({ cellar, id }: { cellar: Cellar; id: string }) {
   const [rows, setRows] = useState<z.infer<typeof entries>["entries"]>();
+  const [notice, setNotice] = useState("");
   const pending = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => pending.current?.abort(), [id, cellar.workspace.revision]);
   async function load() {
     pending.current?.abort();
+    setNotice("");
     const check = new AbortController();
     pending.current = check;
     try {
@@ -324,12 +314,12 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
         setRows(undefined);
         await cellar.refresh();
         if (!check.signal.aborted)
-          cellar.setMessage("Cellar changed. Review this bottle before viewing history.");
+          setNotice("Cellar changed. Review this bottle before viewing history.");
         return;
       }
       setRows(history.entries);
     } catch {
-      if (!check.signal.aborted) cellar.setMessage("History unavailable. Try again.");
+      if (!check.signal.aborted) setNotice("History unavailable. Try again.");
     }
   }
   return (
@@ -341,6 +331,7 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
       >
         Show history
       </button>
+      {notice && <p role="status">{notice}</p>}
       {rows && (
         <ol>
           {rows.map((r, i) => (
@@ -354,18 +345,6 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
     </>
   );
 }
-type Action = { kind: "move" | "reserve"; value: string };
-
-export function rejectedBottle(edit: CellarAction | undefined): (Action & { id: string }) | null {
-  if (edit?.type !== "bottle" || edit.kind !== "update" || edit.ids.length !== 1) return null;
-  const { locationId, reservedFor } = edit.fields;
-  const [id] = edit.ids;
-  if (id === undefined) return null;
-  if (locationId === null || typeof locationId === "string")
-    return { id, kind: "move" as const, value: locationId ?? "" };
-  if (typeof reservedFor === "string") return { id, kind: "reserve" as const, value: reservedFor };
-  return null;
-}
 type BottleProps = Props & { b: Bottle; locations: Map<string, string>; close: () => void };
 
 function BottleAction({
@@ -374,7 +353,7 @@ function BottleAction({
   locations,
   action,
   cancel,
-}: Pick<BottleProps, "cellar" | "b" | "locations"> & { action: Action; cancel: () => void }) {
+}: Pick<BottleProps, "cellar" | "b" | "locations"> & { action: BottleEdit; cancel: () => void }) {
   const [value, setValue] = useState(action.value);
   function update(fields: { locationId?: string | null; reservedFor?: string | null }) {
     saveBottle(cellar, b.id, { set: fields });
@@ -464,7 +443,7 @@ export function BottleSheet({
 }): React.ReactElement {
   const sheet = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [action, choose] = useState<Action | null>(() => {
+  const [action, choose] = useState<BottleEdit | null>(() => {
     const edit = rejectedBottle(cellar.outcome?.rejectedEdit);
     if (edit?.id !== b.id) return null;
     if (edit.kind === "reserve") return b.reserved ? null : edit;
@@ -506,7 +485,13 @@ export function BottleSheet({
         {b.status === "inStock" && windows.length > 0 && <small>{windows.join(" · ")}</small>}
       </div>
       <div className="detail" ref={content} tabIndex={-1}>
-        <div role="status">{cellar.busy ? "Saving or refreshing…" : cellar.message}</div>
+        <div role="status">
+          {cellar.busy
+            ? "Saving or refreshing…"
+            : cellar.outcome?.bottleId === b.id
+              ? cellar.outcome.message
+              : null}
+        </div>
         {action && b.status === "inStock" ? (
           <BottleAction
             cellar={cellar}
@@ -717,7 +702,7 @@ function GroupSummary({ row, first }: { row: StockGroup; first: Bottle }) {
         <span>{[row.maker, size].filter(Boolean).join(" · ")}</span>
       </span>
       <span className="stock-place">
-        {[...places, n === 1 && markings(first)].filter(Boolean).join(" · ")}
+        {[...places, n === 1 && positionAndMarkings(first)].filter(Boolean).join(" · ")}
       </span>
       <span className="stock-flags">{flags.join(" · ")}</span>
       <span className="stock-number">
@@ -737,12 +722,7 @@ function bottlePlaces(row: StockGroup) {
       choices: distinguish(
         bottles.map((b) => ({
           id: b.id,
-          text:
-            b.status === "inStock"
-              ? bottleSummary(b) || "Bottle"
-              : [markings(b), b.status === "void" ? "Voided" : departure(b.removal, b.status)]
-                  .filter(Boolean)
-                  .join(" · "),
+          text: bottleSummary(b) || "Bottle",
         })),
       ),
     }))
@@ -890,7 +870,7 @@ function stockSelection(
     place && choice
       ? place.name + " · " + choice.text
       : chosen
-        ? bottleSummary(chosen, locations.get(chosen.locationId ?? "") ?? "Unplaced")
+        ? sheetDescription(chosen, locations)
         : "";
   return { activeRow, places, chosen, description };
 }

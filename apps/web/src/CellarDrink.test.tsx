@@ -144,6 +144,7 @@ test("a lost Drink reply replays unchanged and an unrelated edit permits retry o
   render(<CellarBrowser request={send} />);
   await click("Recover save");
   await screen.findByText(/Consumed/u);
+  screen.getByRole("button", { name: "Undo", description: "Bottle ID · second" });
   expect(writes[1]).toEqual(writes[0]);
   state.revision = "unrelated";
   await click("Undo");
@@ -330,6 +331,42 @@ test("one linked bottle opens its sheet without writing, even on a shared shelf"
   await click("Drink");
   await screen.findByRole("button", { name: "Undo" });
   expect(writes[0]?.changes[0]?.target).toEqual({ bottleIds: [chosen] });
+});
+
+test("the linked sheet keeps the original ordinal and shows the volume once", async () => {
+  const { send, writes } = fixture();
+  openLink(chosen, "first");
+  render(<CellarBrowser request={send} />);
+  for (const [number, id] of [
+    [1, chosen],
+    [2, "first"],
+  ] as const) {
+    await click(new RegExp("^" + number + ".*Arneis", "u"));
+    const sheet = screen.getByRole("dialog");
+    expect(sheet.textContent).toContain("Linked bottle " + number + " of 2");
+    expect(sheet.textContent?.match(/750 mL/gu)).toHaveLength(1);
+    screen.getByText("Bottle ID · " + id);
+    await click("Close");
+  }
+  expect(writes).toEqual([]);
+});
+
+test("a link to another bottle leaves a previous Drink and its target outside the sheet", async () => {
+  const { send, writes } = fixture();
+  const page = render(<CellarBrowser request={send} />);
+  await openSecond();
+  await click("Drink");
+  await screen.findByRole("button", { name: "Undo" });
+  page.unmount();
+  openLink("first");
+  render(<CellarBrowser request={send} />);
+  const sheet = await screen.findByRole("dialog");
+  expect(sheet.textContent).not.toContain("Consumed 1 bottle.");
+  await click("Close");
+  screen.getByRole("button", { name: "Undo", description: /Arneis.*Garage.*750 mL.*second/u });
+  await click("Undo");
+  await screen.findByText("Restored to stock.");
+  expect(writes[1]?.changes[0]?.target).toEqual({ bottleIds: [chosen] });
 });
 
 test("an incoming link waits for a lost save, then opens the original reserved target", async () => {
