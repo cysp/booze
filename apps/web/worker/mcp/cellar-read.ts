@@ -451,7 +451,7 @@ export function registerCellarTools(
           ? "Query stock and catalogue facts, inspect history or recover a request. "
           : "Query stock and catalogue facts or inspect history. ") +
         'One form per call. Query {"datasets":["currentStock"],"code":"({currentStock}) => currentStock.length"}. JS receives complete arrays in one object or the call fails. Combine related counts, joins and checks in one query for {revision,asOf,result}. currentStock has one row per bottle (id, locationId, beverageId, volumeMl, eligibleForAllocation). Its opened and reserved booleans can both be true. Count matching bottles once including opened, reserved and unidentified. Join locations and beverages by id for name and beverage details.vintage. Null locationId means Unplaced. Use pastStock for consumed and removed. ' +
-        "For default Tonight choices use {tonight:{}}. Up to three distinct beverages, opened first, then ending soon. Available counts unreserved stock across sizes and places. saveLastBottles:true excludes the last in stock. " +
+        "For default Tonight choices use {tonight:{}}. Up to three distinct beverages, opened first, then ending soon. Available counts unreserved stock across sizes and places. saveLastBottles:true excludes the last in stock. If detailsOmitted, flag missing details and use the link to check them. " +
         (origin === undefined
           ? ""
           : "For a pairing or custom shortlist, return {viewBottleIds:[...], ...} from code in display order using distinct currentStock or pastStock IDs." +

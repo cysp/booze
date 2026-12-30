@@ -2,7 +2,7 @@ import { z } from "zod";
 import { bottleUrl } from "../../shared/bottle-link.ts";
 import type { CommandReceipt } from "../../shared/cellar-command.ts";
 import type { SelectedDatasets } from "../../shared/cellar.ts";
-import { cellarYear, tonight } from "../../shared/cellar-tonight.ts";
+import { cellarYear, tonight, type Choice } from "../../shared/cellar-tonight.ts";
 import { maximumResultBytes, ProgramLimit, type CellarReader } from "../cellar-reader.ts";
 
 export function changedBottles(receipt: CommandReceipt | null): string[] {
@@ -20,8 +20,8 @@ function reply(structuredContent: Record<string, unknown>) {
     content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }],
   };
 }
-const fits = (candidate: object) =>
-  new TextEncoder().encode(JSON.stringify(candidate)).length <= maximumResultBytes;
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const fits = (candidate: object) => bytes(candidate) <= maximumResultBytes;
 
 // Codex uses structuredContent instead of additional text blocks. Keep the
 // link on the MCP envelope, outside stored receipts and guest-controlled data.
@@ -56,6 +56,14 @@ export function queryBottles(
   return parsed.data.every((id) => known.delete(id)) ? parsed.data : null;
 }
 
+// In a compact reply omit whole oversized fields. A shortened title or
+// truncated ID could identify a different bottle. Keep all physical IDs.
+function compactChoice(choice: Choice) {
+  return Object.fromEntries(
+    Object.entries(choice).filter(([key, value]) => key === "bottleId" || bytes(value) <= 256),
+  );
+}
+
 export async function tonightReply(
   read: CellarReader,
   saveLastBottles: boolean | undefined,
@@ -70,11 +78,14 @@ export async function tonightReply(
     year,
     saveLastBottles,
   ).slice(0, 3);
+  const ids = choices.map((c) => c.bottleId);
   const content = { revision, asOf, result: { year, choices } };
-  if (!fits(content)) throw new ProgramLimit("resultBytes");
-  return bottleReply(
-    content,
-    origin,
-    choices.map((c) => c.bottleId),
-  );
+  if (fits(content)) return bottleReply(content, origin, ids);
+  const compact = {
+    revision,
+    asOf,
+    result: { year, choices: choices.map((choice) => compactChoice(choice)), detailsOmitted: true },
+  };
+  if (!fits(compact)) throw new ProgramLimit("resultBytes");
+  return bottleReply(compact, origin, ids);
 }

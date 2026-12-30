@@ -1,4 +1,5 @@
 import type { CellarData } from "./cellar.ts";
+import { markings } from "./cellar-bottle.ts";
 import { catalogueDisplay, locationNames } from "./cellar-catalogue.ts";
 
 type Stock = Pick<CellarData, "bottles" | "beverages" | "locations" | "assessments">;
@@ -44,14 +45,42 @@ export function cellarYear(date: Date): number {
 }
 
 function assess(windows: Window[], year: number) {
-  if (windows.some((w) => w.fromYear !== null && w.fromYear > year)) return null;
-  const [window] = windows;
-  if (!window) return { rank: 2, end: 0, window: "No recorded window" };
-  if (windows.length > 1) return { rank: 3, end: 0, window: "Windows disagree" };
-  const end = window.toYear;
-  if (end === null) return { rank: 1, end: 0, window: window.label };
-  if (end < year) return { rank: 4, end: -end, window: "Window ended in " + end };
-  return { rank: 0, end, window: end === year ? "Window ends this year" : "Window ends in " + end };
+  if (windows.length === 0) return { rank: 2, end: 0, window: "No recorded window" };
+  // Compare only stated bounds. A missing start does not contradict a
+  // recorded one, and different starts can still share a deadline.
+  const starts = new Set<number>();
+  const ends = new Set<number>();
+  for (const { fromYear, toYear } of windows) {
+    if (fromYear !== null && fromYear > year) return null;
+    if (fromYear !== null) starts.add(fromYear);
+    if (toYear !== null) ends.add(toYear);
+  }
+  if (ends.size === 0) {
+    if (starts.size === 1) return { rank: 1, end: 0, window: "Drink from " + Math.min(...starts) };
+    return {
+      rank: 3,
+      end: 0,
+      window: "Windows disagree · Start years " + Math.min(...starts) + "–" + Math.max(...starts),
+    };
+  }
+  const end = Math.max(...ends);
+  const start = Math.max(...starts);
+  if (start > end)
+    return {
+      rank: 3,
+      end: 0,
+      window: "Windows disagree · Start in " + start + " after last end in " + end,
+    };
+  if (ends.size > 1) {
+    const years = Math.min(...ends) + "–" + end;
+    if (end < year && windows.every((w) => w.toYear !== null))
+      return { rank: 4, end: -end, window: "Windows disagree · All ended in " + years };
+    return { rank: 3, end: 0, window: "Windows disagree · End years " + years };
+  }
+  const difference = starts.size > 1 ? " · Start years differ" : "";
+  if (end < year) return { rank: 4, end: -end, window: "Window ended in " + end + difference };
+  const label = end === year ? "Window ends this year" : "Window ends in " + end;
+  return { rank: 0, end, window: label + difference };
 }
 
 export type Choice = {
@@ -61,6 +90,7 @@ export type Choice = {
   volumeMl: number | null;
   location: string;
   position: string | null;
+  markings: string | null;
   opened: boolean;
   window: string;
   available: number;
@@ -115,6 +145,7 @@ export function tonight(
       volumeMl: bottle.volumeMl,
       location: locations.get(bottle.locationId ?? "") ?? "Unplaced",
       position: bottle.position,
+      markings: markings(bottle) || null,
       opened: bottle.opened === true,
       window,
       available: count.available,
