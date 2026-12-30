@@ -1,4 +1,5 @@
 // oxlint-disable import/max-dependencies -- Compose authenticated browser and MCP routes.
+import { maximumLinkedBottles } from "../../shared/bottle-link.ts";
 import { HTTPException } from "hono/http-exception";
 import { registerPhotoImport } from "../mcp/cellar-import.ts";
 import { mediaRequest, registerPhotoView, type MediaBindings } from "../cellar-media-api.ts";
@@ -69,14 +70,13 @@ export function cellarRoutes(
 ): ReturnType<typeof createMcpRoutes<Env>> {
   const routes = createMcpRoutes<Env>(async (context, subject, url) => {
     const env = context.env;
-    const writer = { ...(await open(env, subject)), run };
+    const writer = { ...(await open(env, subject)), run, origin: url.origin };
     const media = env.IMAGE_BUCKET && {
       ...writer,
       bucket: env.IMAGE_BUCKET,
       images: env.IMAGES,
       workflow: env.CELLAR_READING_WORKFLOW,
       defer: defer(context),
-      origin: url.origin,
     };
     const server = cellarServer(writer, mode, media);
     if (media) {
@@ -132,16 +132,16 @@ export function cellarRoutes(
           return context.json({ ...links, ...access });
         }
         const availability = context.req.query("availability") ?? "current";
-        const exactId = context.req.query("exactId");
+        const exactIds = context.req.queries("exactId");
         if (
           (availability !== "current" && availability !== "past" && availability !== "all") ||
-          exactId === ""
+          (exactIds && (exactIds.includes("") || exactIds.length > maximumLinkedBottles))
         )
           throw new ChangeError("invalid");
         const workspace = await browserWorkspace(
           db,
           scope,
-          exactId === undefined ? availability : { exactId },
+          exactIds === undefined ? availability : { exactIds },
           context.req.query("photos") === "1",
         );
         return context.json({ ...workspace, ...access });

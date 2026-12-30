@@ -63,7 +63,7 @@ const visibleTarget = sql`not exists(select 1 from cellar_bottles b where b.site
 const currentStock = eq(bottles.status, "inStock");
 const pastStock = inArray(bottles.status, ["consumed", "removed"]);
 const nonvoid = sql`${bottles.status} != 'void'`;
-type BrowserStock = "current" | "past" | "all" | { exactId: string };
+type BrowserStock = "current" | "past" | "all" | { exactIds: string[] };
 type Audience = "program" | "archive" | { browser: true; stock?: BrowserStock };
 
 function stockFilter(stock: BrowserStock) {
@@ -75,7 +75,7 @@ function stockFilter(stock: BrowserStock) {
     case "all":
       return nonvoid;
     default:
-      return eq(bottles.id, stock.exactId);
+      return inArray(bottles.id, stock.exactIds);
   }
 }
 

@@ -233,7 +233,7 @@ const departureLabel = {
   loss: "Lost",
   breakage: "Broken",
 };
-function departure(value: Bottle["removal"], status?: Bottle["status"]) {
+export function departure(value: Bottle["removal"], status?: Bottle["status"]): string {
   const outcome = value?.outcome;
   const label =
     outcome === undefined
@@ -356,7 +356,7 @@ function History({ cellar, id }: { cellar: Cellar; id: string }) {
 }
 type Action = { kind: "move" | "reserve"; value: string };
 
-function rejectedBottle(edit: CellarAction | undefined) {
+export function rejectedBottle(edit: CellarAction | undefined): (Action & { id: string }) | null {
   if (edit?.type !== "bottle" || edit.kind !== "update" || edit.ids.length !== 1) return null;
   const { locationId, reservedFor } = edit.fields;
   const [id] = edit.ids;
@@ -448,20 +448,20 @@ function BottleAction({
   );
 }
 
-function BottleSheet({
+export function BottleSheet({
   cellar,
   b,
   start,
   locations,
   close,
-  drink,
+  onDrink,
   description,
   windows,
 }: BottleProps & {
   description: string;
-  drink: () => void;
+  onDrink: () => void;
   windows: string[];
-}) {
+}): React.ReactElement {
   const sheet = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [action, choose] = useState<Action | null>(() => {
@@ -522,8 +522,19 @@ function BottleSheet({
           <>
             {b.status === "inStock" && (
               <>
+                <small id="drink-effect">
+                  Drink records this bottle as consumed and removes it from stock.
+                </small>
                 <div className="bottle-menu">
-                  <button className="primary" disabled={b.reserved} onClick={drink}>
+                  <button
+                    className="primary"
+                    disabled={b.reserved}
+                    aria-describedby="drink-effect"
+                    onClick={() => {
+                      onDrink();
+                      saveBottle(cellar, b.id, { remove: { outcome: "consumed" } });
+                    }}
+                  >
                     Drink
                   </button>
                   <button
@@ -1070,9 +1081,8 @@ export function Stock({
           locations={locations}
           description={description}
           windows={windows(chosen)}
-          drink={() => {
+          onDrink={() => {
             expand(null);
-            saveBottle(cellar, chosen.id, { remove: { outcome: "consumed" } });
           }}
           close={() => {
             cellar.discardEdit();

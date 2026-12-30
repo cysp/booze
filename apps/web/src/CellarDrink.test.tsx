@@ -16,6 +16,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
 });
 function bottle(id: string): Bottle {
   return {
@@ -313,3 +314,163 @@ test("an unidentified bottle cannot silently supply another unidentified identit
   screen.getByRole("button", { name: "Identify" });
   expect(screen.queryByRole("button", { name: "Add more" })).toBeNull();
 });
+
+function openLink(...ids: string[]) {
+  window.history.replaceState(null, "", "/?bottles=" + encodeURIComponent(JSON.stringify(ids)));
+}
+
+test("one linked bottle opens its sheet without writing, even on a shared shelf", async () => {
+  const { send, writes } = fixture();
+  openLink(chosen);
+  render(<CellarBrowser request={send} />);
+  await screen.findByRole("dialog");
+  screen.getByText("Bottle ID · second");
+  screen.getByRole("button", { name: "Drink", description: /records this bottle as consumed/u });
+  expect(writes).toEqual([]);
+  await click("Drink");
+  await screen.findByRole("button", { name: "Undo" });
+  expect(writes[0]?.changes[0]?.target).toEqual({ bottleIds: [chosen] });
+});
+
+test("an incoming link waits for a lost save, then opens the original reserved target", async () => {
+  const { send, state, writes } = fixture();
+  state.loseReply = true;
+  const page = render(<CellarBrowser request={send} />);
+  await openSecond();
+  await click("Drink");
+  await screen.findByRole("button", { name: "Recover save" });
+  page.unmount();
+  openLink("protected");
+  render(<CellarBrowser request={send} />);
+  await screen.findByRole("button", { name: "Recover save" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "View linked bottles" })).toBeNull();
+  expect(writes).toHaveLength(1);
+  await click("Recover save");
+  await screen.findByRole("button", { name: "Undo" });
+  await click("View linked bottles");
+  await screen.findByText("Bottle ID · protected");
+  expect(screen.getByRole("button", { name: "Drink" }).matches(":disabled")).toBe(true);
+  expect(writes).toEqual([writes[0], writes[0]]);
+});
+
+test("draft content survives opening a selection, browsing Tonight and declining replacement", async () => {
+  const { send, writes } = fixture();
+  const page = render(<CellarBrowser request={send} />);
+  await click("Add bottles");
+  fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
+  page.unmount();
+  openLink(chosen);
+  render(<CellarBrowser request={send} />);
+  await screen.findByRole("heading", { name: "Add bottles" });
+  await click("View linked bottles");
+  await click("Add more");
+  // jsdom does not implement method="dialog".
+  const confirm = screen.getByRole("dialog", { name: "Replace your draft?" });
+  if (!(confirm instanceof HTMLDialogElement)) throw new TypeError("Expected confirmation");
+  confirm.close();
+  fireEvent(confirm, new Event("close"));
+  await click("Tonight");
+  await click(/Arneis/u);
+  await click("Close");
+  await click("Add bottles");
+  expect(screen.getByLabelText("Quantity")).toHaveProperty("value", "9");
+  expect(writes).toEqual([]);
+});
+
+test("ordered handoff accounts for each bottle and refuses a mismatched revision", async () => {
+  const targets = ["protected", "gone", "moved", "missing", "void"];
+  openLink(...targets);
+  let revision = "old";
+  const reads: string[][] = [];
+  const get: typeof fetch = async (url, init) => {
+    expect(init?.body).toBeUndefined();
+    if (typeof url !== "string") throw new TypeError("Expected a relative workspace URL");
+    const ids = new URL(url, location.origin).searchParams.getAll("exactId");
+    reads.push(ids);
+    const stock = [
+      bottle("replacement"),
+      { ...bottle("moved"), locationId: "fridge" },
+      { ...bottle("protected"), reserved: true },
+    ];
+    return Response.json({
+      scope: "drink",
+      revision: ids.length > 0 ? revision : "base",
+      data: {
+        bottles:
+          ids.length > 0
+            ? [
+                ...stock,
+                { ...bottle("gone"), status: "consumed" },
+                { ...bottle("void"), status: "void" },
+              ]
+            : stock,
+        locations: [
+          { id: "shelf", name: "Garage" },
+          { id: "fridge", name: "Fridge" },
+        ],
+        beverages: [{ id: "wine", name: "Arneis", details: null }],
+        assessments: [],
+      },
+    });
+  };
+  render(<CellarBrowser request={get} />);
+  await screen.findByText(/Could not confirm these bottles/u);
+  expect(screen.queryByRole("listitem")).toBeNull();
+  revision = "base";
+  await click("Retry");
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringMatching(/Garage.*Reserved/u),
+    expect.stringMatching(/Consumed/u),
+    expect.stringMatching(/Fridge/u),
+    expect.stringMatching(/unavailable/u),
+    expect.stringMatching(/Voided/u),
+  ]);
+  expect(reads).toEqual([[], targets, [], targets]);
+  await click(/Consumed/u);
+  await screen.findByText("Bottle ID · gone");
+  expect(screen.queryByRole("button", { name: "Drink" })).toBeNull();
+  await click("Close");
+  await click(/Fridge/u);
+  screen.getByText("Bottle ID · moved");
+});
+
+test("a truncated link never opens a partial selection", async () => {
+  window.history.replaceState(null, "", "/?bottles=%5B%22first%22");
+  const { send, writes } = fixture();
+  render(<CellarBrowser request={send} />);
+  await screen.findByText(/link is invalid or incomplete/u);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await click("Stock");
+  screen.getByText("3 bottles");
+  expect(writes).toEqual([]);
+});
+
+test.each(["Tonight", "Linked bottles"])(
+  "%s reopens the exact rejected edit after an interrupted refresh",
+  async (screenName) => {
+    const { send, state, writes } = fixture();
+    let offline = false;
+    if (screenName === "Linked bottles") openLink("second", "first");
+    const request: typeof fetch = async (url, init) => {
+      if (offline && init?.body === undefined) throw new Error("Offline");
+      return send(url, init);
+    };
+    render(<CellarBrowser request={request} />);
+    if (screenName === "Tonight") await click("Tonight");
+    await click(/^1.*Arneis/u);
+    await click("Reserve");
+    fireEvent.change(screen.getByLabelText("Reserve for"), { target: { value: "Sunday dinner" } });
+    state.revision = "other";
+    offline = true;
+    await click("Confirm reservation");
+    await screen.findByRole("button", { name: "Refresh cellar" });
+    offline = false;
+    await click("Refresh cellar");
+    expect(await screen.findByLabelText("Reserve for")).toHaveProperty("value", "Sunday dinner");
+    await click("Cancel");
+    screen.getByText("Bottle ID · " + (screenName === "Tonight" ? "first" : "second"));
+    expect(writes).toHaveLength(1);
+  },
+);
