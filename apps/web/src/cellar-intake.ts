@@ -199,31 +199,6 @@ export function distinguish(
   });
 }
 
-export function markings(b: Bottle): string {
-  return [
-    b.position !== null && "Position " + b.position,
-    b.bottleNumber !== null &&
-      (/^no\.?\s|^#/iu.test(b.bottleNumber) ? b.bottleNumber : "No. " + b.bottleNumber),
-    b.details?.lot !== undefined && "Lot " + b.details.lot,
-    ...(b.details?.identifiers ?? []).map((id) => id.scope === "instance" && id.value),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-export function bottleSummary(b: Bottle, place?: string): string {
-  return [
-    place,
-    markings(b),
-    place !== undefined && b.volumeMl !== null && b.volumeMl + " mL",
-    b.opened === true && "Opened",
-    b.reserved && "Reserved",
-    b.status === "inStock" ? "" : b.status,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
 // Keep the claim even when every original bottle has been voided.
 export function recordedBottles(data: Workspace["data"]): Map<string, Bottle[]> {
   const records = new Map<string, Bottle[]>();
@@ -435,7 +410,10 @@ export const saved = z.object({
       rejectedEdit: cellarAction.optional(),
       ids: z.array(z.string()),
       identified: z.array(z.string()).optional(),
-      undo: z.object({ id: z.string(), corrects: z.string() }).optional(),
+      bottleId: z.string().optional(),
+      undo: z
+        .object({ id: z.string(), corrects: z.string(), label: z.string().optional() })
+        .optional(),
       revision: z.string().nullable().optional(),
     })
     .optional(),

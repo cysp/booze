@@ -2,10 +2,16 @@
 import { useEffect, useRef, useState } from "react";
 import { purgeExpiredPhotos } from "./capture-photo-store.ts";
 import { fresh, hasDraft, unfinished, type Draft, type Workspace } from "./cellar-intake.ts";
-import { inventory, useCellar, useWorkspaceView, type Cellar } from "./useCellar.ts";
+import {
+  inventory,
+  rejectedBottle,
+  useCellar,
+  useWorkspaceView,
+  type Cellar,
+} from "./useCellar.ts";
 import { initialFilters, locationFilter, type Filters } from "./cellar-stock.ts";
 import { CellarIntake } from "./CellarIntake.tsx";
-import { Places, Reviews, Stock, rejectedBottle } from "./CellarStock.tsx";
+import { Places, Reviews, Stock } from "./CellarStock.tsx";
 import { CellarChoices } from "./CellarChoices.tsx";
 import { linkedBottles } from "../shared/bottle-link.ts";
 import { Photo } from "./CellarLabels.tsx";
@@ -143,33 +149,39 @@ function SaveStatus({
         {busy && !message ? "Saving or refreshing…" : message}
       </div>
       {undo && (
-        <button
-          className="primary"
-          disabled={busy}
-          onClick={() => {
-            openStock();
-            void cellar.submit(
-              {
-                command: "change_bottles",
-                arguments: {
-                  requestId: crypto.randomUUID(),
-                  expectedRevision: cellar.refreshFailed
-                    ? undo.corrects
-                    : cellar.workspace.revision,
-                  changes: [
-                    {
-                      target: { bottleIds: [undo.id] },
-                      action: { restore: { corrects: undo.corrects } },
-                    },
-                  ],
+        <div className="actions">
+          <button
+            className="primary"
+            aria-describedby="undo-target"
+            disabled={busy}
+            onClick={() => {
+              openStock();
+              void cellar.submit(
+                {
+                  command: "change_bottles",
+                  arguments: {
+                    requestId: crypto.randomUUID(),
+                    expectedRevision: cellar.refreshFailed
+                      ? undo.corrects
+                      : cellar.workspace.revision,
+                    changes: [
+                      {
+                        target: { bottleIds: [undo.id] },
+                        action: { restore: { corrects: undo.corrects } },
+                      },
+                    ],
+                  },
                 },
-              },
-              false,
-            );
-          }}
-        >
-          Undo
-        </button>
+                false,
+              );
+            }}
+          >
+            Undo
+          </button>
+          <small id="undo-target">
+            {undo.label !== undefined && undo.label + " · "}Bottle ID · {undo.id}
+          </small>
+        </div>
       )}
       {added.length > 0 && (
         <button
