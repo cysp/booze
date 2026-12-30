@@ -2,14 +2,15 @@ import type { CellarData } from "./cellar.ts";
 type Bottle = CellarData["bottles"][number];
 
 export function markings(b: Bottle): string {
-  return [
-    b.bottleNumber !== null &&
-      (/^no\.?\s|^#/iu.test(b.bottleNumber) ? b.bottleNumber : "No. " + b.bottleNumber),
-    b.details?.lot !== undefined && "Lot " + b.details.lot,
-    ...(b.details?.identifiers ?? []).map((id) => id.scope === "instance" && id.value),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const labels = new Set<string>();
+  const number = b.bottleNumber;
+  if (number !== null) labels.add(/^no\.?\s|^#/iu.test(number) ? number : "No. " + number);
+  if (b.details?.lot !== undefined) labels.add("Lot " + b.details.lot);
+  for (const { scope, value } of b.details?.identifiers ?? []) {
+    if (scope === "lot") labels.add("Lot " + value);
+    if (scope === "instance") labels.add(value);
+  }
+  return [...labels].join(" · ");
 }
 
 export function positionAndMarkings(b: Bottle): string {
