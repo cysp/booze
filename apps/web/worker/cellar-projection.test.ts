@@ -15,6 +15,16 @@ import { cellarReader, type RunProgram } from "./cellar-reader.ts";
 import { asD1, seededCellar } from "./d1-support.ts";
 import { cellarRoutes } from "./routes/cellar.ts";
 
+function expectedLink(ids: string[]) {
+  return "http://localhost/?bottles=" + encodeURIComponent(JSON.stringify(ids));
+}
+
+function view(response: { structuredContent?: unknown }) {
+  return z
+    .object({ viewUrl: z.url().optional(), viewError: z.string().optional() })
+    .parse(response.structuredContent);
+}
+
 function fixture(t: TestContext) {
   const db = seededCellar(t);
   const env = { DB: asD1(db), CELLAR_SITE_ID: "personal", CELLAR_OWNER_SUBJECT: "dev:Alice" };
@@ -208,6 +218,7 @@ await test("exact ID bypasses large selections and never reveals foreign records
     revision: z.literal("change"),
     asOf: z.iso.datetime(),
     result: z.object({ id: z.literal("one") }),
+    viewUrl: z.literal(expectedLink(["one"])),
   }).parse(one.structuredContent);
 });
 
@@ -682,8 +693,9 @@ await test("direct write, browser update and authorised replay share one revisio
   const response = await call(write, tool);
   assert.equal(response.isError, undefined);
   assert.doesNotMatch(JSON.stringify(response), /PRIVATE/u);
-  const receipt = z
+  const { viewUrl, ...receipt } = z
     .strictObject({
+      viewUrl: z.url(),
       command: z.literal("change_bottles"),
       requestId: z.literal(write.requestId),
       revision: z.uuid(),
@@ -692,6 +704,7 @@ await test("direct write, browser update and authorised replay share one revisio
       ]),
     })
     .parse(response.structuredContent);
+  assert.equal(viewUrl, expectedLink(["two"]));
   assert.deepEqual(
     await (await post({ command: "change_bottles", arguments: write })).json(),
     receipt,
@@ -761,7 +774,10 @@ await test("a conflicting purchase returns no confirmation even when the receipt
 
   const lookup = await call({ receipt: requestId });
   const { result } = z.object({ result: z.unknown() }).parse(lookup.structuredContent);
-  assert.deepEqual(result, original.structuredContent);
+  assert.deepEqual(
+    { ...z.record(z.string(), z.unknown()).parse(result), viewUrl: expectedLink(["two"]) },
+    original.structuredContent,
+  );
   assert.partialDeepStrictEqual(result, {
     command: "change_bottles",
     requestId,
@@ -1374,6 +1390,7 @@ await test("long ID receipts return only affected IDs and oversized saves roll b
   };
   const move = await call(change, "cellar.change_bottles");
   assert.partialDeepStrictEqual(move.structuredContent, {
+    viewError: "tooLarge",
     results: [{ selection: "exact", bottleIds: ids.filter((_, i) => i % 2 === 1) }],
   });
   const { revision } = z.object({ revision: z.uuid() }).parse(move.structuredContent);
@@ -1434,4 +1451,157 @@ await test("Stock photo inspection returns just the visible links for the reques
     });
   }
   assert.equal((await get("photoBottle=one", "alice")).status, 403);
+});
+
+await test("Tonight, ordered query results and exact records link only authorised physical bottles", async (t) => {
+  const { call, db, run, workspace, env } = fixture(t);
+  db.exec(`UPDATE cellar_bottles SET beverage_id='wine' WHERE site_id='personal' AND id='three';`);
+  const picks = await call({ tonight: {} });
+  assert.equal(run.mock.callCount(), 0);
+  assert.partialDeepStrictEqual(picks.structuredContent, {
+    revision: "change",
+    result: {
+      choices: [
+        {
+          bottleId: "three",
+          title: "Test red",
+          opened: true,
+          location: "Unplaced",
+          available: 1,
+          last: "Last available",
+        },
+      ],
+    },
+  });
+  assert.equal(view(picks).viewUrl, expectedLink(["three"]));
+  assert.equal(picks.content[0]?.text, JSON.stringify(picks.structuredContent));
+  assert.doesNotMatch(JSON.stringify(picks), /PRIVATE|foreign/u);
+  assert.equal((await call({ tonight: {}, code: "bad" })).isError, true);
+  assert.equal(
+    view(await call({ tonight: { saveLastBottles: true } })).viewUrl,
+    expectedLink(["three"]),
+  );
+  assert.equal(view(await call({ dataset: "bottles", id: "two" })).viewUrl, expectedLink(["two"]));
+  const query = async (viewBottleIds: unknown) => {
+    run.mock.mockImplementationOnce(async () => ({ viewBottleIds }));
+    return call({ datasets: ["currentStock"], code: "custom selection" });
+  };
+  assert.equal(
+    view(await query(["three", "one", "four"])).viewUrl,
+    expectedLink(["three", "one", "four"]),
+  );
+  for (const invalid of [["foreign"], ["one", "one"], ["PRIVATE note"], "two"]) {
+    const result = await query(invalid);
+    assert.deepEqual(view(result), { viewError: "invalidSelection" });
+  }
+  assert.deepEqual(view(await query([])), {});
+  assert.deepEqual(view(await call({ meta: true })), {});
+  const data = await workspace("&exactId=three&exactId=foreign&exactId=one");
+  assert.deepEqual(
+    data.bottles?.map((b) => b.id),
+    ["one", "three"],
+  );
+  const denied = await cellarRoutes(run).request(
+    "http://localhost/api/cellar?workspace=1&exactId=one&exactId=three",
+    { headers: { "x-dev-user": "alice" } },
+    env,
+  );
+  assert.equal(denied.status, 403);
+});
+
+await test("save, replay and recovery link exactly the changed bottles and never truncate a large selection", async (t) => {
+  const { call, db, run } = fixture(t);
+  const requestId = crypto.randomUUID();
+  const change = {
+    requestId,
+    expectedRevision: "change",
+    changes: [
+      { target: { bottleIds: ["four", "two"] }, action: { set: { locationId: "garage" } } },
+      { target: { bottleIds: ["one"] }, action: { set: { locationId: "garage" } } },
+    ],
+  };
+  const saved = await call(change, "cellar.change_bottles");
+  assert.equal(saved.isError, undefined);
+  const link = expectedLink(["four", "two"]);
+  assert.equal(view(saved).viewUrl, link);
+  assert.deepEqual(await call(change, "cellar.change_bottles"), saved);
+  const lookup = await call({ receipt: requestId });
+  assert.equal(view(lookup).viewUrl, link);
+  assert.deepEqual(
+    {
+      ...z.object({ result: z.record(z.string(), z.unknown()) }).parse(lookup.structuredContent)
+        .result,
+      viewUrl: link,
+    },
+    saved.structuredContent,
+  );
+  const revision = z.object({ revision: z.uuid() }).parse(saved.structuredContent).revision;
+  const bulk = await call(
+    {
+      requestId: crypto.randomUUID(),
+      expectedRevision: revision,
+      entries: [{ beverage: null, action: { add: { quantity: 32 } } }],
+    },
+    "cellar.register_bottles",
+  );
+  assert.equal(bulk.isError, undefined);
+  const { results } = z
+    .object({ results: z.array(z.object({ bottleIds: z.array(z.string()) })) })
+    .parse(bulk.structuredContent);
+  const ids = results.flatMap((r) => r.bottleIds);
+  assert.equal(ids.length, 32);
+  assert.equal(view(bulk).viewUrl, expectedLink(ids));
+  assert.equal(
+    db.prepare("SELECT count(*) n FROM cellar_bottles WHERE site_id='personal'").get()?.["n"],
+    37,
+  );
+  const viewBottleIds = [...ids, "one"];
+  run.mock.mockImplementationOnce(async () => ({ viewBottleIds }));
+  const large = await call({ datasets: ["currentStock"], code: "all 33" });
+  assert.partialDeepStrictEqual(large.structuredContent, { result: { viewBottleIds } });
+  assert.deepEqual(view(large), { viewError: "tooLarge" });
+});
+
+await test("Tonight reads the same bounded stock as the browser without raising guest limits", async (t) => {
+  const { db, call, workspace } = fixture(t);
+  db.exec(`
+    UPDATE cellar_bottles SET beverage_id='wine' WHERE site_id='personal' AND id='three';
+    WITH RECURSIVE n(x) AS (VALUES (1) UNION ALL SELECT x+1 FROM n WHERE x<4097)
+    INSERT INTO cellar_annotations(site_id,id,author,kind,body_json,withdrawn_at)
+      SELECT 'personal','old-rating-'||x,'owner','assessment','{"drinkingWindow":{"toYear":2030}}',CURRENT_TIMESTAMP FROM n;
+    INSERT INTO cellar_annotation_targets(site_id,annotation_id,ordinal,beverage_id)
+      SELECT site_id,id,0,'wine' FROM cellar_annotations WHERE id LIKE 'old-rating-%';
+  `);
+  assert.deepEqual(
+    (await workspace()).assessments?.map((a) => a.id),
+    ["window"],
+  );
+  assert.equal((await call({ datasets: ["assessments"], code: "data => data" })).isError, true);
+  assert.partialDeepStrictEqual((await call({ tonight: {} })).structuredContent, {
+    result: { choices: [{ bottleId: "three" }] },
+  });
+});
+
+await test("an optional link never displaces near-limit answers or trusts URLs from code", async (t) => {
+  const { call, run } = fixture(t);
+  // Leave room first for the link, then only the error, then neither.
+  for (const [size, expected] of [
+    [1, { viewUrl: expectedLink(["two"]) }],
+    [4008, { viewError: "tooLarge" }],
+    [4024, {}],
+  ] as const) {
+    const result = {
+      viewBottleIds: ["two"],
+      viewUrl: "https://elsewhere.invalid",
+      text: "é".repeat(size),
+    };
+    run.mock.mockImplementationOnce(async () => result);
+    const reply = await call({ datasets: ["currentStock"], code: "large result" });
+    assert.deepEqual(
+      z.object({ result: z.unknown() }).parse(reply.structuredContent).result,
+      result,
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(reply.structuredContent)) <= 8192);
+    assert.deepEqual(view(reply), expected);
+  }
 });

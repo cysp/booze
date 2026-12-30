@@ -399,6 +399,14 @@ const sixBottleReceipt = z.strictObject({
   results: z.tuple([z.strictObject({ bottleIds: z.array(z.uuid()).length(6) })]),
 });
 
+const linkedSixBottleReceipt = sixBottleReceipt
+  .extend({ viewUrl: z.url() })
+  .refine(
+    (ack) =>
+      ack.viewUrl ===
+      "http://localhost/?bottles=" + encodeURIComponent(JSON.stringify(ack.results[0].bottleIds)),
+  );
+
 await test("retired draft requests cannot mutate stock or notes through HTTP or MCP", async (t) => {
   const { ctx, env, raw } = fixture(t);
   const { app, call, list } = mediaClient(env);
@@ -533,7 +541,7 @@ await test("browser to MCP intake works without a reader and the old transfer en
     ],
   };
   const saved = await call("cellar.register_bottles", request);
-  const ack = sixBottleReceipt.parse(saved.structuredContent);
+  const ack = linkedSixBottleReceipt.parse(saved.structuredContent);
   assert.deepEqual(await call("cellar.register_bottles", request), saved);
   const {
     result: { bottles },
@@ -1345,7 +1353,7 @@ await test("temporary native views can be kept then extended with one angle with
   assert.match(JSON.stringify(stale.content), /stale/u);
   const change = add(added.selection.version);
   const receipt = await call("cellar.register_bottles", change);
-  const ack = sixBottleReceipt.parse(receipt.structuredContent);
+  const ack = linkedSixBottleReceipt.parse(receipt.structuredContent);
   assert.deepEqual(await call("cellar.register_bottles", change), receipt);
   const review = await call("cellar.read", { review: { captureId } });
   assert.partialDeepStrictEqual(review.structuredContent, {

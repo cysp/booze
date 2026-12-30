@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { chromium, expect, type Page } from "@playwright/test";
+import { chromium, webkit, expect, type Page } from "@playwright/test";
 import { build } from "vite";
 import { localWorker } from "../test/local-worker.ts";
 import { databaseFile, migrateLocal } from "../test/local-d1.ts";
@@ -35,6 +35,7 @@ const resume = `({beverages,currentStock:bottles,assessments})=>({
 })`;
 const owner = crypto.randomUUID();
 const receipt = z.strictObject({
+  viewUrl: z.url().optional(),
   command: z.string(),
   requestId: z.uuid(),
   revision: z.uuid(),
@@ -260,7 +261,9 @@ async function oneSave(
 }
 async function exercise(port: number, worker: Awaited<ReturnType<typeof startTrial>>) {
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({ channel: "chrome" });
   try {
     const page = await browser.newPage({ extraHTTPHeaders: { "x-dev-user": owner } });
     await page.goto(new URL("/healthz", url).href);
@@ -283,6 +286,8 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       const data: unknown = JSON.parse(result.text);
       return data;
     };
+    const { exerciseTonight } = await import("../test/cellar-tonight-trial.ts");
+    await exerciseTonight(url, owner, page, await worker.getD1Database("DB"));
     await oneSave(worker, url, page, request);
     await checkDiscovery(url, owner);
     const call = async (tool: string, args: object) => {
@@ -431,9 +436,10 @@ async function exercise(port: number, worker: Awaited<ReturnType<typeof startTri
       selected.map((id) => ({ type: "bottle", id })),
     );
     assert.doesNotMatch(JSON.stringify(history), /requestId|Fingerprint|reservedFor|effectsJson/u);
-    const recovered = receipt.parse(
+    const { viewUrl, ...recovered } = receipt.parse(
       (await call("cellar.change_bottles", refreshed)).structuredContent,
     );
+    assert.equal(viewUrl, url.origin + "/?bottles=" + encodeURIComponent(JSON.stringify(selected)));
     assert.equal(recovered.revision, beforeRetry[0]?.["id"]);
     assert.deepEqual(recovered.results, [{ selection: "exact", bottleIds: selected }]);
     assert.deepEqual(
