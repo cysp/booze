@@ -84,7 +84,7 @@ await test("Tonight ranks physical bottles before choosing distinct releases, ac
       ["now", "Window ends this year", 1, "Last available"],
       ["next", "Window ends in 2027", 1, "Last bottle"],
       ["unknown", "No recorded window", 1, "Last bottle"],
-      ["conflict", "Windows disagree", 1, "Last bottle"],
+      ["conflict", "Windows disagree · End years 2026–2029", 1, "Last bottle"],
       ["past", "Window ended in 2024", 1, "Last bottle"],
     ],
   );
@@ -123,6 +123,54 @@ await test("use the cellar year, prefer an earlier bottle window, and respect ev
   assert.deepEqual(tonight(stock, after), []);
 });
 
+await test("Tonight keeps agreed deadlines, partial evidence and expired estimates distinct", () => {
+  const ids = [
+    "shared",
+    "partial",
+    "unknown",
+    "passed",
+    "future",
+    "conflict",
+    "starts",
+    "incompatible",
+  ];
+  const stock = {
+    beverages: ids.map((id) => ({ id, name: id, details: null })),
+    locations: [],
+    bottles: ids.map((id) => bottle(id)),
+    assessments: [
+      windowFor("shared", 2019, 2026),
+      windowFor("shared", null, 2026, "bottle"),
+      windowFor("partial", 2022, null, "bottle"),
+      windowFor("partial", null, 2027),
+      windowFor("passed", null, 2018),
+      windowFor("passed", null, 2019, "bottle"),
+      windowFor("conflict", null, 2025),
+      windowFor("conflict", null, 2028),
+      windowFor("future", 2027, null),
+      windowFor("future", null, 2026),
+      windowFor("starts", 2021, 2029),
+      windowFor("starts", 2023, 2029),
+      windowFor("incompatible", null, 2020),
+      windowFor("incompatible", 2025, null),
+    ],
+  };
+  const picks = tonight(stock, 2026);
+  assert.deepEqual(
+    picks.map((c) => [c.bottleId, c.window]),
+    [
+      ["shared", "Window ends this year"],
+      ["partial", "Window ends in 2027"],
+      ["starts", "Window ends in 2029 · Start years differ"],
+      ["unknown", "No recorded window"],
+      ["conflict", "Windows disagree · End years 2025–2028"],
+      ["incompatible", "Windows disagree · Start in 2025 after last end in 2020"],
+      ["passed", "Windows disagree · All ended in 2018–2019"],
+    ],
+  );
+  assert.deepEqual(tonight({ ...stock, assessments: stock.assessments.toReversed() }, 2026), picks);
+});
+
 await test("links preserve opaque IDs and reject duplicates, truncation, mixed intents and overflows", () => {
   const origin = "https://booze.example";
   const ids = [" 棚/ +&,?[]# ", "a,b)", "%20"];
@@ -133,6 +181,11 @@ await test("links preserve opaque IDs and reject duplicates, truncation, mixed i
   assert.equal(linkedBottles(new URL(url + "&bottles=[]")), null);
   assert.equal(linkedBottles(new URL(url + "&captureId=x")), null);
   assert.equal(linkedBottles(new URL(origin)), undefined);
+  // Only the canonical selection must travel through the handoff, even
+  // when a client re-encodes the URL or appends its own query parameters.
+  const expanded = new URL(origin + "/?bottles=%5B%22" + "%61".repeat(700) + "%22%5D");
+  assert.ok(expanded.href.length > 1800);
+  assert.deepEqual(linkedBottles(expanded), ["a".repeat(700)]);
   for (const invalid of [
     [],
     [""],

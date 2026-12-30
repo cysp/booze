@@ -1582,6 +1582,79 @@ await test("Tonight reads the same bounded stock as the browser without raising 
   });
 });
 
+await test("Tonight distinguishes numbered bottles on one shelf without returning private facts", async (t) => {
+  const { db, call } = fixture(t);
+  db.exec(`UPDATE cellar_bottles SET volume_ml=750,beverage_id='wine',location_id='garage',
+   bottle_number=CASE WHEN id='five' THEN '17' ELSE '18' END,
+   details_json=CASE WHEN id='five' THEN '{"lot":"A3","identifiers":[{"scheme":"serial","value":"X-17","scope":"instance"}]}' END
+   WHERE site_id='personal' AND id IN ('five','two');`);
+  const reply = await call({ tonight: {} });
+  assert.partialDeepStrictEqual(reply.structuredContent, {
+    result: {
+      choices: [
+        { bottleId: "five", markings: "No. 17 · Lot A3 · X-17", location: "Garage", available: 2 },
+      ],
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(reply), /PRIVATE|foreign/u);
+});
+
+await test("Tonight keeps all three physical choices when the shared location exceeds the reply budget", async (t) => {
+  const { call } = fixture(t);
+  const created = await call(
+    {
+      requestId: crypto.randomUUID(),
+      expectedRevision: "change",
+      changes: [{ create: { name: "棚".repeat(930) } }],
+    },
+    "cellar.edit_locations",
+  );
+  const location = z
+    .object({
+      revision: z.uuid(),
+      results: z.tuple([z.object({ locationIds: z.tuple([z.uuid()]) })]),
+    })
+    .parse(created.structuredContent);
+  const added = await call(
+    {
+      requestId: crypto.randomUUID(),
+      expectedRevision: location.revision,
+      entries: ["Rosé", "Red", "White"].map((name) => ({
+        beverage: { create: { name } },
+        action: { add: { quantity: 1, locationId: location.results[0].locationIds[0] } },
+      })),
+    },
+    "cellar.register_bottles",
+  );
+  const { results } = z
+    .object({ results: z.array(z.object({ bottleIds: z.tuple([z.uuid()]) })) })
+    .parse(added.structuredContent);
+  const ids = results.map((r) => r.bottleIds[0]);
+  const reply = await call({ tonight: {} });
+  assert.equal(reply.isError, undefined);
+  const { result, viewUrl } = z
+    .object({
+      result: z.object({
+        detailsOmitted: z.literal(true),
+        choices: z.array(
+          z.object({ title: z.string(), bottleId: z.string(), location: z.never().optional() }),
+        ),
+      }),
+      viewUrl: z.url(),
+    })
+    .parse(reply.structuredContent);
+  assert.deepEqual(
+    result.choices.map((c) => [c.title, c.bottleId]),
+    [
+      ["Red", ids[1]],
+      ["Rosé", ids[0]],
+      ["White", ids[2]],
+    ],
+  );
+  assert.equal(viewUrl, expectedLink(result.choices.map((c) => c.bottleId)));
+  assert.ok(Buffer.byteLength(JSON.stringify(reply.structuredContent)) <= 8192);
+});
+
 await test("an optional link never displaces near-limit answers or trusts URLs from code", async (t) => {
   const { call, run } = fixture(t);
   // Leave room first for the link, then only the error, then neither.
