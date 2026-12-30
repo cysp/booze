@@ -277,6 +277,7 @@ export async function exerciseMedia(
   assert.deepEqual(retry, original);
   assert.deepEqual(committed(), [{ id: operationId }]);
   assert.deepEqual(retry.structuredContent, {
+    viewUrl: url.origin + "/?bottles=" + encodeURIComponent(JSON.stringify(stock.slice(0, 2))),
     revision: operationId,
     command: "register_bottles",
     requestId: write.requestId,

@@ -103,6 +103,7 @@ await test("isolated discovery exposes only cellar.read with exclusive request f
     branch(["bottleHistory"], ["bottleHistory", "code"]),
     branch(["datasets", "code"]),
     branch(["meta"]),
+    branch(["tonight"]),
   ]);
   assert.partialDeepStrictEqual(properties["code"], { type: "string" });
   assert.equal(tool.inputSchema["additionalProperties"], false);

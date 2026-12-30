@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import type engineType from "axe-core";
 declare const axe: typeof engineType;
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-async function accessible(page: Page) {
+export async function accessible(page: Page): Promise<void> {
   await page.addScriptTag({ path: createRequire(import.meta.url).resolve("axe-core/axe.min.js") });
   const issues = await page.evaluate(async () => {
     const engine = axe;

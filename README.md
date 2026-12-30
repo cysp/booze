@@ -6,6 +6,7 @@ A personal beverage cellar with one inventory shared by Codex and the browser. E
 
 - **Codex** connects to the deployed `/mcp` endpoint with Clerk OAuth. Use the registered resource `https://booze.chikachow.org/mcp`. See [connecting ChatGPT and Codex](docs/deployment.md#codex-sign-in) for setup and refresh. Ask for an inventory count or the latest retained labels. [MCP tools](docs/cellar-mcp-design.md#mcp-tools) let Codex query the cellar, save agreed changes, import selected chat photos, keep or inspect photos and request an authorised reading. Only queries run code.
 - **Browser** supports manual intake, camera and file upload, label recognition, review and stock changes independently. Use the picker if your chat client cannot send files. A reading alone never adds a bottle.
+- **[Tonight](docs/cellar-mcp-design.md#choosing-a-bottle)** suggests up to three beverages and shows where to find each bottle. Ask in chat or open Tonight beside Stock. Follow **View in Booze** to check the original bottles against today’s cellar.
 - **Access** requires one configured subject and existing site with sole ownership. Neither sign-in nor a tool call provisions a cellar.
 
 For a six-pack, tell Codex “Add six of these to Garage” or select the drink, quantity and location in the browser. You can register unknown bottles and identify them later. To register a shelf, add each group as you go. There’s no need to count the whole shelf first.
